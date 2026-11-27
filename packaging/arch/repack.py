@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+import argparse, hashlib, os, re, shutil, stat, subprocess, tarfile, tempfile
+from pathlib import Path, PurePosixPath
+
+def run(*args):
+    return subprocess.check_output(args, text=True, env={**os.environ, "LC_ALL": "C"})
+
+def sha(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+def member(deb, prefix, dst):
+    names = run("ar", "t", str(deb)).splitlines()
+    hit = [n for n in names if re.fullmatch(prefix + r"\.tar(?:\.(gz|xz|zst|bz2))?", n)]
+    if len(hit) != 1 or names.count("debian-binary") != 1 or run("ar", "p", str(deb), "debian-binary") != "2.0\n":
+        raise ValueError("invalid Debian archive members")
+    with dst.open("wb") as f:
+        subprocess.run(["ar", "p", str(deb), hit[0]], check=True, stdout=f)
+
+def extract_payload(archive, out):
+    seen = set()
+    with tarfile.open(archive, "r:*") as tar:
+        for entry in tar:
+            name = PurePosixPath(entry.name)
+            if entry.isdir() and not name.parts:
+                continue
+            parts = name.parts
+            if not parts or parts[0] != "usr" or ".." in parts or name.is_absolute():
+                raise ValueError(f"out-of-scope payload path: {entry.name}")
+            if len(parts) == 1 and not entry.isdir():
+                raise ValueError("invalid usr entry")
+            low = entry.name.lower().replace(" ", "-")
+            if any(s in low for s in ("verge-mihomo", "clash-verge", "systemd", "polkit-1", ".service", "/init.d/")):
+                raise ValueError(f"stock/privileged payload path: {entry.name}")
+            if entry.mode & 0o7000 or not (entry.isfile() or entry.isdir()) or name in seen:
+                raise ValueError(f"duplicate, special, or privileged payload entry: {entry.name}")
+            seen.add(name)
+            dest = out.joinpath(*parts)
+            if entry.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as f:
+                    shutil.copyfileobj(tar.extractfile(entry), f)
+                dest.chmod(entry.mode & 0o777)
+    return seen
+
+def metadata_field(metadata, key):
+    m = re.findall("^" + key + r":\s*(.+)$", metadata, re.MULTILINE)
+    if len(m) != 1:
+        raise ValueError(f"invalid Debian field: {key}")
+    return m[0]
+
+def sonames(binary):
+    header = run("readelf", "-hW", str(binary))
+    if not all(re.search(r"^\s*" + expect, header, re.MULTILINE) for expect in
+               ("Class:\\s*ELF64", "Data:.*little endian", "Machine:\\s*AArch64\\s*$")):
+        raise ValueError(f"not an AArch64 little-endian ELF64: {binary}")
+    loader = re.findall(r"Requesting program interpreter: ([^\]]+)", run("readelf", "-lW", str(binary)))
+    if loader and loader != ["/lib/ld-linux-aarch64.so.1"]:
+        raise ValueError(f"unexpected dynamic loader: {loader}")
+    dyn = run("readelf", "-dW", str(binary))
+    if re.search(r"\((?:RPATH|RUNPATH)\)", dyn):
+        raise ValueError(f"unexpected custom loader search path: {binary}")
+    needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dyn))
+    if needed and not loader:
+        raise ValueError(f"missing program interpreter: {binary}")
+    versions = [tuple(map(int, v.split("."))) for v in re.findall(
+        r"\bGLIBC_([0-9]+(?:\.[0-9]+)+)\b", run("readelf", "-VW", str(binary)))
+    ]
+    return needed, max(versions, default=(0,))
+
+PATTERNS = {
+    "glibc": r"(?:lib(?:c|m|dl|pthread|rt|resolv|util|anl)\.so\.[0-9]+|ld-linux-aarch64\.so\.1)",
+    "dbus": r"libdbus-1\.so\.3",
+    "libgcc": r"libgcc_s\.so\.1",
+    "libstdc++": r"libstdc\+\+\.so\.6",
+    "libatomic": r"libatomic\.so\.1",
+    "webkit2gtk-4.1": r"lib(?:webkit2gtk|javascriptcoregtk)-4\.1\.so\.0",
+    "gtk3": r"lib(?:gtk|gdk)-3\.so\.0",
+    "libayatana-appindicator": r"libayatana-appindicator3\.so\.1",
+    "openssl": r"lib(?:ssl|crypto)\.so\.4",
+    "openssl-3": r"lib(?:ssl|crypto)\.so\.3",
+    "glib2": r"lib(?:glib|gobject|gio|gmodule|gthread)-2\.0\.so\.0",
+    "gdk-pixbuf2": r"libgdk_pixbuf-2\.0\.so\.0",
+    "libsoup3": r"libsoup-3\.0\.so\.0",
+    "cairo": r"libcairo(?:-gobject)?\.so\.2",
+    "pango": r"libpango(?:cairo|ft2)?-1\.0\.so\.0",
+    "at-spi2-core": r"lib(?:atk-1\.0|atk-bridge-2\.0)\.so\.0",
+    "zlib": r"libz\.so\.1",
+    "libx11": r"libX11(?:-xcb)?\.so\.(?:1|6)",
+    "xdotool": r"libxdo\.so\.4",
+    "libxcb": r"libxcb(?:-[a-z]+)?\.so\.1",
+    "libdbusmenu-glib": r"libdbusmenu-glib\.so\.4",
+}
+
+def build(deb, receipt, app, meow, destination, revision=None):
+    if revision is not None and not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}', revision):
+        raise ValueError('expected a numeric CI revision (timestamp.run.attempt)')
+    if not re.fullmatch(r"[a-f0-9]{64}", receipt):
+        raise ValueError("expected verified SHA256")
+    if not all(re.fullmatch(r"[a-f0-9]{40}", commit) for commit in (app, meow)):
+        raise ValueError("expected full verified app and meow Git SHAs")
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mvr-pkg-", dir=destination) as tmp:
+        work = Path(tmp)
+        archive = work / "original.deb"
+        shutil.copyfile(deb, archive)
+        if sha(archive) != receipt:
+            raise ValueError("Debian artifact SHA256 mismatch")
+        control, data = work / "control.tar", work / "data.tar"
+        member(archive, "control", control)
+        member(archive, "data", data)
+        with tarfile.open(control, "r:*") as tf:
+            fields = [ent for ent in tf if PurePosixPath(ent.name) == PurePosixPath("control") and ent.isfile()]
+            if len(fields) != 1 or fields[0].size > 65536:
+                raise ValueError("missing or invalid Debian control metadata")
+            metadata = tf.extractfile(fields[0]).read().decode()
+        if metadata_field(metadata, "Architecture") != "arm64" or metadata_field(metadata, "Package") != "meow-verge-rev":
+            raise ValueError("unexpected Debian package name or architecture")
+        version = metadata_field(metadata, "Version").replace("-", ".").replace("~", ".")
+        if not re.fullmatch(r"[0-9][A-Za-z0-9.+_]*", version):
+            raise ValueError("invalid package version")
+        payload = work / "payload"
+        files = extract_payload(data, payload)
+        binaries = [payload / "usr/bin" / n for n in ("meow-verge-rev", "verge-meow")]
+        for binary in binaries:
+            if not binary.is_file() or not binary.stat().st_mode & stat.S_IXUSR:
+                raise ValueError(f"missing executable {binary.name}")
+        desktops = list((payload / "usr/share/applications").glob("*.desktop"))
+        if len(desktops) != 1 or not re.search(r"(?m)^Exec=(?:/usr/bin/)?meow-verge-rev(?:[ \t]+[^\n]*)?$", desktops[0].read_text()):
+            raise ValueError("expected sole Meow Verge Rev desktop entry")
+        if not any(path.is_file() for path in (payload / "usr/share/icons").rglob("*")):
+            raise ValueError("missing desktop icons")
+        if len(list(payload.rglob("meow-rs-LICENSE.txt"))) != 1:
+            raise ValueError("missing or duplicate Meow license")
+
+        deps = {"gtk3", "webkit2gtk-4.1", "libayatana-appindicator"}
+        needed, glibc = set(), (0,)
+        for binary in binaries:
+            son, floor = sonames(binary)
+            needed.update(son)
+            glibc = max(glibc, floor)
+        for soname in needed:
+            packages = [p for p, pattern in PATTERNS.items() if re.fullmatch(pattern, soname)]
+            if len(packages) != 1:
+                raise ValueError(f"unmapped or ambiguous SONAME: {soname}")
+            deps.add(packages[0])
+        if glibc != (0,):
+            deps.discard("glibc")
+            deps.add("glibc>=" + ".".join(map(str, glibc)))
+        doc = payload / "usr/share/doc/meow-verge-rev-bin/BUILD-PROVENANCE"
+        doc.parent.mkdir(parents=True)
+        doc.write_text(f"deb_sha256={receipt}\napp_commit={app}\nmeow_commit={meow}\n"
+                       + "needed=" + " ".join(sorted(needed)) + "\n", encoding="ascii")
+        dependency_list = " ".join("'" + p + "'" for p in sorted(deps))
+        (work / "PKGBUILD").write_text(f"""pkgname=meow-verge-rev-bin
+pkgver={version}.r{revision + '.' if revision else ''}{app[:8]}
+pkgrel=1
+pkgdesc='Meow Verge Rev desktop client with its pinned Meow sidecar'
+arch=('aarch64')
+url='https://github.com/BryanHeBY/meow-verge-rev'
+license=('GPL-3.0-only' 'MIT')
+depends=({dependency_list})
+options=('!strip' '!debug' '!purge' '!zipman' '!libtool' 'staticlibs' 'docs' 'emptydirs')
+package() {{
+    cp -a -- "$startdir/payload/usr" "$pkgdir/"
+}}
+""", encoding="ascii")
+        conf = work / "makepkg.conf"
+        conf.write_text("source /etc/makepkg.conf\nCARCH=aarch64\nPKGEXT=.pkg.tar.zst\n")
+        env = {**os.environ, "PKGDEST": str(work), "BUILDDIR": str(work)}
+        subprocess.run(["makepkg", "--config", str(conf), "--nodeps", "--noconfirm"],
+                       cwd=work, env=env, check=True)
+        packages = list(work.glob("meow-verge-rev-bin-*-aarch64.pkg.tar.zst"))
+        if len(packages) != 1:
+            raise ValueError("makepkg did not emit exactly one aarch64 package")
+        package = packages[0]
+        with tarfile.open(package, "r:*") as tf:
+            pkginfo = tf.extractfile(".PKGINFO").read().decode()
+            if "arch = aarch64\n" not in pkginfo or "pkgname = meow-verge-rev-bin\n" not in pkginfo:
+                raise ValueError("unexpected package identity")
+            packaged = {PurePosixPath(e.name): e for e in tf}
+            if not files <= packaged.keys() or PurePosixPath(".INSTALL") in packaged:
+                raise ValueError("payload unexpectedly changed or install script appeared")
+            for rel in files:
+                original = payload.joinpath(*rel.parts)
+                item = packaged[rel]
+                if original.is_file() and (not item.isfile()
+                    or hashlib.file_digest(tf.extractfile(item), "sha256").hexdigest() != sha(original)
+                    or stat.S_IMODE(original.stat().st_mode) != item.mode):
+                    raise ValueError(f"packaged file changed: {rel}")
+        output = destination / package.name
+        if output.exists():
+            raise FileExistsError(output)
+        shutil.move(package, output)
+        print(f"{sha(output)}  {output}")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Repack a verified ARM64 Meow Verge Rev Debian artifact without installing it")
+    parser.add_argument("deb", type=Path)
+    parser.add_argument("sha256")
+    parser.add_argument("app_commit")
+    parser.add_argument("meow_commit")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--revision", help="numeric CI version suffix: timestamp.run.attempt")
+    args = parser.parse_args()
+    build(args.deb.resolve(strict=True), args.sha256, args.app_commit, args.meow_commit, args.output.resolve(), args.revision)

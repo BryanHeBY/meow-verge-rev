@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
+      - 'scripts/generate-meow-brand-icons.py'
+      - 'packaging/arch/**'
+      - 'src/assets/image/logo.svg'
+      - 'src/assets/image/meow-verge-*.svg'
+      - 'src/components/layout/layout-sidebar.tsx'
+      - 'src-tauri/icons/tray-icon*.ico'
       - 'src-tauri/src/lib.rs'
       - 'src-tauri/src/utils/startup.rs'
       - 'src-tauri/tauri.conf*.json'
@@ -156,4 +162,30 @@ jobs:
           name: meow-verge-rev-linux-arm64-dev
           path: arm64-dev-artifact/
           if-no-files-found: error
+          retention-days: 7
+
+  arch-package:
+    needs: arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get the tested Debian artifact from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: meow-verge-rev-linux-arm64-dev
+          path: ${{ runner.temp }}/mvr-arm64-input
+
+      - name: Build and smoke-install the pacman package
+        run: bash packaging/arch/build-ci.sh "$RUNNER_TEMP/mvr-arm64-input"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meow-verge-rev-arch-aarch64
+          path: ${{ runner.temp }}/mvr-arch-artifact/
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 7
