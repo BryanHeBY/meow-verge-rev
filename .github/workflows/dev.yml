@@ -71,6 +71,8 @@ jobs:
       - name: Checkout Repository
         if: github.event.inputs[matrix.input] == 'true'
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install Rust Stable
         if: github.event.inputs[matrix.input] == 'true'

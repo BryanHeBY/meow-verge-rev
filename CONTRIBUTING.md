@@ -77,12 +77,14 @@ sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator
 ### Prepare the Meow Core
 
 ```bash
+git submodule update --init --recursive
 pnpm run prebuild
 pnpm run prebuild --force  # Refresh the bundled resources
-pnpm run prebuild:core    # Stage only the pinned Meow kernel
+pnpm run prebuild:core    # Build only the pinned Meow kernel
 ```
 
-For kernel build details and local overrides, see [Meow desktop sidecar](docs/meow-sidecar.md).
+The desktop development and packaging hooks also build the kernel from the
+submodule. See [Meow desktop sidecar](docs/meow-sidecar.md) for build details.
 
 ### Upstream Service Development
 

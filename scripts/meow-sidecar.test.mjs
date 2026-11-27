@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import {
-  MEOW_REVISION,
-  meowSidecarFilename,
-  prepareMeowSidecar,
-} from './meow-sidecar.mjs'
+import { meowSidecarFilename, verifyMeowSource } from './meow-sidecar.mjs'
 
 const target = 'x86_64-unknown-linux-gnu'
 
 test('stage one target-qualified Meow binary', async () => {
-  assert.match(MEOW_REVISION, /^[a-f0-9]{40}$/)
   assert.equal(
     meowSidecarFilename(target),
     'verge-meow-x86_64-unknown-linux-gnu',
@@ -25,32 +21,61 @@ test('stage one target-qualified Meow binary', async () => {
   assert.throws(() => meowSidecarFilename('../invalid'), /Unsupported/)
 })
 
-test('local native staging checks Meow identity and does not replace a good core on failure', {
-  skip: process.platform === 'win32',
-}, async (t) => {
+const git = (cwd, ...args) =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=Sidecar Test',
+      '-c',
+      'user.email=sidecar@example.invalid',
+      ...args,
+    ],
+    { cwd, encoding: 'utf8' },
+  ).trim()
+
+test('reads the submodule pin and rejects missing, mismatched, or dirty sources', async (t) => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'verge-meow-test-'))
   t.after(() => fsp.rm(root, { recursive: true, force: true }))
-  const input = path.join(root, 'local-meow')
-  const meow = "#!/bin/sh\nprintf '%s\\n' 'meow 0.30.0'\n"
-  await fsp.writeFile(input, meow, { mode: 0o755 })
-  const opts = { root, host: target, target, env: { MEOW_BINARY: input } }
-  const output = await prepareMeowSidecar(opts)
-  assert.equal(await fsp.readFile(output, 'utf8'), meow)
-  assert.deepEqual(await fsp.readdir(path.dirname(output)), [
-    meowSidecarFilename(target),
-  ])
-  assert.equal((await fsp.stat(output)).mode & 0o777, 0o755)
-  await fsp.writeFile(input, "#!/bin/sh\nprintf '%s\\n' 'Mihomo'\n")
-  await assert.rejects(prepareMeowSidecar(opts), /Expected meow/)
-  assert.equal(await fsp.readFile(output, 'utf8'), meow)
+  const source = path.join(root, 'vendor', 'meow-rs')
+  git(root, 'init', '--quiet')
   await assert.rejects(
-    prepareMeowSidecar({ ...opts, env: { ...opts.env, CI: 'true' } }),
-    /pinned source/,
+    verifyMeowSource(root),
+    /Missing or conflicted Meow gitlink/,
   )
-  await assert.rejects(
-    prepareMeowSidecar({ ...opts, target: 'aarch64-unknown-linux-gnu' }),
-    /native target/,
+  await fsp.mkdir(source, { recursive: true })
+  const noCheckout = '0123456789012345678901234567890123456789'
+  const stagePin = (revision) =>
+    git(
+      root,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${revision},vendor/meow-rs`,
+    )
+  stagePin(noCheckout)
+  await assert.rejects(verifyMeowSource(root), /not initialized/)
+  git(source, 'init', '--quiet')
+  await fsp.writeFile(path.join(source, 'Cargo.toml'), '[workspace]\n')
+  git(source, 'add', 'Cargo.toml')
+  git(
+    source,
+    '-c',
+    'commit.gpgSign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'First pin',
   )
+  const revision = git(source, 'rev-parse', 'HEAD')
+  await assert.rejects(verifyMeowSource(root), /expected/)
+  stagePin(revision)
+  assert.deepEqual(await verifyMeowSource(root), { source, revision })
+  await fsp.appendFile(path.join(source, 'Cargo.toml'), '# modified\n')
+  await assert.rejects(verifyMeowSource(root), /dirty/)
+  git(source, 'restore', 'Cargo.toml')
+  await fsp.writeFile(path.join(source, 'injection.rs'), '')
+  await assert.rejects(verifyMeowSource(root), /dirty/)
 })
 
 test('all bundle configurations inherit a single core from the base configuration', async () => {
@@ -75,6 +100,8 @@ test('all bundle configurations inherit a single core from the base configuratio
       assert.deepEqual(config.bundle.externalBin, ['sidecar/verge-meow'])
       assert.equal(config.plugins.updater, undefined)
       assert.equal(config.bundle.createUpdaterArtifacts, false)
+      assert.match(config.build.beforeBuildCommand, /prebuild:core/)
+      assert.match(config.build.beforeDevCommand, /prebuild:core --dev/)
     } else {
       assert.equal(config.bundle.externalBin, undefined)
     }

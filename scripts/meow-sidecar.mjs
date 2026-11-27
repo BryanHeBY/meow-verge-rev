@@ -4,9 +4,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export const MEOW_REVISION = 'c77bfd0d018825ee935f1653218ae3546d3110c4'
-const MEOW_VERSION = '0.30.0'
-const MEOW_REPOSITORY = 'https://github.com/BryanHeBY/meow-rs.git'
+const MEOW_PATH = 'vendor/meow-rs'
 
 const TARGETS = new Set([
   'x86_64-pc-windows-msvc',
@@ -36,82 +34,100 @@ export function rustHost() {
   return host
 }
 
-async function exists(file) {
-  return fsp.access(file).then(
+function readGit(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+export async function verifyMeowSource(root) {
+  const link = readGit(root, ['ls-files', '--stage', '--', MEOW_PATH]).match(
+    /^160000 ([0-9a-f]{40}|[0-9a-f]{64}) 0\tvendor\/meow-rs$/,
+  )
+  if (!link) throw new Error(`Missing or conflicted Meow gitlink: ${MEOW_PATH}`)
+  const revision = link[1]
+  const source = path.join(root, MEOW_PATH)
+  const initialized = await fsp.access(path.join(source, '.git')).then(
     () => true,
     () => false,
   )
+  if (!initialized) {
+    throw new Error(
+      'Meow submodule is not initialized; run git submodule update --init --recursive',
+    )
+  }
+  const head = readGit(source, ['rev-parse', 'HEAD'])
+  if (head !== revision) {
+    throw new Error(
+      `Meow submodule is at ${head}, expected ${revision}; run git submodule update --init --recursive`,
+    )
+  }
+  const changed = readGit(source, [
+    'status',
+    '--porcelain',
+    '--untracked-files=normal',
+  ])
+  if (changed)
+    throw new Error(
+      'Meow submodule is dirty; use a clean checkout of the pinned revision',
+    )
+  return { source, revision }
 }
 
-function verifySource(source) {
-  const head = execFileSync('git', ['rev-parse', 'HEAD'], {
-    cwd: source,
-    encoding: 'utf8',
-  }).trim()
-  if (head !== MEOW_REVISION) {
-    throw new Error(`Meow source is at ${head}, expected ${MEOW_REVISION}`)
-  }
-  const trackedChanges = execFileSync(
-    'git',
-    ['status', '--porcelain', '--untracked-files=no'],
-    { cwd: source, encoding: 'utf8' },
-  )
-  if (trackedChanges.trim())
-    throw new Error('Meow source checkout has tracked changes')
-}
-
-async function buildMeow(target, cache, env) {
-  let source
-  if (env.MEOW_SOURCE_DIR) {
-    source = path.resolve(env.MEOW_SOURCE_DIR)
-  } else {
-    source = path.join(cache, 'source', MEOW_REVISION)
-    if (!(await exists(path.join(source, 'Cargo.toml')))) {
-      await fsp.mkdir(source, { recursive: true })
-      execFileSync('git', ['init', '--quiet'], { cwd: source })
-      execFileSync(
-        'git',
-        ['fetch', '--depth=1', '--no-tags', MEOW_REPOSITORY, MEOW_REVISION],
-        { cwd: source, stdio: 'inherit' },
-      )
-      execFileSync('git', ['checkout', '--detach', MEOW_REVISION], {
-        cwd: source,
-        stdio: 'inherit',
-      })
-    }
-  }
-  verifySource(source)
+async function buildMeow(target, host, root, env, profile) {
+  const { source, revision } = await verifyMeowSource(root)
   const targetDirectory = env.MEOW_TARGET_DIR
     ? path.resolve(env.MEOW_TARGET_DIR)
-    : path.join(cache, 'target')
+    : path.join(root, 'target', 'meow-core')
   const buildEnv = { ...env }
-  // The app and the kernel have independent rust-toolchain.toml pins.
+  // The app and kernel have independent rust-toolchain.toml pins.
   delete buildEnv.RUSTUP_TOOLCHAIN
+  delete buildEnv.CARGO_BUILD_TARGET
+  const metadata = JSON.parse(
+    execFileSync(
+      'cargo',
+      ['metadata', '--no-deps', '--locked', '--format-version=1'],
+      { cwd: source, env: buildEnv, encoding: 'utf8' },
+    ),
+  )
+  const version = metadata.packages.find(
+    (pkg) => pkg.name === 'meow-app',
+  )?.version
+  if (!version)
+    throw new Error('The pinned Meow submodule has no meow-app package')
+  const targetArgs = target === host ? [] : ['--target', target]
   execFileSync(
     'cargo',
     [
       'build',
       '--locked',
-      '--release',
+      '--profile',
+      profile,
+      '--no-default-features',
       '--features',
       'full',
       '-p',
       'meow-app',
       '--bin',
       'meow',
-      '--target',
-      target,
+      ...targetArgs,
       '--target-dir',
       targetDirectory,
     ],
     { cwd: source, env: buildEnv, stdio: 'inherit' },
   )
-  return path.join(
-    targetDirectory,
-    target,
-    'release',
-    target.includes('-windows-') ? 'meow.exe' : 'meow',
-  )
+  if ((await verifyMeowSource(root)).revision !== revision) {
+    throw new Error('The Meow submodule pin changed during the build')
+  }
+  return {
+    input: path.join(
+      targetDirectory,
+      ...(target === host ? [] : [target]),
+      profile === 'dev' ? 'debug' : 'release',
+      target.includes('-windows-') ? 'meow.exe' : 'meow',
+    ),
+    revision,
+    source,
+    version,
+  }
 }
 
 export async function prepareMeowSidecar({
@@ -119,32 +135,26 @@ export async function prepareMeowSidecar({
   host = rustHost(),
   root = process.cwd(),
   env = process.env,
+  profile = 'release',
 }) {
+  if (profile !== 'release' && profile !== 'dev') {
+    throw new Error(`Unsupported Meow build profile: ${profile}`)
+  }
   const filename = meowSidecarFilename(target)
   const destination = path.join(root, 'src-tauri', 'sidecar', filename)
-  if (env.CI && env.MEOW_BINARY) {
-    throw new Error('CI packages must build Meow from the pinned source')
-  }
-  if (env.MEOW_BINARY && target !== host) {
-    throw new Error(
-      'MEOW_BINARY overrides require a native target for version verification',
-    )
-  }
-  const input = env.MEOW_BINARY
-    ? path.resolve(env.MEOW_BINARY)
-    : await buildMeow(
-        target,
-        path.join(root, 'node_modules', '.verge', 'meow'),
-        env,
-      )
+  const { input, revision, source, version } = await buildMeow(
+    target,
+    host,
+    root,
+    env,
+    profile,
+  )
   if (target === host) {
-    const version = execFileSync(input, ['--version'], {
+    const actual = execFileSync(input, ['--version'], {
       encoding: 'utf8',
     }).trim()
-    if (version !== `meow ${MEOW_VERSION}`) {
-      throw new Error(
-        `Expected meow ${MEOW_VERSION}, got ${JSON.stringify(version)}`,
-      )
+    if (actual !== `meow ${version}`) {
+      throw new Error(`Expected meow ${version}, got ${JSON.stringify(actual)}`)
     }
   }
   await fsp.mkdir(path.dirname(destination), { recursive: true })
@@ -158,9 +168,13 @@ export async function prepareMeowSidecar({
       await fsp.rm(temporary, { force: true })
     }
   }
-  console.log(
-    `Prepared ${filename} (${env.MEOW_BINARY ? 'native local override' : MEOW_REVISION})`,
+  const resources = path.join(root, 'src-tauri', 'resources')
+  await fsp.mkdir(resources, { recursive: true })
+  await fsp.copyFile(
+    path.join(source, 'LICENSE'),
+    path.join(resources, 'meow-rs-LICENSE.txt'),
   )
+  console.log(`Prepared ${filename} (${revision}, ${profile})`)
   return destination
 }
 
@@ -168,11 +182,22 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  if (process.env.CI && !process.argv[2]) {
+  const args = process.argv.slice(2)
+  const flags = args.filter((arg) => arg.startsWith('-'))
+  const targets = args.filter((arg) => !arg.startsWith('-'))
+  if (flags.some((arg) => arg !== '--dev') || targets.length > 1) {
+    throw new Error('Usage: node scripts/meow-sidecar.mjs [target] [--dev]')
+  }
+  const target = targets[0] ?? process.env.TAURI_ENV_TARGET_TRIPLE
+  if (process.env.CI && !target) {
     throw new Error(
       'Meow sidecar preparation requires an explicit target in CI',
     )
   }
   const host = rustHost()
-  await prepareMeowSidecar({ target: process.argv[2] ?? host, host })
+  await prepareMeowSidecar({
+    target: target ?? host,
+    host,
+    profile: flags.includes('--dev') ? 'dev' : 'release',
+  })
 }

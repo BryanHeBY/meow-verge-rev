@@ -20,11 +20,12 @@ Install Node.js, pnpm, Rust, Git, CMake, a C/C++ toolchain, and your platform's 
 
 ```sh
 pnpm install --frozen-lockfile
+git submodule update --init --recursive
 pnpm prebuild
 pnpm build
 ```
 
-Use `pnpm prebuild:core` to prepare only the kernel. See [sidecar build notes](./meow-sidecar.md) for the pinned source, target selection, and local binary overrides. Run the isolated loopback check with:
+Use `pnpm prebuild:core` to prepare only the kernel. See [sidecar build notes](./meow-sidecar.md) for the pinned submodule source and target selection. Run the isolated loopback check with:
 
 ```sh
 python3 scripts/smoke-meow-sidecar.py /path/to/verge-meow

@@ -20,11 +20,12 @@ Meow Verge Rev 是基于 [Clash Verge Rev](https://github.com/clash-verge-rev/cl
 
 ```sh
 pnpm install --frozen-lockfile
+git submodule update --init --recursive
 pnpm prebuild
 pnpm build
 ```
 
-只准备内核可用 `pnpm prebuild:core`。源码固定、目标平台及本地二进制覆盖见[内核构建说明](./docs/meow-sidecar.md)。可使用仓库中的脚本进行独立的回环测试：
+只准备内核可用 `pnpm prebuild:core`。固定子模块源码与目标平台见[内核构建说明](./docs/meow-sidecar.md)。可使用仓库中的脚本进行独立的回环测试：
 
 ```sh
 python3 scripts/smoke-meow-sidecar.py /path/to/verge-meow

@@ -151,6 +151,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@master
@@ -237,6 +239,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@master
@@ -370,6 +374,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@master
