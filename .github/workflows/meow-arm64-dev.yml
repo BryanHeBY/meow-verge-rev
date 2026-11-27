@@ -3,7 +3,12 @@ name: Linux ARM64 development validation
 on:
   push:
     branches: [dev]
-    paths: ['.github/workflows/meow-arm64-dev.yml']
+    paths:
+      - '.github/workflows/meow-arm64-dev.yml'
+      - 'scripts/smoke-meow-desktop.py'
+      - 'src-tauri/src/lib.rs'
+      - 'src-tauri/src/utils/startup.rs'
+      - 'src-tauri/tauri.conf*.json'
   workflow_dispatch:
 
 permissions:
@@ -47,7 +52,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             build-essential clang cmake libclang-dev ninja-build pkg-config             binutils file patchelf libssl-dev libxdo-dev libxslt1.1             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y --no-install-recommends             build-essential clang cmake libclang-dev ninja-build pkg-config             binutils file patchelf libssl-dev libxdo-dev libxslt1.1             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev             xvfb xdotool dbus-daemon
 
       - name: Install repository-pinned Rust toolchains
         shell: bash
@@ -100,7 +105,7 @@ jobs:
             if [ -d "$dir" ]; then du -sh -- "$dir"; fi
           done
 
-      - name: Check packaged executables and smoke test the sole sidecar
+      - name: Smoke test the packaged desktop and sidecar
         shell: bash
         run: |
           set -euo pipefail
@@ -109,7 +114,7 @@ jobs:
           test "${#packages[@]}" -eq 1
           package="${packages[0]}"
           test "$(dpkg-deb -f "$package" Architecture)" = arm64
-          unpack=$(mktemp -d)
+          unpack=$(mktemp -d "$GITHUB_WORKSPACE/.mvr-arm64-smoke.XXXXXX")
           trap 'rm -rf -- "$unpack"' EXIT
           dpkg-deb -x "$package" "$unpack"
           mapfile -t app < <(find "$unpack" -type f -name meow-verge-rev)
@@ -134,6 +139,12 @@ jobs:
           cmp "${core[0]}" "src-tauri/sidecar/verge-meow-$TARGET"
           "${core[0]}" --version
           python3 scripts/smoke-meow-sidecar.py "${core[0]}"
+          # Use a private X11 socket directory, D-Bus session, and loopback-only network.
+          sudo unshare --mount --ipc --net -- bash -euc '
+            mount -t tmpfs -o mode=1777,size=512m tmpfs /tmp
+            ip link set lo up
+            exec runuser -u "$1" -- env TMPDIR=/tmp dbus-run-session -- python3 "$2" "$3" "$4"
+          ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "${app[0]}" "${core[0]}"
           cp -- "$package" submodules.txt arm64-dev-artifact/
           git rev-parse HEAD > arm64-dev-artifact/APP_COMMIT
           git -C vendor/meow-rs rev-parse HEAD > arm64-dev-artifact/MEOW_COMMIT
