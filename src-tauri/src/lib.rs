@@ -335,17 +335,19 @@ pub fn run() -> std::process::ExitCode {
 
     #[cfg(feature = "clippy")]
     let context = tauri::test::mock_context(tauri::test::noop_assets());
-    #[cfg(feature = "clippy")]
-    let app = builder.build(context).unwrap_or_else(|e| {
-        logging!(error, Type::Setup, "Failed to build Tauri application: {}", e);
-        std::process::exit(1);
-    });
-
     #[cfg(not(feature = "clippy"))]
-    let app = builder.build(tauri::generate_context!()).unwrap_or_else(|e| {
-        logging!(error, Type::Setup, "Failed to build Tauri application: {}", e);
-        std::process::exit(1);
-    });
+    let context = tauri::generate_context!();
+
+    let app = match builder.build(context) {
+        Ok(app) => app,
+        Err(error) => {
+            let detail = anyhow::Error::new(error).context("Failed to build Tauri application");
+            // Plugin initialization can fail before setup installs the normal logger.
+            // A second GUI dialog cannot be relied on if the native runtime failed to initialize.
+            let _ = utils::startup::record_error(&format!("{detail:#}"));
+            return std::process::ExitCode::FAILURE;
+        }
+    };
 
     app.run(|app_handle, e| match e {
         tauri::RunEvent::Ready | tauri::RunEvent::Resumed => {

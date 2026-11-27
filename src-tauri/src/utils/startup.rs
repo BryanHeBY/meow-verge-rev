@@ -9,21 +9,27 @@ use std::{
 
 const STARTUP_LOG_FILE: &str = "startup.log";
 
-pub(crate) fn report_error(error: &anyhow::Error) {
-    let detail = format!("{error:#}");
+pub(crate) fn record_error(detail: &str) -> Result<PathBuf> {
     eprintln!("[meow-verge-rev] startup failed: {detail}");
-
-    let log_result = startup_log_path().and_then(|path| {
-        append_error(&path, &detail).with_context(|| format!("startup log {}", path.display()))?;
+    let result = startup_log_path().and_then(|path| {
+        append_error(&path, detail).with_context(|| format!("startup log {}", path.display()))?;
         Ok(path)
     });
+    if let Err(log_error) = &result {
+        eprintln!("[meow-verge-rev] failed to write startup log: {log_error:#}");
+    }
+    result
+}
+
+pub(crate) fn report_error(error: &anyhow::Error) {
+    let detail = format!("{error:#}");
+    let log_result = record_error(&detail);
     let message = match log_result {
         Ok(path) => format!(
             "Meow Verge Rev could not start.\n\n{detail}\n\nDiagnostic log:\n{}",
             path.display()
         ),
         Err(log_error) => {
-            eprintln!("[meow-verge-rev] failed to write startup log: {log_error:#}");
             format!(
                 "Meow Verge Rev could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
             )
