@@ -33,7 +33,7 @@ export const commands = {
     }),
   cancelUpdateDownload: () => __TAURI_INVOKE<void>('cancel_update_download'),
   restartCore: () => __TAURI_INVOKE<null>('restart_core'),
-  /**  Replaces the managed core binary atomically instead of letting mihomo overwrite itself. */
+  /**  Reports that the bundled core is updated with the application. */
   upgradeClashCore: (force: boolean) =>
     __TAURI_INVOKE<CoreUpgradeReport>('upgrade_clash_core', { force }),
   /**  Returns one coherent core/service snapshot instead of independently refreshed state. */
@@ -247,7 +247,6 @@ export type CoreFailure =
   | { kind: 'serviceCoreStopped'; detail: string }
 
 export type CoreUpgradeReport = {
-  /**  False when the managed core was already at the latest version. */
   upgraded: boolean
 }
 
