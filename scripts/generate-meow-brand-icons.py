@@ -65,8 +65,8 @@ def generate(resvg, *, tray_only=False):
             "tray-icon-tun-mono-new": '<rect x="19" y="18" width="4" height="4" rx="1"/>',
         }
         variants = {
-            name: (f'<circle cx="12" cy="12" r="11" fill="{color}"/>'
-                   f'<path d="{geometry}" transform="translate(4.08 4.08) scale(.66)" '
+            name: (f'<circle cx="12" cy="12" r="12" fill="{color}"/>'
+                   f'<path d="{geometry}" transform="translate(3.36 3.36) scale(.72)" '
                    'fill="#FFF" fill-rule="evenodd"/>')
             for name, color in colored.items()
         }
@@ -79,13 +79,15 @@ def generate(resvg, *, tray_only=False):
         for name, shape in variants.items():
             svg = work / f"{name}.svg"
             png = svg.with_suffix(".png")
+            canvas = 256 if name in colored else 128
             svg.write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="128" height="128">'
+                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{canvas}" height="{canvas}">'
                 f'{shape}</svg>',
                 encoding="utf-8",
             )
             run(resvg, str(svg), str(png))
-            frames = scaled(png, (16, 24, 32), name)
+            sizes = (16, 24, 32, 48, 64, 256) if name in colored else (16, 24, 32)
+            frames = scaled(png, sizes, name)
             run("magick", *(str(p) for p in frames), str(ICONS / f"{name}.ico"))
 
 
