@@ -56,7 +56,7 @@ const LISTENERS: {
   {
     key: 'tproxy',
     label: 'settings.modals.clashPort.fields.tproxy',
-    visible: OS === 'linux',
+    visible: false,
   },
 ]
 
@@ -83,7 +83,7 @@ const readPortSettings = (
     port: verge?.verge_redir_port ?? 7895,
   },
   tproxy: {
-    enabled: verge?.verge_tproxy_enabled ?? false,
+    enabled: false,
     port: verge?.verge_tproxy_port ?? 7896,
   },
 })

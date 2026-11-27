@@ -119,15 +119,13 @@ impl ListenerBindScope {
 
 impl ProxyPortSettings {
     pub(crate) fn validate(&self) -> Result<()> {
+        if self.tproxy.enabled {
+            bail!("Managed TProxy requires a privileged service, which Meow Verge Rev does not include");
+        }
         if self.mixed_port == 0 {
             bail!("mixed proxy port must be between 1 and 65535");
         }
-        for (name, listener) in [
-            ("SOCKS", self.socks),
-            ("HTTP", self.http),
-            ("redir", self.redir),
-            ("TProxy", self.tproxy),
-        ] {
+        for (name, listener) in [("SOCKS", self.socks), ("HTTP", self.http), ("redir", self.redir)] {
             if listener.port == 0 {
                 bail!("{name} proxy port must be between 1 and 65535");
             }
@@ -938,7 +936,7 @@ mod tests {
 
     #[test]
     fn proxy_settings_keep_the_camel_case_command_contract() -> anyhow::Result<()> {
-        let settings = serde_json::from_value::<super::ProxyPortSettings>(json!({
+        let mut settings = serde_json::from_value::<super::ProxyPortSettings>(json!({
             "mixedPort": 7897,
             "socks": { "enabled": false, "port": 7898 },
             "http": { "enabled": false, "port": 7899 },
@@ -946,6 +944,9 @@ mod tests {
             "tproxy": { "enabled": false, "port": 7896 }
         }))?;
         assert_eq!(settings.mixed_port, 7897);
+        settings.validate()?;
+        settings.tproxy.enabled = true;
+        assert!(settings.validate().is_err());
         Ok(())
     }
 }

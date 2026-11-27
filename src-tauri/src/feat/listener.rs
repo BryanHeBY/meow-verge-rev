@@ -187,8 +187,6 @@ async fn stage_proxy_ports(settings: &ProxyPortSettings) {
         draft.0.insert("port".into(), settings.http.port.into());
         #[cfg(not(target_os = "windows"))]
         draft.0.insert("redir-port".into(), settings.redir.port.into());
-        #[cfg(target_os = "linux")]
-        draft.0.insert("tproxy-port".into(), settings.tproxy.port.into());
     });
     Config::verge().await.edit_draft(|draft| {
         draft.verge_mixed_port = Some(settings.mixed_port);
@@ -203,8 +201,7 @@ async fn stage_proxy_ports(settings: &ProxyPortSettings) {
         }
         #[cfg(target_os = "linux")]
         {
-            draft.verge_tproxy_port = Some(settings.tproxy.port);
-            draft.verge_tproxy_enabled = Some(settings.tproxy.enabled);
+            draft.verge_tproxy_enabled = Some(false);
         }
     });
 }
