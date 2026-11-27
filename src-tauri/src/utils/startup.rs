@@ -11,7 +11,7 @@ const STARTUP_LOG_FILE: &str = "startup.log";
 
 pub(crate) fn report_error(error: &anyhow::Error) {
     let detail = format!("{error:#}");
-    eprintln!("[clash-verge] startup failed: {detail}");
+    eprintln!("[meow-verge-rev] startup failed: {detail}");
 
     let log_result = startup_log_path().and_then(|path| {
         append_error(&path, &detail).with_context(|| format!("startup log {}", path.display()))?;
@@ -23,7 +23,7 @@ pub(crate) fn report_error(error: &anyhow::Error) {
             path.display()
         ),
         Err(log_error) => {
-            eprintln!("[clash-verge] failed to write startup log: {log_error:#}");
+            eprintln!("[meow-verge-rev] failed to write startup log: {log_error:#}");
             format!(
                 "Meow Verge Rev could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
             )

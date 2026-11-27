@@ -38,7 +38,7 @@ static ACTIVATE_SELECTED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 // The plugin already limits the request/response phase to 5 seconds. This outer timeout also covers
 // lock acquisition, connection-pool waiting, and local-socket connection establishment.
-const MIHOMO_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+const CORE_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const SELECTED_NODES_RECHECK_DELAY: Duration = Duration::from_secs(1);
 /// Bounds retries while provider-backed groups finish loading.
 const SELECTED_NODES_SETTLE_DEADLINE: Duration = Duration::from_secs(30);
@@ -594,23 +594,23 @@ fn is_activation_current(generation: u64) -> bool {
 async fn fetch_proxies_with_timeout() -> Result<Proxies> {
     let interval = Duration::from_millis(500);
     let attempts =
-        NonZeroUsize::MIN.saturating_add((MIHOMO_OPERATION_TIMEOUT.as_millis() / interval.as_millis()) as usize + 1);
+        NonZeroUsize::MIN.saturating_add((CORE_OPERATION_TIMEOUT.as_millis() / interval.as_millis()) as usize + 1);
     tokio::time::timeout(
-        MIHOMO_OPERATION_TIMEOUT,
+        CORE_OPERATION_TIMEOUT,
         retry(RetryPolicy::fixed(attempts, interval), |_| async {
             handle::Handle::mihomo().get_proxies().await.map_err(|error| {
-                logging!(debug, Type::Config, "mihomo proxies are not ready yet: {error:#}");
+                logging!(debug, Type::Config, "Meow proxies are not ready yet: {error:#}");
                 RetryError::Retry(error)
             })
         }),
     )
     .await
-    .context("timed out while waiting for mihomo proxies")?
+    .context("timed out while waiting for Meow proxies")?
     .map_err(Into::into)
 }
 
 async fn select_node_with_timeout(group_name: &str, node: &str) -> Result<()> {
-    tokio::time::timeout(MIHOMO_OPERATION_TIMEOUT, async {
+    tokio::time::timeout(CORE_OPERATION_TIMEOUT, async {
         handle::Handle::mihomo().select_node_for_group(group_name, node).await
     })
     .await

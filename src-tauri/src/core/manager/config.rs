@@ -21,7 +21,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri_plugin_mihomo::Error as MihomoError;
+use tauri_plugin_mihomo::Error as ControllerError;
 use tristr::alias::String;
 
 /// A staging result separated from the policy that acts on it.
@@ -449,7 +449,7 @@ impl CoreManager {
         logging!(
             warn,
             Type::Core,
-            "Failed to apply configuration by mihomo api, restart core to apply it, error msg: {err}"
+            "Failed to apply configuration through the Meow controller; restart the core to apply it: {err}"
         );
         match self.restart_core_during_config_update().await {
             Ok(_) => {
@@ -463,7 +463,7 @@ impl CoreManager {
         }
     }
 
-    async fn reload_config(&self, path: &str) -> Result<(), MihomoError> {
+    async fn reload_config(&self, path: &str) -> Result<(), ControllerError> {
         handle::Handle::mihomo().reload_config(true, path).await
     }
 }

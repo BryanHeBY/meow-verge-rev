@@ -128,7 +128,7 @@ pub fn take_webview_needs_reload() -> bool {
 }
 
 ///
-/// macOS may kill hidden WebContent under memory pressure. Clean orphaned Mihomo subscriptions,
+/// macOS may kill hidden WebContent under memory pressure. Clean orphaned core controller subscriptions,
 /// reload visible webviews immediately, and defer a hidden main-window reload until activation.
 /// Registering this callback replaces Tauri's default automatic reload.
 #[cfg(target_os = "macos")]
@@ -160,9 +160,9 @@ pub fn on_web_content_process_terminated(webview: &tauri::Webview) {
     let webview = webview.clone();
     crate::process::AsyncHandler::spawn(move || async move {
         if let Err(err) = handle::Handle::mihomo().clear_all_ws_connections() {
-            logging!(warn, Type::Window, "清理 Mihomo WebSocket 连接失败: {err}");
+            logging!(warn, Type::Window, "清理 Meow WebSocket 连接失败: {err}");
         } else {
-            logging!(info, Type::Window, "已清理全部 Mihomo WebSocket 连接");
+            logging!(info, Type::Window, "已清理全部 Meow WebSocket 连接");
         }
         if reload_now {
             logging_error!(Type::Window, webview.reload());
