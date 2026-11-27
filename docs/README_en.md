@@ -16,6 +16,8 @@ Meow Verge Rev is a Tauri desktop proxy client forked from [Clash Verge Rev](htt
 
 Subscription requests keep the inherited `clash-verge/v<version>` User-Agent for providers that select a profile by client identity. The interface and system notifications use Meow Verge Rev branding.
 
+Fresh installations use mixed proxy port `7890` by default. Upgrades do not change explicitly configured ports.
+
 ## Build and test locally
 
 Install Node.js, pnpm, Rust, Git, CMake, a C/C++ toolchain, and your platform's native dependencies. Linux needs the GTK 3 and WebKitGTK 4.1 development files. From the repository root:

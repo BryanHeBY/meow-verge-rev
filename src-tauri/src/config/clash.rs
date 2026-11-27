@@ -299,10 +299,13 @@ fn test_clash_info() {
 
     assert_eq!(
         IClashTemp(IClashTemp::guard(Mapping::new())).get_client_info(),
-        get_result(7897, "127.0.0.1:9097")
+        get_result(7890, "127.0.0.1:9097")
     );
 
-    assert_eq!(get_case("", ""), get_result(7897, "127.0.0.1:9097"));
+    assert_eq!(get_case("", ""), get_result(7890, "127.0.0.1:9097"));
+    assert_eq!(IClashTemp::template().get_mixed_port(), 7890);
+    assert_eq!(crate::config::IVerge::template().verge_mixed_port, Some(7890));
+    assert_eq!(get_case(7897, ""), get_result(7897, "127.0.0.1:9097"));
 
     assert_eq!(get_case(65537, ""), get_result(1, "127.0.0.1:9097"));
 

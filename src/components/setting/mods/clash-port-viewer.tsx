@@ -21,6 +21,7 @@ import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
 import getSystem from '@/utils/get-system'
+import { DEFAULT_MIXED_PORT } from '@/utils/mixed-port'
 
 import { useSettingDialog } from '../settings-search-context'
 
@@ -161,7 +162,7 @@ export const ClashPortViewer = forwardRef<ClashPortViewerRef>((_, ref) => {
   const { verge } = useVerge()
   const { clashInfo } = useClashInfo()
   const configuredMixedPort =
-    verge?.verge_mixed_port ?? clashInfo?.mixed_port ?? 7897
+    verge?.verge_mixed_port ?? clashInfo?.mixed_port ?? DEFAULT_MIXED_PORT
   const displayedMixedPort = useDisplayedMixedPort()
   const [open, setOpen] = useState(false)
   const [ports, setPorts] = useState(() =>

@@ -1,3 +1,5 @@
+export const DEFAULT_MIXED_PORT = 7890
+
 interface MixedPortSources {
   live?: number | null
   runtime?: number | null
@@ -17,4 +19,4 @@ export const resolveDisplayedMixedPort = ({
   selected,
   merge,
 }: MixedPortSources): number =>
-  [live, runtime, selected, merge].find(isValidPort) ?? 7897
+  [live, runtime, selected, merge].find(isValidPort) ?? DEFAULT_MIXED_PORT
