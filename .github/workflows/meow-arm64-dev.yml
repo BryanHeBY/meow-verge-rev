@@ -20,6 +20,7 @@ jobs:
     env:
       TARGET: aarch64-unknown-linux-gnu
       RUSTUP_AUTO_INSTALL: '0'
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: gcc
       CARGO_INCREMENTAL: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       MEOW_TARGET_DIR: ${{ github.workspace }}/target-meow
@@ -31,12 +32,15 @@ jobs:
           persist-credentials: false
 
       - name: Check native architecture and recursive source pin
+        id: source-pin
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
           test "$(git ls-tree HEAD vendor/meow-rs | awk '{print $1}')" = 160000
-          test "$(git rev-parse HEAD:vendor/meow-rs)" = "$(git -C vendor/meow-rs rev-parse HEAD)"
+          meow_pin=$(git rev-parse HEAD:vendor/meow-rs)
+          test "$meow_pin" = "$(git -C vendor/meow-rs rev-parse HEAD)"
+          printf 'meow=%s\n' "$meow_pin" >> "$GITHUB_OUTPUT"
           git submodule status --recursive | tee submodules.txt
           if grep -Eq '^[-+U]' submodules.txt; then exit 1; fi
 
@@ -57,6 +61,19 @@ jobs:
           done
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
 
+      - name: Cache ARM64 Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          prefix-key: v1-mvr-native-ubuntu2404-arm64
+          key: aarch64-unknown-linux-gnu-meow-${{ steps.source-pin.outputs.meow }}
+          workspaces: |
+            . -> target
+            vendor/meow-rs -> ../../target-meow
+          cache-bin: 'false'
+          cache-all-crates: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+
       - uses: pnpm/action-setup@v6
         with:
           run_install: false
@@ -64,17 +81,24 @@ jobs:
         with:
           node-version: '26.13.1'
           cache: pnpm
-      - name: Build unsigned Debian package
-        shell: bash
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Build pinned Meow and stage package resources
+        run: pnpm run prebuild "$TARGET"
+
+      - name: Build desktop app and unsigned Debian package
         env:
           NODE_OPTIONS: --max-old-space-size=4096
           TAURI_ENV_TARGET_TRIPLE: aarch64-unknown-linux-gnu
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: gcc
+        run: pnpm tauri build --target "$TARGET" --bundles deb
+
+      - name: Report build directories before cache pruning
+        if: always()
         run: |
-          set -euo pipefail
-          pnpm install --frozen-lockfile
-          pnpm run prebuild "$TARGET"
-          pnpm tauri build --target "$TARGET" --bundles deb
+          for dir in target target-meow; do
+            if [ -d "$dir" ]; then du -sh -- "$dir"; fi
+          done
 
       - name: Check packaged executables and smoke test the sole sidecar
         shell: bash
