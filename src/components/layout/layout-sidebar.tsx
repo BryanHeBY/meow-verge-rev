@@ -4,7 +4,7 @@ import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import LogoSvg from '@/assets/image/logo.svg?react'
-import MeowIcon from '@/assets/image/meow-verge-mark.svg?react'
+import MeowIcon from '@/assets/image/meow-verge-header.svg?react'
 import { useVerge } from '@/hooks/use-verge'
 import { useNavMenuOrder } from '@/pages/_layout/hooks'
 import { navItems } from '@/pages/_navigation'
