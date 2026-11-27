@@ -74,16 +74,19 @@ Ubuntu-only system packages:
 sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
 
-### Download the Mihomo Core Binary (Automatic)
+### Prepare the Meow Core
 
 ```bash
 pnpm run prebuild
-pnpm run prebuild --force  # Re-download and overwrite Mihomo core and service binaries
+pnpm run prebuild --force  # Refresh the bundled resources
+pnpm run prebuild:core    # Stage only the pinned Meow kernel
 ```
 
-### Service Development
+For kernel build details and local overrides, see [Meow desktop sidecar](docs/meow-sidecar.md).
 
-The app consumes the published `clash_verge_service_ipc` crate from its git tag (see [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml)). To work on the Service itself, clone [`clash-verge-service-ipc`](https://github.com/clash-verge-rev/clash-verge-service-ipc) alongside `clash-verge-rev`, check out the matching tag, and temporarily point the dependency at the local path before building.
+### Upstream Service Development
+
+The fork does not ship or use the upstream privileged service. The retained upstream code consumes the published `clash_verge_service_ipc` crate from its git tag (see [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml)). To work on the Service itself, clone [`clash-verge-service-ipc`](https://github.com/clash-verge-rev/clash-verge-service-ipc) alongside `clash-verge-rev`, check out the matching tag, and temporarily point the dependency at the local path before building.
 
 ### Run the Development Server
 
