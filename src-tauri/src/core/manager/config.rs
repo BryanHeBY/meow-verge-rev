@@ -513,6 +513,16 @@ mod tests {
         assert_eq!(persisted["mode"].as_str(), Some("rule"));
         assert_eq!(persisted["rules"][0].as_str(), Some("MATCH,DIRECT"));
         assert!(runtime.dns_override.is_none());
+
+        for selected in [0, IClashTemp::template().get_mixed_port()] {
+            let (_, yaml) = super::startup_fallback(selected)?;
+            let fallback: Mapping = serde_yaml_ng::from_str(&yaml)?;
+            assert_eq!(fallback["mixed-port"].as_u64(), Some(7890));
+            assert_eq!(fallback.len(), 4);
+        }
+        let (_, yaml) = super::startup_fallback(7897)?;
+        let explicit: Mapping = serde_yaml_ng::from_str(&yaml)?;
+        assert_eq!(explicit["mixed-port"].as_u64(), Some(7897));
         Ok(())
     }
 
