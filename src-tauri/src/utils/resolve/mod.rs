@@ -38,7 +38,6 @@ pub(crate) fn init_work_dir_and_logger() -> anyhow::Result<()> {
 
 pub(crate) fn resolve_setup_sync() {
     AsyncHandler::spawn(|| async {
-        AsyncHandler::spawn_blocking(init_scheme);
         AsyncHandler::spawn_blocking(server::embed_server);
         #[cfg(target_os = "linux")]
         AsyncHandler::spawn_blocking(watch_linux_theme_changed);
@@ -95,10 +94,6 @@ async fn resolve_setup() {
     resolve_done();
 }
 
-fn init_scheme() {
-    logging_error!(Type::Setup, init::init_scheme());
-}
-
 pub(crate) async fn resolve_scheme(param: &str) {
     logging_error!(Type::Setup, scheme::resolve_scheme(param).await);
 }
@@ -153,6 +148,13 @@ async fn init_auto_backup() {
 }
 
 async fn init_silent_updater() {
+    // The fork has no application release feed yet. Never resume an inherited
+    // upstream download or install a cached stock Clash Verge update.
+    const MEOW_APP_UPDATE_FEED_CONFIGURED: bool = false;
+    if !MEOW_APP_UPDATE_FEED_CONFIGURED {
+        return;
+    }
+
     use crate::core::SilentUpdater;
     use crate::core::handle::Handle;
 
@@ -201,6 +203,10 @@ async fn init_verge_config_before_window() -> bool {
 }
 
 async fn init_service_manager() {
+    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        crate::core::runstate::RUN_STATE.observe(crate::core::runstate::ServiceHealth::NotInstalled);
+        return;
+    }
     clash_verge_service_ipc::set_config(Some(ServiceManager::config())).await;
 
     SERVICE_MANAGER.detect_startup_status().await;

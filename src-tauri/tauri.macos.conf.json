@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
-  "productName": "Clash Verge",
+  "identifier": "io.github.bryanheby.meow-verge-rev",
+  "productName": "Meow Verge Rev",
   "bundle": {
     "targets": ["app", "dmg"],
     "macOS": {
@@ -28,8 +28,7 @@
           "x": 200,
           "y": 180
         }
-      },
-      "infoPlist": "packages/macos/info_merge.plist"
+      }
     }
   }
 }

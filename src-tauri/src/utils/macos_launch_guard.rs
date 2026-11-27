@@ -225,6 +225,26 @@ pub fn enforce_before_initialization() -> LaunchDisposition {
     }
 }
 
+const MEOW_APP_BUNDLE_NAME: &str = "Meow Verge Rev.app";
+
+/// A directory named like our product is not enough to grant replacement.
+fn is_meow_bundle(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return false;
+    }
+    std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleIdentifier"])
+        .arg(path.join("Contents/Info.plist"))
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && std::str::from_utf8(&out.stdout).is_ok_and(|id| id.trim() == crate::utils::dirs::APP_ID)
+        })
+}
+
 fn move_and_relaunch(bundle: &Path, home: &Path) -> LaunchDisposition {
     let system_root = Path::new("/Applications");
     let system_writable = path_is_writable(system_root);
@@ -233,12 +253,18 @@ fn move_and_relaunch(bundle: &Path, home: &Path) -> LaunchDisposition {
     } else {
         home.join("Applications")
     };
-    let Some(bundle_name) = bundle.file_name() else {
+    if !is_meow_bundle(bundle) {
         show_message(&clash_verge_i18n::t!("launchGuard.bundleNameError"));
         return LaunchDisposition::Exit;
-    };
-    let destination = destination_root.join(bundle_name);
-    let exists = destination.exists();
+    }
+    // Do not derive the destination from the downloaded filename: a renamed
+    // Meow bundle must never target an existing Clash Verge installation.
+    let destination = destination_root.join(MEOW_APP_BUNDLE_NAME);
+    let exists = std::fs::symlink_metadata(&destination).is_ok();
+    if exists && !is_meow_bundle(&destination) {
+        show_message("Meow Verge Rev will not replace an application with a different bundle identifier.");
+        return LaunchDisposition::Exit;
+    }
     let destination_display = destination.display().to_string();
     let prompt = if exists {
         clash_verge_i18n::t!("launchGuard.replacePrompt").replace("{destination}", &destination_display)
@@ -265,6 +291,11 @@ fn move_and_relaunch(bundle: &Path, home: &Path) -> LaunchDisposition {
     if !copy.is_ok_and(|status| status.success()) {
         let _ = remove_existing_target(&staging);
         show_message(&clash_verge_i18n::t!("launchGuard.moveFailed"));
+        return LaunchDisposition::Exit;
+    }
+    if !is_meow_bundle(&staging) || (std::fs::symlink_metadata(&destination).is_ok() && !is_meow_bundle(&destination)) {
+        let _ = remove_existing_target(&staging);
+        show_message("Meow Verge Rev will not replace an application with a different bundle identifier.");
         return LaunchDisposition::Exit;
     }
     let backup = match activate_staged_bundle(&staging, &destination, &backup) {
@@ -305,7 +336,7 @@ fn sibling_swap_path(destination: &Path, label: &str) -> PathBuf {
     let name = destination
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Clash Verge.app");
+        .unwrap_or(MEOW_APP_BUNDLE_NAME);
     destination.with_file_name(format!(".{name}.{label}-{}", std::process::id()))
 }
 
@@ -420,6 +451,34 @@ mod tests {
             evaluate_install_location_with_roots(&user_exe, &home, &system),
             LaunchLocation::Allowed { .. }
         );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_plist_identity_even_when_bundle_name_is_renamed() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("meow-launch-guard-id-{}", std::process::id()));
+        let stock = root.join(super::MEOW_APP_BUNDLE_NAME);
+        let renamed_meow = root.join("Clash Verge.app");
+        for (bundle, identifier) in [
+            (&stock, "io.github.clash-verge-rev.clash-verge-rev"),
+            (&renamed_meow, crate::utils::dirs::APP_ID),
+        ] {
+            std::fs::create_dir_all(bundle.join("Contents"))?;
+            std::fs::write(
+                bundle.join("Contents/Info.plist"),
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{identifier}</string></dict></plist>"#
+                ),
+            )?;
+        }
+        let link = root.join("link.app");
+        std::os::unix::fs::symlink(&renamed_meow, &link)?;
+
+        assert!(!super::is_meow_bundle(&stock));
+        assert!(super::is_meow_bundle(&renamed_meow));
+        assert!(!super::is_meow_bundle(&link));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

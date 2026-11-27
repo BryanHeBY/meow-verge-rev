@@ -119,9 +119,7 @@ export const useClash = () => {
     })
   })
 
-  const version = versionData?.meta
-    ? `${versionData.version} Mihomo`
-    : versionData?.version || '-'
+  const version = versionData?.version ? `Meow ${versionData.version}` : '-'
 
   return {
     clash,

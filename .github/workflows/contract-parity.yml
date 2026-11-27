@@ -1,6 +1,8 @@
 name: Contract Parity
 
 on:
+  push:
+    branches: [dev]
   pull_request:
     paths:
       - "src-tauri/**/*.rs"
@@ -10,7 +12,10 @@ on:
       - "src-tauri/Cargo.toml"
       - "crates/**/Cargo.toml"
       - "rust-toolchain.toml"
-      - "src-tauri/tauri.conf*.json"
+      - "src-tauri/tauri*.conf.json"
+      - "src-tauri/webview2.*.json"
+      - "scripts/meow-sidecar*.mjs"
+      - "scripts/prebuild.mjs"
       - "src/services/bindings.ts"
       - "scripts/gen-contract.mjs"
       - "scripts/check-contract-changes.mjs"
@@ -68,11 +73,14 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Verify Meow sidecar packaging
+        run: node --test scripts/meow-sidecar.test.mjs
+
       - name: Provision sidecar placeholders for tauri-build
         run: |
           mkdir -p src-tauri/sidecar src-tauri/resources dist
           touch dist/index.html
-          for bin in clash-verge-service clash-verge-service-install clash-verge-service-uninstall verge-mihomo verge-mihomo-alpha; do
+          for bin in verge-meow; do
             touch "src-tauri/sidecar/${bin}-x86_64-unknown-linux-gnu"
           done
 

@@ -9,7 +9,6 @@ import {
 } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import { revalidateQueries } from '@/services/query-client'
-import { requestService } from '@/services/service-request'
 import type { AppStoreAction } from '@/store/app-state'
 
 const nativeWindow = vi.hoisted(() => ({
@@ -28,7 +27,6 @@ vi.mock('@/services/cmds', () => ({
   takeServiceRepairNotice: vi.fn().mockResolvedValue(false),
   takeServiceOwnerNotice: vi.fn().mockResolvedValue(null),
 }))
-vi.mock('@/services/service-request', () => ({ requestService: vi.fn() }))
 vi.mock('@/services/notice-service', () => ({
   showNotice: { info: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }))
@@ -164,7 +162,7 @@ it('drains a DNS notice after listeners mount without duplicating its live event
   expect(revalidateQueries).toHaveBeenCalledWith([['getVergeConfig']])
 })
 
-it('offers service reinstallation for a startup path refusal even before listeners mount', async () => {
+it('explains the sidecar fallback for a startup service path refusal', async () => {
   vi.mocked(takeServiceRepairNotice)
     .mockResolvedValueOnce(true)
     .mockResolvedValue(false)
@@ -175,9 +173,9 @@ it('offers service reinstallation for a startup path refusal even before listene
   bus.handlers['verge://notice-message'](['service_core::repair_required', ''])
   await flush()
 
-  expect(requestService).toHaveBeenCalledExactlyOnceWith({
-    reason: 'serviceLocationRefused',
-  })
+  expect(showNotice.warning).toHaveBeenCalledExactlyOnceWith(
+    'settings.feedback.notifications.clashService.sidecarFallback',
+  )
 })
 
 it('explains a startup core rejection instead of the generic fallback notice', async () => {

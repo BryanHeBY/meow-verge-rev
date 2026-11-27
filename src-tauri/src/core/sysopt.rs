@@ -120,6 +120,24 @@ fn read_os_proxy_state(_sys: &Sysproxy, _auto: &Autoproxy) -> OsProxyState {
     classify_os_proxy_state(Err(anyhow::anyhow!("per-protocol proxy snapshots are macOS only")))
 }
 
+async fn still_our_proxy(sys: Sysproxy, auto: Autoproxy) -> bool {
+    #[cfg(target_os = "macos")]
+    return current_os_proxy_state(sys, auto).await == OsProxyState::AlreadyApplied;
+
+    #[cfg(not(target_os = "macos"))]
+    tokio::task::spawn_blocking(move || {
+        let (Ok(current_sys), Ok(current_auto)) = (Sysproxy::get_system_proxy(), Autoproxy::get_auto_proxy()) else {
+            return false;
+        };
+        current_sys.enable == sys.enable
+            && current_auto.enable == auto.enable
+            && (!sys.enable || (current_sys.host == sys.host && current_sys.port == sys.port))
+            && (!auto.enable || current_auto.url == auto.url)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// Disable, drain a racing guard if needed, then disable again.
 async fn disable_until_the_last_write_is_ours<Disable, DisableFuture, Drain, DrainFuture>(
     drained: bool,
@@ -245,6 +263,7 @@ pub(crate) struct Sysopt {
     proxy_state_lock: TokioMutex<(Sysproxy, Autoproxy)>,
     guard_operation_lock: TokioMutex<()>,
     reset_sysproxy: AtomicBool,
+    owns_os_proxy: AtomicBool,
     guard: Arc<RwLock<GuardMonitor>>,
 }
 
@@ -254,6 +273,7 @@ impl Default for Sysopt {
             proxy_state_lock: TokioMutex::new((Sysproxy::default(), Autoproxy::default())),
             guard_operation_lock: TokioMutex::new(()),
             reset_sysproxy: AtomicBool::new(false),
+            owns_os_proxy: AtomicBool::new(false),
             guard: Arc::new(RwLock::new(GuardMonitor::new(GuardType::None, Duration::from_secs(30)))),
         }
     }
@@ -418,14 +438,17 @@ impl Sysopt {
     pub(super) async fn update_sysproxy(&self) -> Result<()> {
         let mut proxy_state = self.proxy_state_lock.lock().await;
         let verge = Config::verge().await.latest_arc();
+        if !verge.enable_system_proxy.unwrap_or_default() {
+            drop(proxy_state);
+            return self.reset_sysproxy().await;
+        }
         // Configured, not live: this runs while the Core is being started or restarted, and
         // asking a Core that is not up yet would only fall back here anyway.
         let port = MixedPort::desired().await;
         let pac_port = server::embedded_server_port()?;
         let bypass = get_bypass().await;
 
-        let (sys_enable, pac_enable, proxy_host, proxy_guard) = (
-            verge.enable_system_proxy.unwrap_or_default(),
+        let (pac_enable, proxy_host, proxy_guard) = (
             verge.proxy_auto_config.unwrap_or_default(),
             verge.proxy_host.as_deref().unwrap_or("127.0.0.1"),
             verge.enable_proxy_guard.unwrap_or_default(),
@@ -438,13 +461,7 @@ impl Sysopt {
             sys.bypass = bypass.into();
             auto.url = format!("http://{proxy_host}:{pac_port}/commands/pac");
 
-            // `enable_system_proxy` is the master switch.
-            // When disabled, force clear both global proxy and PAC at OS level.
-            let guard_type = if !sys_enable {
-                sys.enable = false;
-                auto.enable = false;
-                GuardType::None
-            } else if pac_enable {
+            let guard_type = if pac_enable {
                 sys.enable = false;
                 auto.enable = true;
                 if proxy_guard {
@@ -523,7 +540,8 @@ impl Sysopt {
             }
         }
 
-        // Never point the guard at a target that failed to reach the OS.
+        // A successful application is the only event that grants ownership.
+        self.owns_os_proxy.store(true, Ordering::Release);
         self.access_guard().write().set_guard_type(guard_type);
         Ok(())
     }
@@ -548,28 +566,31 @@ impl Sysopt {
         let _guard_operation = self.guard_operation_lock.lock().await;
         let drained = self.stop_proxy_guard_locked().await;
 
-        // 直接关闭所有代理
-        let (sys, auto) = {
-            let (sys, auto) = &mut *proxy_state;
-            sys.enable = false;
-            auto.enable = false;
-            (sys.clone(), auto.clone())
-        };
-
-        // The match is trustworthy only after the guard drained.
-        if cfg!(target_os = "macos")
-            && drained
-            && current_os_proxy_state(sys.clone(), auto.clone()).await == OsProxyState::AlreadyApplied
-        {
+        if !self.owns_os_proxy.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // A still-running guard can change the target after our snapshot.
+        anyhow::ensure!(drained, "Meow proxy guard did not stop; cannot prove proxy ownership");
+        let (current_sys, current_auto) = &*proxy_state;
+        if !still_our_proxy(current_sys.clone(), current_auto.clone()).await {
+            self.owns_os_proxy.store(false, Ordering::Release);
             return Ok(());
         }
 
+        // Reset only an OS target that is still ours. Leave the attempted
+        // target intact on error so a bounded caller can retry the same reset.
+        let (mut sys, mut auto) = (current_sys.clone(), current_auto.clone());
+        sys.enable = false;
+        auto.enable = false;
         disable_until_the_last_write_is_ours(
             drained,
             || disable_all_proxies(sys.clone(), auto.clone()),
             || self.stop_proxy_guard_locked(),
         )
-        .await
+        .await?;
+        *proxy_state = (sys, auto);
+        self.owns_os_proxy.store(false, Ordering::Release);
+        Ok(())
     }
 }
 

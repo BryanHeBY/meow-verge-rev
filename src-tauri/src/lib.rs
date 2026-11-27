@@ -63,8 +63,9 @@ mod app_init {
             .plugin(tauri_plugin_http::init())
             .plugin(
                 tauri_plugin_mihomo::Builder::new()
-                    .protocol(tauri_plugin_mihomo::models::Protocol::LocalSocket)
-                    .socket_path(crate::config::IClashTemp::guard_external_controller_ipc())
+                    .protocol(tauri_plugin_mihomo::models::Protocol::Http)
+                    .external_host("127.0.0.1")
+                    .external_port(0)
                     .build(),
             );
 
@@ -79,12 +80,8 @@ mod app_init {
 
     /// Setup deep link handling
     pub fn setup_deep_links(app: &tauri::App) {
-        #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
-        {
-            logging!(debug, Type::Setup, "注册深层链接...");
-            let _ = app.deep_link().register_all();
-        }
-
+        // Registration belongs to the bundled installer. Launching a build
+        // (including a development checkout) must not change URL defaults.
         app.deep_link().on_open_url(|event| {
             let urls = event.urls();
             AsyncHandler::spawn(move || async move {
@@ -97,17 +94,10 @@ mod app_init {
 
     /// Setup autostart plugin
     pub fn setup_autostart(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+        let auto_start_plugin_builder = tauri_plugin_autostart::Builder::new().app_name(crate::utils::dirs::APP_ID);
         #[cfg(target_os = "macos")]
-        let mut auto_start_plugin_builder = tauri_plugin_autostart::Builder::new();
-        #[cfg(not(target_os = "macos"))]
-        let auto_start_plugin_builder = tauri_plugin_autostart::Builder::new();
+        let auto_start_plugin_builder = auto_start_plugin_builder.macos_launcher(MacosLauncher::LaunchAgent);
 
-        #[cfg(target_os = "macos")]
-        {
-            auto_start_plugin_builder = auto_start_plugin_builder
-                .macos_launcher(MacosLauncher::LaunchAgent)
-                .app_name(&app.config().identifier);
-        }
         app.handle().plugin(auto_start_plugin_builder.build())?;
         Ok(())
     }
@@ -270,7 +260,7 @@ pub fn run() -> std::process::ExitCode {
 
             #[cfg(target_os = "macos")]
             if let Some(window) = _app_handle.get_webview_window("main") {
-                let _ = window.set_title("Clash Verge");
+                let _ = window.set_title("Meow Verge Rev");
             }
         }
 

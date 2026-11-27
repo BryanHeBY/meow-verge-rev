@@ -39,7 +39,7 @@ use menu_def::{MenuIds, MenuTexts};
 type ProxyMenuItem = (Option<Submenu<Wry>>, Vec<Box<dyn IsMenuItem<Wry>>>);
 
 const TRAY_CLICK_DEBOUNCE_MS: u64 = 300;
-pub const TRAY_ID: &str = "clash-verge-rev-tray";
+pub const TRAY_ID: &str = "meow-verge-rev-tray";
 
 static TOOLTIP_VERSION: LazyLock<&'static str> = LazyLock::new(|| {
     let v = env!("CARGO_PKG_VERSION");
@@ -364,7 +364,7 @@ impl Tray {
         let reassembled_version = *TOOLTIP_VERSION;
 
         let tooltip = format!(
-            "Clash Verge {}\n{}: {}\n{}: {}\n{}: {}",
+            "Meow Verge Rev {}\n{}: {}\n{}: {}\n{}: {}",
             reassembled_version,
             sys_proxy_text,
             switch_str(system_proxy),

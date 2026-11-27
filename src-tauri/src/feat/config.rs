@@ -38,6 +38,9 @@ pub(super) async fn apply_verge_patch_locked(
     patch: &IVerge,
     not_save_file: bool,
 ) -> Result<()> {
+    if patch.enable_tun_mode == Some(true) && !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
+    }
     super::executor::apply(
         _config_write,
         super::executor::Patch::Verge {

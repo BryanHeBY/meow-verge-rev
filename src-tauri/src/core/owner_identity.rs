@@ -80,12 +80,6 @@ pub(crate) fn repair_app_data_root_owner(app_data_root: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) fn current_user_pipe_sddl() -> Result<String> {
-    let sid = windows_owner::current_sid()?;
-    Ok(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)"))
-}
-
-#[cfg(windows)]
 mod windows_owner {
     use anyhow::{Context as _, Result, bail};
     use clash_verge_logging::{Type, logging};

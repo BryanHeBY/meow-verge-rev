@@ -40,7 +40,7 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
 }
 
 fn extract_subscription_info(link_parsed: &Url) -> Option<(std::string::String, Option<String>)> {
-    if !matches!(link_parsed.scheme(), "clash" | "clash-verge") {
+    if link_parsed.scheme() != "meow-verge-rev" {
         return None;
     }
 
@@ -156,5 +156,21 @@ async fn refresh_core_config() {
             logging!(error, Type::Config, "Apply config error: {err:#}");
             handle::Handle::notice(NoticeStatus::UpdateFailed, format!("{err}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::{Url, extract_subscription_info};
+
+    #[test]
+    fn accepts_only_the_meow_scheme() -> anyhow::Result<()> {
+        for scheme in ["meow-verge-rev", "clash", "clash-verge"] {
+            let url = Url::parse(&format!(
+                "{scheme}://install-config?url=https%3A%2F%2Fexample.org%2Fprofile.yaml"
+            ))?;
+            assert_eq!(extract_subscription_info(&url).is_some(), scheme == "meow-verge-rev");
+        }
+        Ok(())
     }
 }

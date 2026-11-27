@@ -26,21 +26,68 @@ pub(super) fn explain_core_occupancy(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
-    use serde_yaml_ng::{Mapping, Value};
+/// The pinned controller client sends Bearer only over HTTP, not over local
+/// sockets. Bind Meow to a private loopback port using a per-launch random token.
+struct SidecarControl {
+    addr: std::net::SocketAddr,
+    secret: String,
+    secret_file: std::path::PathBuf,
+}
 
-    let mut config: Mapping = serde_yaml_ng::from_str(yaml)?;
-    let tun = config
-        .entry(Value::from("tun"))
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    if !tun.is_mapping() {
-        *tun = Value::Mapping(Mapping::new());
+impl SidecarControl {
+    fn new(config_dir: &Path) -> Result<Self> {
+        use std::io::Write as _;
+
+        let mut random = [0_u8; 40];
+        getrandom::fill(&mut random).context("failed to generate Meow controller token")?;
+        fn hex(bytes: &[u8]) -> String {
+            const HEX: &[u8] = b"0123456789abcdef";
+            bytes
+                .iter()
+                .flat_map(|&byte| [HEX[(byte >> 4) as usize] as char, HEX[(byte & 15) as usize] as char])
+                .collect()
+        }
+        let secret = hex(&random[..32]);
+        let nonce = hex(&random[32..]);
+        let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
+        let secret_file = config_dir.join(format!(".meow-api-{}-{nonce}.token", std::process::id()));
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&secret_file)
+        }
+        .context("failed to create Meow token file")?;
+        #[cfg(windows)]
+        let file = crate::core::owner_identity::create_private_current_user_file(&secret_file)
+            .context("failed to create Meow token file")?;
+        let control = Self {
+            addr,
+            secret,
+            secret_file,
+        };
+        // Close the file before propagating a write error so Drop can also
+        // remove incomplete files on Windows.
+        let write_result = { file }.write_all(control.secret.as_bytes());
+        write_result.context("failed to write Meow token file")?;
+        Ok(control)
     }
-    tun.as_mapping_mut()
-        .context("invalid Sidecar TUN configuration")?
-        .insert(Value::from("enable"), Value::Bool(false));
-    Ok(serde_yaml_ng::to_string(&config)?)
+}
+
+impl Drop for SidecarControl {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.secret_file);
+    }
+}
+
+fn retire_sidecar_controller() {
+    let client = handle::Handle::mihomo();
+    // Setting None would revert to the plugin's default 9090.
+    client.update_external_port(Some(0));
+    client.update_secret(None);
 }
 
 const SIDECAR_READINESS_ATTEMPTS: usize = 30;
@@ -110,7 +157,7 @@ where
 {
     let attempts = NonZeroUsize::new(max_attempts)
         .context("sidecar readiness was configured with no attempts")
-        .context("Mihomo API did not become ready")?;
+        .context("Meow API did not become ready")?;
     retry(RetryPolicy::fixed(attempts, retry_delay), |attempt| {
         let future = probe();
         async move {
@@ -127,7 +174,7 @@ where
         }
     })
     .await
-    .context("Mihomo API did not become ready")
+    .context("Meow API did not become ready")
 }
 
 fn should_clear_terminated_sidecar(running_mode: &RunningMode, current_pid: Option<u32>, terminated_pid: u32) -> bool {
@@ -161,55 +208,28 @@ impl CoreManager {
     #[tracing::instrument(skip_all, level = "info", fields(pid = tracing::field::Empty))]
     pub(super) async fn start_core_by_sidecar(&self) -> Result<()> {
         self.wait_for_sidecar_exit().await?;
-        let execution = clash_verge_service_ipc::execution::reserve_sidecar()
-            .await
-            .inspect_err(service::record_residual_service)
-            .map_err(explain_core_occupancy)?;
         self.core_stopped();
 
-        let sidecar_ipc = dirs::sidecar_ipc_path()?;
-        handle::Handle::app_handle()
-            .mihomo()
-            .update_socket_path(dirs::path_to_str(&sidecar_ipc)?.to_owned())?;
-        #[cfg(target_os = "windows")]
-        let config_file = if crate::core::runstate::RUN_STATE.state().is_admin {
-            Config::generate_file().await?
-        } else {
-            // Reconciliation persists the preference later; the first spawn must already have TUN off.
-            let yaml = sidecar_config_without_tun(&Config::runtime_config_yaml().await?)?;
-            Config::write_runtime_file(&yaml).await?
-        };
-        #[cfg(not(target_os = "windows"))]
         let config_file = Config::generate_file().await?;
         let app_handle = handle::Handle::app_handle();
-        let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
+        let clash_core = crate::config::IVerge::MEOW_CORE;
         let config_dir = dirs::app_home_dir()?;
-        #[cfg(unix)]
-        discard_unwritable_core_cache(&config_dir);
-
-        #[cfg(unix)]
-        let previous_mask = unsafe { tauri_plugin_clash_verge_sysinfo::libc::umask(0o077) };
+        let control = SidecarControl::new(&config_dir)?;
+        let address = control.addr.to_string();
         let command = app_handle
             .shell()
-            .sidecar(clash_core.as_str())
-            .map_err(|error| anyhow::anyhow!("failed to build sidecar command for core {clash_core:?}: {error:#}"))?;
+            .sidecar(clash_core)
+            .map_err(|error| anyhow::anyhow!("failed to build sidecar command for {clash_core}: {error:#}"))?;
         let command = command.args([
             "-d",
             dirs::path_to_str(&config_dir)?,
             "-f",
             dirs::path_to_str(&config_file)?,
-            if cfg!(windows) {
-                "-ext-ctl-pipe"
-            } else {
-                "-ext-ctl-unix"
-            },
-            dirs::path_to_str(&sidecar_ipc)?,
+            "--ext-ctl",
+            &address,
+            "--secret-file",
+            dirs::path_to_str(&control.secret_file)?,
         ]);
-        #[cfg(windows)]
-        let command = command.env(
-            "LISTEN_NAMEDPIPE_SDDL",
-            crate::core::owner_identity::current_user_pipe_sddl()?,
-        );
         let (mut rx, child) = command.spawn().map_err(|error| {
             anyhow::anyhow!(
                 "failed to start sidecar core {clash_core:?} with config {} and data directory {}: {error:#}",
@@ -218,7 +238,9 @@ impl CoreManager {
             )
         })?;
         let (terminated, termination) = tokio::sync::oneshot::channel();
-        *self.sidecar_exit.lock().await = Some(execution.release_after_exit(child.pid(), termination));
+        *self.sidecar_exit.lock().await = Some(tokio::spawn(async move {
+            let _ = termination.await;
+        }));
         #[cfg(target_os = "windows")]
         let job = {
             match create_and_assign_sidecar_job(child.pid()) {
@@ -240,10 +262,9 @@ impl CoreManager {
             }
         };
 
-        #[cfg(unix)]
-        unsafe {
-            tauri_plugin_clash_verge_sysinfo::libc::umask(previous_mask)
-        };
+        let client = app_handle.mihomo();
+        client.update_secret(Some(&control.secret));
+        client.update_external_port(Some(control.addr.port()));
 
         let pid = child.pid();
         tracing::Span::current().record("pid", pid);
@@ -287,13 +308,14 @@ impl CoreManager {
                 handle::Handle::mihomo().get_version().await
             })
             .await
-            .context("Mihomo readiness probe timed out")??;
+            .context("Meow readiness probe timed out")??;
             Ok(())
         })
         .await;
         if let Err(readiness_error) = readiness {
             proxy_control::stop_guard().await;
             self.core_stopped();
+            retire_sidecar_controller();
             return match child.kill() {
                 Ok(()) => Err(readiness_error),
                 Err(kill_error) => Err(anyhow::anyhow!(
@@ -330,6 +352,7 @@ impl CoreManager {
             }
         }
         let result = self.wait_for_sidecar_exit().await;
+        retire_sidecar_controller();
         self.core_stopped();
         result
     }
@@ -398,6 +421,7 @@ impl CoreManager {
             return;
         }
 
+        retire_sidecar_controller();
         let _ = self.take_child_sidecar();
         #[cfg(target_os = "windows")]
         self.set_job_handle(None);
@@ -405,107 +429,6 @@ impl CoreManager {
         self.core_stopped();
         #[cfg(target_os = "macos")]
         crate::utils::resolve::dns::sync_public_dns().await;
-    }
-}
-
-/// Drops a `cache.db` the current user cannot write before handing the directory to the core.
-///
-/// mihomo keeps `profile.store-selected` in `cache.db` inside its data directory. Service builds
-/// before the runtime staging rework ran the core as root against this same directory without a
-/// umask, leaving the file as `root:staff 0644`: still readable, so the core loads stale
-/// selections, but never writable again, so it silently stops recording new ones. Nothing
-/// repairs it either, because the service-side cleanup only runs inside the service. Removing it
-/// lets the core recreate the cache under the current user; the fake-ip leases and frozen
-/// selections that go with it could not be updated anyway.
-#[cfg(unix)]
-fn discard_unwritable_core_cache(config_dir: &Path) {
-    let cache = config_dir.join("cache.db");
-    // Appending neither creates nor truncates, so this only asks whether a write would be allowed.
-    match std::fs::OpenOptions::new().append(true).open(&cache) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            // Unlinking is governed by the directory, which the current user owns.
-            match std::fs::remove_file(&cache) {
-                Ok(()) => logging!(
-                    info,
-                    Type::Core,
-                    "Discarded a core cache the current user cannot write: {}",
-                    cache.display()
-                ),
-                Err(error) => logging!(
-                    warn,
-                    Type::Core,
-                    "Failed to discard the unwritable core cache {}: {error}",
-                    cache.display()
-                ),
-            }
-        }
-        Err(error) => logging!(
-            warn,
-            Type::Core,
-            "Failed to probe the core cache {}: {error}",
-            cache.display()
-        ),
-    }
-}
-
-#[cfg(all(test, unix))]
-mod core_cache_tests {
-    use super::discard_unwritable_core_cache;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fn scratch(name: &str) -> anyhow::Result<std::path::PathBuf> {
-        let root = std::env::temp_dir().join(format!("clash-verge-core-cache-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root)?;
-        Ok(root)
-    }
-
-    #[test]
-    fn an_unwritable_cache_is_discarded() -> anyhow::Result<()> {
-        // root ignores the permission bits, so the probe cannot fail there.
-        if unsafe { tauri_plugin_clash_verge_sysinfo::libc::geteuid() } == 0 {
-            return Ok(());
-        }
-        let root = scratch("unwritable")?;
-        let cache = root.join("cache.db");
-        std::fs::write(&cache, b"stale")?;
-        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o444))?;
-
-        discard_unwritable_core_cache(&root);
-
-        assert!(!cache.exists(), "an unwritable cache must not be handed to the core");
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn a_writable_cache_is_kept() -> anyhow::Result<()> {
-        let root = scratch("writable")?;
-        let cache = root.join("cache.db");
-        std::fs::write(&cache, b"live")?;
-
-        discard_unwritable_core_cache(&root);
-
-        assert_eq!(
-            std::fs::read(&cache)?,
-            b"live",
-            "a writable cache carries the stored selections and must survive"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn a_missing_cache_is_not_an_error() -> anyhow::Result<()> {
-        let root = scratch("missing")?;
-
-        discard_unwritable_core_cache(&root);
-
-        assert!(!root.join("cache.db").exists());
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
     }
 }
 
@@ -533,6 +456,28 @@ mod readiness_tests {
         }
         let error = super::explain_core_occupancy(anyhow::anyhow!("could not inspect remaining cores"));
         assert_eq!(error.to_string(), "could not inspect remaining cores");
+    }
+
+    #[test]
+    fn controller_is_loopback_and_token_uses_private_temporary_file() -> anyhow::Result<()> {
+        let control = super::SidecarControl::new(&std::env::temp_dir())?;
+        assert_eq!(control.addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert_ne!(control.addr.port(), 0);
+        assert_eq!(control.secret.len(), 64);
+        assert!(control.secret.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(std::fs::read_to_string(&control.secret_file)?, control.secret);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&control.secret_file)?.permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let path = control.secret_file.clone();
+        drop(control);
+        assert!(!path.exists());
+        Ok(())
     }
 
     #[tokio::test]

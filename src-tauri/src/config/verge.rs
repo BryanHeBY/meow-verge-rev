@@ -232,7 +232,8 @@ pub struct IVergeTheme {
 }
 
 impl IVerge {
-    pub const VALID_CLASH_CORES: &'static [&'static str] = &["verge-mihomo", "verge-mihomo-alpha"];
+    pub const MEOW_CORE: &'static str = "verge-meow";
+    pub const VALID_CLASH_CORES: &'static [&'static str] = &[Self::MEOW_CORE];
 
     pub async fn validate_and_fix_config() -> Result<()> {
         let config_path = dirs::verge_path()?;
@@ -241,33 +242,11 @@ impl IVerge {
             Err(_) => Self::template(),
         };
 
-        let mut needs_fix = false;
-
-        if let Some(ref core) = config.clash_core {
-            let core_str = core.trim();
-            if core_str.is_empty() || !Self::VALID_CLASH_CORES.contains(&core_str) {
-                logging!(
-                    warn,
-                    Type::Config,
-                    "启动时发现无效的clash_core配置: '{}', 将自动修正为 'verge-mihomo'",
-                    core
-                );
-                config.clash_core = Some("verge-mihomo".into());
-                needs_fix = true;
-            }
-        } else {
-            logging!(
-                info,
-                Type::Config,
-                "启动时发现未配置clash_core, 将设置为默认值 'verge-mihomo'"
-            );
-            config.clash_core = Some("verge-mihomo".into());
-            needs_fix = true;
-        }
-
+        let needs_fix = config.clash_core.as_deref() != Some(Self::MEOW_CORE);
         if needs_fix {
+            config.clash_core = Some(Self::MEOW_CORE.into());
             logging!(debug, Type::Config, "正在保存修正后的配置文件...");
-            help::save_yaml(&config_path, &config, Some("# Clash Verge Config")).await?;
+            help::save_yaml(&config_path, &config, Some("# Meow Verge Rev Config")).await?;
             logging!(info, Type::Config, "配置文件修正完成，需要重新加载配置");
 
             Self::reload_config_after_fix(config).await;
@@ -294,7 +273,7 @@ impl IVerge {
     }
 
     pub fn get_valid_clash_core(&self) -> String {
-        self.clash_core.clone().unwrap_or_else(|| "verge-mihomo".into())
+        Self::MEOW_CORE.into()
     }
 
     pub async fn new() -> Self {
@@ -324,7 +303,7 @@ impl IVerge {
         Self {
             app_log_max_size: Some(128),
             app_log_max_count: Some(8),
-            clash_core: Some("verge-mihomo".into()),
+            clash_core: Some(Self::MEOW_CORE.into()),
             language: Some(clash_verge_i18n::system_language().into()),
             theme_mode: Some("system".into()),
             #[cfg(not(target_os = "windows"))]
@@ -395,7 +374,7 @@ impl IVerge {
     }
 
     pub async fn save_file(&self) -> Result<()> {
-        help::save_yaml(&dirs::verge_path()?, &self, Some("# Clash Verge Config")).await
+        help::save_yaml(&dirs::verge_path()?, &self, Some("# Meow Verge Rev Config")).await
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -454,7 +433,7 @@ impl IVerge {
         patch_opt_field!(self, patch, proxy_host);
         patch_opt_field!(self, patch, theme_setting);
         patch_opt_field!(self, patch, web_ui_list);
-        patch_opt_field!(self, patch, clash_core);
+        self.clash_core = Some(Self::MEOW_CORE.into());
         patch_opt_field!(self, patch, hotkeys);
         patch_opt_field!(self, patch, enable_global_hotkey);
 

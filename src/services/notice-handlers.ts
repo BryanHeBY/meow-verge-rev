@@ -10,7 +10,6 @@ import {
 } from '@/services/cmds'
 import type { NoticeStatus } from '@/services/contract'
 import { hideNotice, showNotice } from '@/services/notice-service'
-import { requestService } from '@/services/service-request'
 
 type NavigateFunction = (path: string, options?: any) => void
 
@@ -91,7 +90,9 @@ const handlers: Record<
     void takeServiceRepairNotice()
       .then((pending) => {
         if (pending) {
-          requestService({ reason: 'serviceLocationRefused' })
+          showNotice.warning(
+            'settings.feedback.notifications.clashService.sidecarFallback',
+          )
         }
       })
       .catch((error) => {
@@ -123,8 +124,6 @@ const handlers: Record<
             { reason: notice.reason },
             0,
           )
-        } else if (notice?.kind === 'notAutoStarted') {
-          requestService({ reason: 'serviceNotAutoStarted' })
         } else if (notice) {
           showNotice.warning(
             'settings.feedback.notifications.clashService.sidecarFallback',

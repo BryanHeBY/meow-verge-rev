@@ -367,6 +367,12 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
 }
 
 /// Stateless legacy façade over [`RUN_STATE`] retained for existing call sites.
+/// The upstream privileged service is not part of this build. In particular,
+/// an installed Clash Verge Rev service must never manage Meow Verge.
+pub(crate) const PRIVILEGED_SERVICE_SUPPORTED: bool = false;
+pub(crate) const PRIVILEGED_SERVICE_UNAVAILABLE: &str =
+    "Privileged service is not supported by Meow Verge Rev; use the Meow sidecar";
+
 pub struct ServiceManager;
 
 fn service_core_path(clash_core: &str, bin_ext: &str) -> Result<PathBuf> {
@@ -568,31 +574,11 @@ fn force_reinstall_service() -> Result<()> {
     })
 }
 
-/// Publishes a core into the Service's approved directory through the elevated installer.
-///
-/// The Service only executes administrator-approved copies from its own directory, never the file
-/// beside the app, so a freshly replaced core has to be handed over before a service-mode restart
-/// asks for it. The digest pins the exact bytes being attested: it rides the elevated process's
-/// command line, which no other local account can alter, so a file swapped on disk after this
-/// hash was computed is refused by the installer instead of published.
-pub fn stage_approved_core(core_path: &Path) -> Result<()> {
-    tokio::task::block_in_place(|| {
-        invoke_service_install(
-            &[clash_verge_service_ipc::management::CoreSource {
-                name: core_path
-                    .file_name()
-                    .context("core has no filename")?
-                    .to_string_lossy()
-                    .into_owned(),
-                path: core_path.to_path_buf(),
-            }],
-            true,
-        )
-    })
-}
-
 /// Dispatches a privileged platform operation on a blocking thread.
 pub(crate) fn run_privileged_service_action(action: PendingAction) -> Result<()> {
+    if !PRIVILEGED_SERVICE_SUPPORTED {
+        bail!(PRIVILEGED_SERVICE_UNAVAILABLE);
+    }
     let (operation, label): (fn() -> Result<()>, &'static str) = match action {
         PendingAction::Install => (install_service, "install service"),
         PendingAction::Uninstall => (uninstall_service, "uninstall service"),
@@ -677,13 +663,6 @@ fn record_service_start_refusal<E: RunStateEnv>(
         store.observe(ServiceHealth::Unavailable(refusal.to_string()));
     }
     refusal.into()
-}
-
-/// Sidecar stays blocked until a reinstall replaces the residual helper, so ask for repair.
-pub(super) fn record_residual_service(error: &anyhow::Error) {
-    if let Some(residual) = error.downcast_ref::<clash_verge_service_ipc::execution::ResidualServiceError>() {
-        RUN_STATE.observe(ServiceHealth::Unavailable(residual.to_string()));
-    }
 }
 
 /// 尝试使用服务启动core
@@ -1768,6 +1747,9 @@ impl ServiceManager {
     }
 
     pub async fn handle_service_status(&self, status: ServiceStatus) -> Result<()> {
+        if !PRIVILEGED_SERVICE_SUPPORTED {
+            bail!(PRIVILEGED_SERVICE_UNAVAILABLE);
+        }
         // Box the large operation future once instead of carrying it in every calling command.
         self.run_operation(Box::pin(self.apply_service_status(status))).await
     }

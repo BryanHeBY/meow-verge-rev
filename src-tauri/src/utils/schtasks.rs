@@ -1,14 +1,11 @@
-use crate::{
-    core::owner_identity::{account_sid, current_user_sid},
-    utils::dirs::PathBufExec as _,
-};
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use crate::core::owner_identity::{account_sid, current_user_sid};
+use anyhow::{Context as _, Result, bail, ensure};
 use clash_verge_logging::{Type, logging};
 use quick_xml::escape::escape;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::windows::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use windows::{
     Win32::{
         Foundation::{E_ACCESSDENIED, ERROR_FILE_NOT_FOUND},
@@ -29,7 +26,10 @@ use winreg::{
 };
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Clash Verge Auto Launch";
+#[cfg(not(debug_assertions))]
+const RUN_VALUE: &str = "Meow Verge Rev Auto Launch";
+#[cfg(debug_assertions)]
+const RUN_VALUE: &str = "Meow Verge Rev Dev Auto Launch";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TaskMode {
@@ -40,8 +40,14 @@ enum TaskMode {
 impl TaskMode {
     const fn name(self) -> &'static str {
         match self {
-            Self::User => "Clash Verge",
-            Self::Admin => "Clash Verge (Admin)",
+            #[cfg(not(debug_assertions))]
+            Self::User => "Meow Verge Rev",
+            #[cfg(not(debug_assertions))]
+            Self::Admin => "Meow Verge Rev (Admin)",
+            #[cfg(debug_assertions)]
+            Self::User => "Meow Verge Rev Dev",
+            #[cfg(debug_assertions)]
+            Self::Admin => "Meow Verge Rev Dev (Admin)",
         }
     }
 
@@ -51,38 +57,6 @@ impl TaskMode {
             Self::Admin => "HighestAvailable",
         }
     }
-}
-
-fn get_startup_dir() -> Result<PathBuf> {
-    let appdata = std::env::var("APPDATA").map_err(|_| anyhow!("failed to read APPDATA env var"))?;
-    let startup_dir = Path::new(&appdata)
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs")
-        .join("Startup");
-
-    if !startup_dir.exists() {
-        return Err(anyhow!("startup folder does not exist: {:?}", startup_dir));
-    }
-
-    Ok(startup_dir)
-}
-
-async fn cleanup_legacy_shortcuts() -> Result<()> {
-    let startup_dir = get_startup_dir()?;
-    let old_shortcut = startup_dir.join("Clash-Verge.lnk");
-    let new_shortcut = startup_dir.join("Clash Verge.lnk");
-
-    old_shortcut
-        .remove_if_exists()
-        .await
-        .with_context(|| format!("failed to remove startup shortcut {}", old_shortcut.display()))?;
-    new_shortcut
-        .remove_if_exists()
-        .await
-        .with_context(|| format!("failed to remove startup shortcut {}", new_shortcut.display()))?;
-    Ok(())
 }
 
 fn build_task_xml(mode: TaskMode, user_sid: &str, exe: &Path) -> String {
@@ -343,7 +317,7 @@ fn configure_auto_launch(enabled: bool, mode: TaskMode) -> Result<()> {
     let tasks = ScheduledTasks::connect()?;
     let admin_task = tasks.owner(TaskMode::Admin)?;
     if mode == TaskMode::User && admin_task == TaskOwner::CurrentUser {
-        bail!("run Clash Verge as administrator to manage its existing elevated auto-launch task");
+        bail!("run Meow Verge Rev as administrator to manage its existing elevated auto-launch task");
     }
     let user_task = tasks.owner(TaskMode::User)?;
     if enabled {
@@ -369,18 +343,11 @@ pub async fn set_auto_launch(enabled: bool, is_admin: bool) -> Result<()> {
                 .downcast_ref::<WindowsError>()
                 .is_some_and(|error| error.code() == E_ACCESSDENIED)
         {
-            error.context("run Clash Verge as administrator to manage its scheduled auto-launch tasks")
+            error.context("run Meow Verge Rev as administrator to manage its scheduled auto-launch tasks")
         } else {
             error
         }
     })?;
 
-    if let Err(error) = cleanup_legacy_shortcuts().await {
-        logging!(
-            warn,
-            Type::Setup,
-            "Failed to clean up legacy startup shortcuts: {error:#}"
-        );
-    }
     Ok(())
 }

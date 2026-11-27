@@ -6,9 +6,7 @@ import { debugLog } from '@/utils/debug'
 
 import { commands } from './bindings'
 import type {
-  DownloadEvent,
   JsonValue,
-  ListenerProbe,
   ProxyPortSettings,
   UnlockItem,
   ProxyViewV1_Serialize as ProxyViewV1,
@@ -25,8 +23,6 @@ export type {
   SidecarFailureSnapshot,
   ServiceInstallOutcome,
   ProxyPortSettings,
-  ListenerTransport,
-  ListenerProbe,
   UnlockItem,
 } from './bindings'
 
@@ -277,33 +273,12 @@ export async function getEmbeddedServerPort() {
   return commands.getEmbeddedServerPort()
 }
 
-export async function changeClashCore(clashCore: string) {
-  return commands.changeClashCore(clashCore)
-}
-
 export async function restartCore() {
   return commands.restartCore()
 }
 
-export async function upgradeClashCore(force = false) {
-  return commands.upgradeClashCore(force)
-}
-
 export async function restartApp() {
   return commands.restartApp()
-}
-
-export async function installUpdate(
-  version: string,
-  onEvent: (event: DownloadEvent) => void,
-) {
-  const channel = new Channel<DownloadEvent>()
-  channel.onmessage = onEvent
-  return commands.installUpdate(version, channel)
-}
-
-export async function cancelUpdateDownload() {
-  return commands.cancelUpdateDownload()
 }
 
 export async function getAppDir() {
@@ -460,10 +435,6 @@ export const installService = async () => {
   return commands.installService()
 }
 
-export const uninstallService = async () => {
-  return commands.uninstallService()
-}
-
 export const reinstallService = async () => {
   return commands.reinstallService()
 }
@@ -482,10 +453,6 @@ export const entry_lightweight_mode = async () => {
 
 export async function getNextUpdateTime(uid: string) {
   return commands.getNextUpdateTime(uid)
-}
-
-export const probeListener = async (request: ListenerProbe) => {
-  return commands.probeListener(request)
 }
 
 export const saveProxyPorts = async (settings: ProxyPortSettings) => {

@@ -1,18 +1,11 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
-import type { PendingFailure } from '@/services/cmds'
 import { showNotice, syncSidecarFailure } from '@/services/notice-service'
 import {
   usePendingFailureList,
   useSidecarFailure,
 } from '@/store/app-store-context'
-
-/** Failures handled by the recovery dialog instead of a toast. */
-const CODES_SHOWN_AS_A_DIALOG = new Set<string>([
-  'SYSPROXY_PRIVILEGE_REQUIRED',
-  'SYSPROXY_SIDECAR_WHILE_SERVICE_READY',
-])
 
 /** Return whether a native window is visible and not minimized; fail closed. */
 const windowIsWatched = async () => {
@@ -40,14 +33,9 @@ export const usePendingFailures = () => {
   }, [sidecarFailure])
 
   useEffect(() => {
-    const asToast = failures.filter(
-      (failure) => !CODES_SHOWN_AS_A_DIALOG.has(failure.code),
-    )
-    if (asToast.length === 0) return
-
     void windowIsWatched().then((watched) => {
       if (!watched) return
-      for (const failure of asToast) {
+      for (const failure of failures) {
         const shown = shownSequencesRef.current.get(failure.code)
         if (shown !== undefined && shown >= failure.sequence) continue
         shownSequencesRef.current.set(failure.code, failure.sequence)
@@ -55,24 +43,4 @@ export const usePendingFailures = () => {
       }
     })
   }, [failures])
-}
-
-/** Return the oldest undismissed failure owned by the dialog. */
-export const useDialogFailure = () => {
-  const failures = usePendingFailureList()
-  const [dismissedSequence, setDismissedSequence] = useState<number | null>(
-    null,
-  )
-
-  const failure: PendingFailure | null =
-    failures.find((entry) => CODES_SHOWN_AS_A_DIALOG.has(entry.code)) ?? null
-
-  const dismiss = useCallback(() => {
-    setDismissedSequence(failure?.sequence ?? null)
-  }, [failure])
-
-  const shown =
-    failure && failure.sequence !== dismissedSequence ? failure : null
-
-  return { failure: shown, dismiss }
 }

@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   check_commit:
+    if: ${{ github.repository == 'clash-verge-rev/clash-verge-rev' }}
     name: Check Commit Needs Build
     uses: clash-verge-rev/clash-verge-rev/.github/workflows/check-commit-needs-build.yml@dev
     with:

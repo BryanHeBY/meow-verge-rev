@@ -1,17 +1,11 @@
-import { LanRounded, SettingsRounded } from '@mui/icons-material'
+import { SettingsRounded } from '@mui/icons-material'
 import { MenuItem, Select, TextField, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { updateGeo, type LogLevel } from 'tauri-plugin-mihomo-api'
+import type { LogLevel } from 'tauri-plugin-mihomo-api'
 
-import {
-  BaseDialog,
-  DialogRef,
-  Switch,
-  TooltipIcon,
-  switchChangeValue,
-} from '@/components/base'
+import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
 import { useClash } from '@/hooks/use-clash'
 import { useClashLog } from '@/hooks/use-clash-log'
 import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
@@ -24,14 +18,9 @@ import getSystem from '@/utils/get-system'
 
 import { ClashCoreViewer } from './mods/clash-core-viewer'
 import { ClashPortViewer } from './mods/clash-port-viewer'
-import { ControllerViewer } from './mods/controller-viewer'
 import { DnsViewer } from './mods/dns-viewer'
-import { HeaderConfiguration } from './mods/external-controller-cors'
 import { GuardState } from './mods/guard-state'
-import { NetworkInterfaceViewer } from './mods/network-interface-viewer'
 import { SettingItem, SettingList } from './mods/setting-comp'
-import { TunnelsViewer } from './mods/tunnels-viewer'
-import { WebUIViewer } from './mods/web-ui-viewer'
 
 const isWIN = getSystem() === 'windows'
 
@@ -53,12 +42,7 @@ const SettingClash = ({ onError }: Props) => {
   const displayedMixedPort = useDisplayedMixedPort()
   const [, setClashLog] = useClashLog()
 
-  const {
-    ipv6,
-    'allow-lan': allowLan,
-    'log-level': logLevel,
-    'unified-delay': unifiedDelay,
-  } = clash ?? {}
+  const { 'log-level': logLevel } = clash ?? {}
 
   const [dnsConfirmation, setDnsConfirmation] = useState<{
     profileUid: string
@@ -66,30 +50,13 @@ const SettingClash = ({ onError }: Props) => {
   } | null>(null)
   const [dnsUpdating, setDnsUpdating] = useState(false)
 
-  const webRef = useRef<DialogRef>(null)
   const portRef = useRef<DialogRef>(null)
-  const ctrlRef = useRef<DialogRef>(null)
   const coreRef = useRef<DialogRef>(null)
-  const networkRef = useRef<DialogRef>(null)
   const dnsRef = useRef<DialogRef>(null)
-  const corsRef = useRef<DialogRef>(null)
-  const tunnelRef = useRef<DialogRef>(null)
 
   const onChangeData = (patch: Partial<IConfigData>) => {
     mutateClash((old) => ({ ...old!, ...patch }), false)
   }
-  const onUpdateGeo = async () => {
-    try {
-      await mutate(() => updateGeo(), {
-        id: 'update-geo',
-        errorNotice: false,
-      })
-      showNotice.success('settings.feedback.notifications.clash.geoDataUpdated')
-    } catch (err: any) {
-      showNotice.error(err)
-    }
-  }
-
   const handleDnsToggle = useLockFn(
     async (
       enable: boolean,
@@ -129,11 +96,8 @@ const SettingClash = ({ onError }: Props) => {
 
   return (
     <SettingList title={t('settings.sections.clash.title')}>
-      <WebUIViewer ref={webRef} />
       <ClashPortViewer ref={portRef} />
-      <ControllerViewer ref={ctrlRef} />
       <ClashCoreViewer ref={coreRef} />
-      <NetworkInterfaceViewer ref={networkRef} />
       <DnsViewer ref={dnsRef} />
       <BaseDialog
         open={dnsConfirmation !== null}
@@ -158,34 +122,6 @@ const SettingClash = ({ onError }: Props) => {
           {t('settings.modals.dns.protection.message')}
         </Typography>
       </BaseDialog>
-      <HeaderConfiguration ref={corsRef} />
-      <TunnelsViewer ref={tunnelRef} />
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.allowLan"
-        label={t('settings.sections.clash.form.fields.allowLan')}
-        extra={
-          <TooltipIcon
-            title={t('settings.sections.clash.form.tooltips.networkInterface')}
-            color={'inherit'}
-            icon={LanRounded}
-            onClick={() => {
-              networkRef.current?.open()
-            }}
-          />
-        }
-      >
-        <GuardState
-          value={allowLan ?? false}
-          valueProps="checked"
-          onCatch={onError}
-          onFormat={switchChangeValue}
-          onChange={(e) => onChangeData({ 'allow-lan': e })}
-          onGuard={(e) => patchClash({ 'allow-lan': e })}
-        >
-          <Switch edge="end" />
-        </GuardState>
-      </SettingItem>
-
       <SettingItem
         data-setting-target="settings.sections.clash.form.fields.dnsOverwrite"
         label={t('settings.sections.clash.form.fields.dnsOverwrite')}
@@ -208,44 +144,6 @@ const SettingClash = ({ onError }: Props) => {
           disabled={!currentProfile || dnsUpdating || dnsConfirmation !== null}
           onChange={(_, checked) => handleDnsToggle(checked)}
         />
-      </SettingItem>
-
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.ipv6"
-        label={t('settings.sections.clash.form.fields.ipv6')}
-      >
-        <GuardState
-          value={ipv6 ?? false}
-          valueProps="checked"
-          onCatch={onError}
-          onFormat={switchChangeValue}
-          onChange={(e) => onChangeData({ ipv6: e })}
-          onGuard={(e) => patchClash({ ipv6: e })}
-        >
-          <Switch edge="end" />
-        </GuardState>
-      </SettingItem>
-
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.unifiedDelay"
-        label={t('settings.sections.clash.form.fields.unifiedDelay')}
-        extra={
-          <TooltipIcon
-            title={t('settings.sections.clash.form.tooltips.unifiedDelay')}
-            sx={{ opacity: '0.7' }}
-          />
-        }
-      >
-        <GuardState
-          value={unifiedDelay ?? false}
-          valueProps="checked"
-          onCatch={onError}
-          onFormat={switchChangeValue}
-          onChange={(e) => onChangeData({ 'unified-delay': e })}
-          onGuard={(e) => patchClash({ 'unified-delay': e })}
-        >
-          <Switch edge="end" />
-        </GuardState>
       </SettingItem>
 
       <SettingItem
@@ -309,30 +207,6 @@ const SettingClash = ({ onError }: Props) => {
       </SettingItem>
 
       <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.external"
-        label={t('settings.sections.clash.form.fields.external')}
-        extra={
-          <TooltipIcon
-            title={t('settings.sections.externalCors.tooltips.open')}
-            icon={SettingsRounded}
-            onClick={(e) => {
-              e.stopPropagation()
-              corsRef.current?.open()
-            }}
-          />
-        }
-        onClick={() => {
-          ctrlRef.current?.open()
-        }}
-      />
-
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.webUI"
-        onClick={() => webRef.current?.open()}
-        label={t('settings.sections.clash.form.fields.webUI')}
-      />
-
-      <SettingItem
         data-setting-target="settings.sections.clash.form.fields.clashCore"
         label={t('settings.sections.clash.form.fields.clashCore')}
         extra={
@@ -358,18 +232,6 @@ const SettingClash = ({ onError }: Props) => {
           }
         />
       )}
-
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.updateGeoData"
-        onClick={onUpdateGeo}
-        label={t('settings.sections.clash.form.fields.updateGeoData')}
-      />
-
-      <SettingItem
-        data-setting-target="settings.sections.clash.form.fields.tunnels.title"
-        label={t('settings.sections.clash.form.fields.tunnels.title')}
-        onClick={() => tunnelRef.current?.open()}
-      />
     </SettingList>
   )
 }

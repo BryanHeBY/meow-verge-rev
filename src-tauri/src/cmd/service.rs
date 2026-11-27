@@ -19,6 +19,12 @@ pub enum ServiceInstallOutcome {
 }
 
 async fn execute_service_operation_sync(status: ServiceStatus, error_code: &str) -> CmdResult<ServiceInstallOutcome> {
+    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        return Err(super::CommandFailure::coded(
+            error_code,
+            crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE,
+        ));
+    }
     let manager = CoreManager::global();
     let result = {
         let _lifecycle = manager.lifecycle_lock.lock().await;

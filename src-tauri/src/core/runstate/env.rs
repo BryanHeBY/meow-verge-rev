@@ -27,6 +27,9 @@ pub struct RealEnv;
 
 impl RunStateEnv for RealEnv {
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
+        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+            anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
+        }
         // The IPC client would otherwise back off for about two minutes before failing.
         #[cfg(windows)]
         if let Some(reason) = tokio::task::spawn_blocking(crate::core::service::service_stop_reason)
@@ -67,6 +70,9 @@ impl RunStateEnv for RealEnv {
     }
 
     async fn trusted_install_evidence(&self) -> Result<bool> {
+        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+            return Ok(false);
+        }
         let registered = tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
             .await
             .context("service registration probe did not finish")??;
@@ -81,6 +87,9 @@ impl RunStateEnv for RealEnv {
     }
 
     fn is_elevated(&self) -> bool {
+        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+            return false;
+        }
         // Startup may read Run State before the app handle exists; fail closed instead of panicking.
         crate::APP_HANDLE
             .get()
