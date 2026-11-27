@@ -489,10 +489,7 @@ Function .onInit
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    ; Auto-update forwards the app's UI language as `/LANG=<NSIS-lang-id>` so
-    ; the installer uses it directly and skips the interactive language
-    ; selector, letting the update start without prompting the user.
-    ; See `src-tauri/src/core/updater.rs` (`nsis_language_id`).
+    ; A caller may pass a supported language ID to skip the selector.
     ${GetOptions} $CMDLINE "/LANG=" $0
     ${IfNot} ${Errors}
       ${If} $0 == "1033"

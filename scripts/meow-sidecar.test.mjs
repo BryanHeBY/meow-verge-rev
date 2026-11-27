@@ -98,16 +98,31 @@ test('all bundle configurations inherit a single core from the base configuratio
     )
     if (!index) {
       assert.deepEqual(config.bundle.externalBin, ['sidecar/verge-meow'])
-      assert.equal(config.plugins.updater, undefined)
       assert.equal(config.bundle.createUpdaterArtifacts, false)
       assert.match(config.build.beforeBuildCommand, /prebuild:core/)
       assert.match(config.build.beforeDevCommand, /prebuild:core --dev/)
     } else {
       assert.equal(config.bundle.externalBin, undefined)
     }
+    assert.equal(config.plugins?.updater, undefined)
     assert.equal(config.bundle.windows?.nsis?.installerHooks, undefined)
     assert.equal(config.bundle.windows?.nsis?.template, undefined)
     assert.equal(config.bundle.linux?.deb?.postInstallScript, undefined)
     assert.equal(config.bundle.linux?.rpm?.preRemoveScript, undefined)
+  }
+})
+
+test('no desktop webview capability grants app updater permissions', async () => {
+  const dir = new URL('../src-tauri/capabilities/', import.meta.url)
+  for (const file of await fsp.readdir(dir)) {
+    if (!file.endsWith('.json')) continue
+    const { permissions } = JSON.parse(
+      await fsp.readFile(new URL(file, dir), 'utf8'),
+    )
+    for (const permission of permissions) {
+      const id =
+        typeof permission === 'string' ? permission : permission.identifier
+      assert.equal(id.startsWith('updater:'), false, `${file}: ${id}`)
+    }
   }
 })

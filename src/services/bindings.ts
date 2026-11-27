@@ -23,15 +23,6 @@ export const commands = {
     __TAURI_INVOKE<string[]>('get_network_interfaces'),
   getSystemHostname: () => __TAURI_INVOKE<string>('get_system_hostname'),
   restartApp: () => __TAURI_INVOKE<null>('restart_app'),
-  installUpdate: (
-    version: string,
-    onEvent: Channel<DownloadEvent_Deserialize>,
-  ) =>
-    __TAURI_INVOKE<InstallUpdateOutcome>('install_update', {
-      version,
-      onEvent,
-    }),
-  cancelUpdateDownload: () => __TAURI_INVOKE<void>('cancel_update_download'),
   restartCore: () => __TAURI_INVOKE<null>('restart_core'),
   /**  Reports that the bundled core is updated with the application. */
   upgradeClashCore: (force: boolean) =>
@@ -259,41 +250,6 @@ export type DnsOverrideOutcome =
   | { status: 'applied' }
   | { status: 'confirmation_required'; source: string }
 
-/**  Same wire shape as the updater plugin's JS `DownloadEvent`. */
-export type DownloadEvent = DownloadEvent_Serialize | DownloadEvent_Deserialize
-
-/**  Same wire shape as the updater plugin's JS `DownloadEvent`. */
-export type DownloadEvent_Deserialize =
-  | {
-      event: 'Started'
-      data: {
-        contentLength?: number | null
-      }
-    }
-  | {
-      event: 'Progress'
-      data: {
-        chunkLength: number
-      }
-    }
-  | { event: 'Finished' }
-
-/**  Same wire shape as the updater plugin's JS `DownloadEvent`. */
-export type DownloadEvent_Serialize =
-  | {
-      event: 'Started'
-      data: {
-        contentLength: number | null
-      }
-    }
-  | {
-      event: 'Progress'
-      data: {
-        chunkLength: number
-      }
-    }
-  | { event: 'Finished' }
-
 /**  Operation associated with a pending failure. */
 export type FailedOperation =
   | 'systemProxyEnable'
@@ -416,7 +372,6 @@ export type IVerge_Deserialize = {
   home_cards?: JsonValue | null
   auto_close_connection?: boolean | null
   auto_switch_selector_group?: boolean | null
-  auto_check_update?: boolean | null
   default_latency_test?: string | null
   default_latency_timeout?: number | null
   enable_auto_delay_detection?: boolean | null
@@ -507,7 +462,6 @@ export type IVerge_Serialize = {
   home_cards: JsonValue | null
   auto_close_connection: boolean | null
   auto_switch_selector_group: boolean | null
-  auto_check_update: boolean | null
   default_latency_test: string | null
   default_latency_timeout: number | null
   enable_auto_delay_detection: boolean | null
@@ -552,8 +506,6 @@ export type IconInfo = {
   previous_t: string
   current_t: string
 }
-
-export type InstallUpdateOutcome = 'installed' | 'cancelled' | 'update_changed'
 
 export type InterfaceAddress =
   | ({ V4: IpAddress } & { V6?: never })

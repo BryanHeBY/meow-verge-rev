@@ -111,7 +111,6 @@ pub struct IVerge {
 
     pub auto_switch_selector_group: Option<bool>,
 
-    pub auto_check_update: Option<bool>,
     pub default_latency_test: Option<String>,
 
     pub default_latency_timeout: Option<i16>,
@@ -350,7 +349,6 @@ impl IVerge {
             proxy_guard_duration: Some(30),
             auto_close_connection: Some(true),
             auto_switch_selector_group: Some(true),
-            auto_check_update: Some(true),
             enable_builtin_enhanced: Some(true),
             auto_log_clean: Some(2), // 1: 1天, 2: 7天, 3: 30天, 4: 90天
             enable_auto_backup_schedule: Some(false),
@@ -439,7 +437,6 @@ impl IVerge {
 
         patch_opt_field!(self, patch, auto_close_connection);
         patch_opt_field!(self, patch, auto_switch_selector_group);
-        patch_opt_field!(self, patch, auto_check_update);
         patch_opt_field!(self, patch, default_latency_test);
         patch_opt_field!(self, patch, default_latency_timeout);
         patch_opt_field!(self, patch, enable_auto_delay_detection);
