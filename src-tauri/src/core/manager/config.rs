@@ -2,13 +2,13 @@ use super::{CoreManager, PROFILE_SELECTIONS_PENDING_COMMIT, RunningMode};
 use crate::core::notify::NoticeStatus;
 use crate::core::service::StageRequest;
 use crate::{
-    config::{Config, IProfiles, runtime::IRuntime},
+    config::{Config, IProfiles, MixedPort, runtime::IRuntime},
     constants::timing,
     core::{
         handle,
         validate::{CoreConfigValidator, ValidationOutcome, ValidationSkipReason},
     },
-    utils::{dirs, help},
+    utils::dirs,
 };
 use anyhow::{Result, anyhow};
 use clash_verge_draft::DraftTransaction;
@@ -130,6 +130,34 @@ where
     }
 }
 
+/// Recovery must not reuse the app's stored merge template or a subscription.
+fn startup_fallback(port: u16) -> Result<(IRuntime, std::string::String)> {
+    use serde_yaml_ng::{Mapping, Value};
+
+    let mut fallback = Mapping::new();
+    let port = if port == 0 {
+        crate::constants::network::ports::DEFAULT_MIXED
+    } else {
+        port
+    };
+    fallback.insert("mixed-port".into(), port.into());
+    fallback.insert("allow-lan".into(), false.into());
+    fallback.insert("mode".into(), "rule".into());
+    fallback.insert("rules".into(), Value::Sequence(vec!["MATCH,DIRECT".into()]));
+    // SidecarControl supplies the authenticated localhost controller via CLI.
+    let fallback = Config::sanitize_sidecar_mapping(&fallback)?;
+    let yaml = Config::serialize_sidecar_mapping(&fallback)?;
+    Ok((
+        IRuntime {
+            config: Some(fallback),
+            dns_override: None,
+            exists_keys: HashSet::new(),
+            chain_logs: Default::default(),
+        },
+        yaml,
+    ))
+}
+
 impl CoreManager {
     pub(crate) fn claim_config_update(
         &self,
@@ -156,21 +184,10 @@ impl CoreManager {
     }
 
     pub async fn use_default_config(&self, status: NoticeStatus, message: &str) -> Result<()> {
-        use crate::constants::files::RUNTIME_CONFIG;
-
-        let runtime_path = dirs::app_home_dir()?.join(RUNTIME_CONFIG);
-        let clash_config = &Config::clash().await.latest_arc().0;
-
-        Config::runtime().await.edit_draft(|d| {
-            *d = IRuntime {
-                config: Some(clash_config.to_owned()),
-                dns_override: None,
-                exists_keys: HashSet::new(),
-                chain_logs: Default::default(),
-            }
-        });
-
-        help::save_yaml(&runtime_path, &clash_config, Some("# Meow Verge Rev Runtime")).await?;
+        let (config, yaml) = startup_fallback(MixedPort::desired().await)?;
+        // Do not publish a draft if persisting the same sanitized bytes fails.
+        Config::write_runtime_file(&yaml).await?;
+        Config::runtime().await.edit_draft(|draft| *draft = config);
         handle::Handle::notice(status, message);
         Ok(())
     }
@@ -473,6 +490,31 @@ mod tests {
     use super::{ConfigApplication, StageAttempt, StageRequest, plan_config_application, stage_with_confirmation};
     use clash_verge_service_ipc::{StageRejection, StageRuntimeOutcome};
     use std::{cell::Cell, time::Duration};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_startup_fallback_round_trips_without_privileged_or_external_surfaces() -> anyhow::Result<()> {
+        use crate::config::{Config, IClashTemp};
+        use serde_yaml_ng::Mapping;
+
+        assert!(IClashTemp::template().0.contains_key("tproxy-port"));
+        assert!(Config::serialize_sidecar_mapping(&IClashTemp::template().0).is_err());
+        let (runtime, immediate_yaml) = super::startup_fallback(17890)?;
+        let draft = runtime
+            .config
+            .ok_or_else(|| anyhow::anyhow!("missing fallback draft"))?;
+        let restarted_yaml = Config::serialize_sidecar_mapping(&draft)?;
+        assert_eq!(immediate_yaml, restarted_yaml);
+        let persisted: Mapping = serde_yaml_ng::from_str(&immediate_yaml)?;
+        assert_eq!(persisted, draft);
+        assert_eq!(persisted.len(), 4);
+        assert_eq!(persisted["mixed-port"].as_u64(), Some(17890));
+        assert_eq!(persisted["allow-lan"].as_bool(), Some(false));
+        assert_eq!(persisted["mode"].as_str(), Some("rule"));
+        assert_eq!(persisted["rules"][0].as_str(), Some("MATCH,DIRECT"));
+        assert!(runtime.dns_override.is_none());
+        Ok(())
+    }
 
     #[test]
     fn a_ready_replacement_keeps_the_applied_runtime_when_proxy_restore_fails() -> anyhow::Result<()> {

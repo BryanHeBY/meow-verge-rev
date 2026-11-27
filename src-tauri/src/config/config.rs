@@ -208,17 +208,15 @@ impl Config {
         }
         logging!(debug, Type::Config, "生成运行时配置成功");
 
-        // Run file first: startup rewrites it via use_default_config when validation fails.
-        let config_result = match Self::runtime_config_yaml().await {
-            Ok(yaml) => Self::write_runtime_file(&yaml).await.map(|_| yaml),
-            Err(error) => Err(error),
-        };
+        // Keep rejected bytes out of the run file; validation uses its own check file.
+        let config_result = Self::runtime_config_yaml().await;
 
         if let Ok(yaml) = &config_result {
             logging!(debug, Type::Config, "开始验证配置");
 
             match CoreConfigValidator::global().validate_config_outcome_with(yaml).await {
                 Ok(outcome) if outcome.is_valid() => {
+                    Self::write_runtime_file(yaml).await?;
                     logging!(debug, Type::Config, "配置验证成功");
                     Ok(None)
                 }
@@ -258,6 +256,14 @@ impl Config {
         Self::write_runtime_file(&yaml).await
     }
 
+    pub(crate) fn sanitize_sidecar_mapping(config: &Mapping) -> Result<Mapping> {
+        meow_sidecar_config(config)
+    }
+
+    pub(crate) fn serialize_sidecar_mapping(config: &Mapping) -> Result<std::string::String> {
+        Ok(serde_yaml_ng::to_string(&Self::sanitize_sidecar_mapping(config)?)?)
+    }
+
     pub(crate) async fn runtime_config_yaml() -> Result<std::sync::Arc<std::string::String>> {
         let runtime = Self::runtime().await;
         AsyncHandler::spawn_blocking(move || {
@@ -276,8 +282,7 @@ impl Config {
             {
                 return Ok(std::sync::Arc::clone(cached));
             }
-            let config = meow_sidecar_config(config)?;
-            let yaml_str = std::sync::Arc::new(serde_yaml_ng::to_string(&config)?);
+            let yaml_str = std::sync::Arc::new(Self::serialize_sidecar_mapping(config)?);
             *RUNTIME_YAML_CACHE.lock() = Some((key, std::sync::Arc::clone(&yaml_str)));
             Ok(yaml_str)
         })
