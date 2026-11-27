@@ -171,7 +171,7 @@ export const useCustomTheme = () => {
             secondary: setting.secondary_text || dt.secondary_text,
           },
           background: {
-            paper: dt.background_color,
+            paper: dt.paper_color,
             default: dt.background_color,
           },
         },
@@ -198,7 +198,7 @@ export const useCustomTheme = () => {
           success: { main: dt.success_color },
           text: { primary: dt.primary_text, secondary: dt.secondary_text },
           background: {
-            paper: dt.background_color,
+            paper: dt.paper_color,
             default: dt.background_color,
           },
         },
@@ -208,31 +208,31 @@ export const useCustomTheme = () => {
 
     const rootEle = document.documentElement
     if (rootEle) {
-      const backgroundColor = mode === 'light' ? '#ECECEC' : dt.background_color
-      const selectColor = mode === 'light' ? '#f5f5f5' : '#3E3E3E'
-      const scrollColor = mode === 'light' ? '#90939980' : '#555555'
+      const { primary, text } = muiTheme.palette
+      const scrollColor = mode === 'light' ? '#708C9F80' : '#41617A'
       const dividerColor =
-        mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.06)'
+        mode === 'light'
+          ? 'rgba(16, 42, 67, 0.12)'
+          : 'rgba(232, 242, 250, 0.16)'
       rootEle.style.setProperty('--divider-color', dividerColor)
-      rootEle.style.setProperty('--background-color', backgroundColor)
-      rootEle.style.setProperty('--selection-color', selectColor)
+      rootEle.style.setProperty('--background-color', dt.background_color)
+      rootEle.style.setProperty('--selection-color', primary.contrastText)
+      rootEle.style.setProperty('--text-primary', text.primary)
+      rootEle.style.setProperty('--surface-color', dt.paper_color)
       rootEle.style.setProperty('--scroller-color', scrollColor)
-      rootEle.style.setProperty('--primary-main', muiTheme.palette.primary.main)
+      rootEle.style.setProperty('--primary-main', primary.main)
       rootEle.style.setProperty(
         '--background-color-alpha',
-        alpha(muiTheme.palette.primary.main, 0.1),
+        alpha(primary.main, 0.1),
       )
       rootEle.style.setProperty(
         '--window-border-color',
-        mode === 'light' ? '#cccccc' : '#1E1E1E',
+        mode === 'light' ? '#B5D8EC' : '#2C4A60',
       )
-      rootEle.style.setProperty(
-        '--scrollbar-bg',
-        mode === 'light' ? '#f1f1f1' : '#2E303D',
-      )
+      rootEle.style.setProperty('--scrollbar-bg', dt.paper_color)
       rootEle.style.setProperty(
         '--scrollbar-thumb',
-        mode === 'light' ? '#c1c1c1' : '#555555',
+        mode === 'light' ? '#9BBCCE' : '#41617A',
       )
       rootEle.style.setProperty(
         '--user-background-image',
@@ -276,7 +276,7 @@ export const useCustomTheme = () => {
           border-radius: 4px;
         }
         ::-webkit-scrollbar-thumb:hover {
-          background-color: ${mode === 'light' ? '#a1a1a1' : '#666666'};
+          background-color: ${mode === 'light' ? '#759DB3' : '#5A7A93'};
         }
 
         /* 背景图处理 */
@@ -304,7 +304,7 @@ export const useCustomTheme = () => {
 
         /* 确保模态框和对话框也使用暗色主题 */
         .MuiDialog-paper {
-          background-color: ${mode === 'light' ? '#ffffff' : '#2E303D'} !important;
+          background-color: var(--surface-color) !important;
         }
 
         /* 移除可能的白色点或线条 */

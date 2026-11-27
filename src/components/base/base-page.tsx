@@ -38,7 +38,9 @@ export const BasePage: React.FC<Props> = (props) => {
         >
           <section
             style={{
-              backgroundColor: isDark ? '#1e1f27' : 'var(--background-color)',
+              backgroundColor: isDark
+                ? 'var(--surface-color)'
+                : 'var(--background-color)',
             }}
           >
             <div className="base-content" style={contentStyle}>

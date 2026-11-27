@@ -13,12 +13,14 @@ body {
 }
 
 :root {
-  --primary-main: #5b5c9d;
-  --text-primary: #1f1f1f;
-  --selection-color: #f5f5f5;
-  --scroller-color: #8c8c8c;
-  --background-color: #f5f5f5;
-  --background-color-alpha: rgba(24, 103, 192, 0.1);
+  // Match the light palette until the saved theme mode is resolved.
+  --primary-main: #006bb8;
+  --text-primary: #102a43;
+  --selection-color: #fff;
+  --scroller-color: #708c9f80;
+  --background-color: #eaf8ff;
+  --background-color-alpha: rgba(0, 107, 184, 0.1);
+  --surface-color: #fff;
   --border-radius: 8px;
 }
 
@@ -42,6 +44,7 @@ body {
 
 body {
   overflow: hidden;
+  background-color: var(--background-color);
 }
 
 // @media (prefers-color-scheme: dark) {
