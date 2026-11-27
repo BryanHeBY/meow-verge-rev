@@ -108,7 +108,7 @@
           "portConfig": "تكوين المنافذ",
           "external": "خارجي",
           "webUI": "واجهة الويب",
-          "clashCore": "نواة Clash",
+          "clashCore": "نواة Meow",
           "openUwpTool": "فتح أداة UWP",
           "updateGeoData": "تحديث البيانات الجغرافية",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "تم إعادة تشغيل نواة Clash",
+        "restartSuccess": "تم إعادة تشغيل نواة Meow",
         "versionUpdated": "تم تحديث إصدار النواة",
         "alreadyLatestVersion": "أنت تستخدم بالفعل أحدث إصدار من النواة",
         "changeSuccess": "تم تغيير النواة بنجاح",

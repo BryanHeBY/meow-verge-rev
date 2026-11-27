@@ -108,7 +108,7 @@
           "portConfig": "ポート設定",
           "external": "外部制御",
           "webUI": "Webインターフェース",
-          "clashCore": "Clashコア",
+          "clashCore": "Meowコア",
           "openUwpTool": "UWPツールを開く",
           "updateGeoData": "GeoDataを更新",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "Clashコアが再起動されました。",
+        "restartSuccess": "Meowコアが再起動されました。",
         "versionUpdated": "コアバージョンが更新されました。",
         "alreadyLatestVersion": "すでに最新のコアバージョンを使用しています。",
         "changeSuccess": "コアの切り替えに成功しました。",

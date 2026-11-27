@@ -108,7 +108,7 @@
           "portConfig": "Configuração de Portas",
           "external": "Externo",
           "webUI": "Web UI",
-          "clashCore": "Núcleo do Clash",
+          "clashCore": "Núcleo do Meow",
           "openUwpTool": "Abrir ferramenta UWP",
           "updateGeoData": "Atualizar GeoData",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "Núcleo do Clash Reiniciado",
+        "restartSuccess": "Núcleo do Meow Reiniciado",
         "versionUpdated": "Versão do Núcleo Atualizada",
         "alreadyLatestVersion": "Já Está Usando a Versão Mais Recente do Núcleo",
         "changeSuccess": "Núcleo alterado com sucesso",

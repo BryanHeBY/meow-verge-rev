@@ -108,7 +108,7 @@
           "portConfig": "端口设置",
           "external": "外部控制",
           "webUI": "网页界面",
-          "clashCore": "Clash 内核",
+          "clashCore": "Meow 内核",
           "openUwpTool": "UWP 工具",
           "updateGeoData": "更新 GeoData",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "已重启 Clash 内核",
+        "restartSuccess": "已重启 Meow 内核",
         "versionUpdated": "内核版本已更新",
         "alreadyLatestVersion": "已经是最新内核版本",
         "changeSuccess": "内核切换成功",

@@ -108,7 +108,7 @@
           "portConfig": "Настройка порта",
           "external": "Внешний контроллер",
           "webUI": "Веб-интерфейс",
-          "clashCore": "Ядро Clash",
+          "clashCore": "Ядро Meow",
           "openUwpTool": "Открыть инструмент UWP",
           "updateGeoData": "Обновить GeoData",
           "tunnels": {

@@ -108,7 +108,7 @@
           "portConfig": "Порт көйләүләре",
           "external": "Тышкы",
           "webUI": "Веб-интерфейс",
-          "clashCore": "Clash ядросы",
+          "clashCore": "Meow ядросы",
           "openUwpTool": "UWP инструментын ачу",
           "updateGeoData": "GeoData яңарту",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "Clash ядросы яңадан башланды",
+        "restartSuccess": "Meow ядросы яңадан башланды",
         "versionUpdated": "Ядро версиясе яңартылды",
         "alreadyLatestVersion": "Сез инде ядроның соңгы версиясен кулланасыз",
         "changeSuccess": "Ядро уңышлы алыштырылды",

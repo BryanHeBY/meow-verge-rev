@@ -108,7 +108,7 @@
           "portConfig": "Konfigurasi Port",
           "external": "Eksternal",
           "webUI": "Antarmuka Web",
-          "clashCore": "Inti Clash",
+          "clashCore": "Inti Meow",
           "openUwpTool": "Buka alat UWP",
           "updateGeoData": "Perbarui GeoData",
           "tunnels": {
@@ -684,7 +684,7 @@
     },
     "notifications": {
       "clash": {
-        "restartSuccess": "Core Clash Dimulai Ulang",
+        "restartSuccess": "Core Meow Dimulai Ulang",
         "versionUpdated": "Versi Core Diperbarui",
         "alreadyLatestVersion": "Sudah menggunakan versi inti terbaru",
         "changeSuccess": "Inti berhasil diubah",
