@@ -1,0 +1,124 @@
+name: Linux ARM64 development validation
+
+on:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/meow-arm64-dev.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-arm64-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    env:
+      TARGET: aarch64-unknown-linux-gnu
+      RUSTUP_AUTO_INSTALL: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      MEOW_TARGET_DIR: ${{ github.workspace }}/target-meow
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check native architecture and recursive source pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git ls-tree HEAD vendor/meow-rs | awk '{print $1}')" = 160000
+          test "$(git rev-parse HEAD:vendor/meow-rs)" = "$(git -C vendor/meow-rs rev-parse HEAD)"
+          git submodule status --recursive | tee submodules.txt
+          if grep -Eq '^[-+U]' submodules.txt; then exit 1; fi
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             build-essential clang cmake libclang-dev ninja-build pkg-config             binutils file patchelf libssl-dev libxdo-dev libxslt1.1             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install repository-pinned Rust toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in rust-toolchain.toml vendor/meow-rs/rust-toolchain.toml; do
+            channel=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' "$file")
+            test -n "$channel"
+            rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+            rustup target add "$TARGET" --toolchain "$channel"
+          done
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+          cache: pnpm
+      - name: Build unsigned Debian package
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          TAURI_ENV_TARGET_TRIPLE: aarch64-unknown-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: gcc
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run prebuild "$TARGET"
+          pnpm tauri build --target "$TARGET" --bundles deb
+
+      - name: Check packaged executables and smoke test the sole sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(target/"$TARGET"/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          package="${packages[0]}"
+          test "$(dpkg-deb -f "$package" Architecture)" = arm64
+          unpack=$(mktemp -d)
+          trap 'rm -rf -- "$unpack"' EXIT
+          dpkg-deb -x "$package" "$unpack"
+          mapfile -t app < <(find "$unpack" -type f -name meow-verge-rev)
+          mapfile -t core < <(find "$unpack" -type f -name verge-meow)
+          test "${#app[@]}" -eq 1 && test "${#core[@]}" -eq 1
+          test -z "$(find "$unpack" -iname '*mihomo*' -o -iname 'verge-clash*' -o -iname 'clash-verge-service*')"
+          test -n "$(find "$unpack" -type f -name meow-rs-LICENSE.txt -print -quit)"
+          mkdir -p arm64-dev-artifact
+          for binary in "${app[0]}" "${core[0]}"; do
+            test -x "$binary"
+            readelf -h "$binary" > "$unpack/elf.txt"
+            grep -Eq 'Class:[[:space:]]+ELF64' "$unpack/elf.txt"
+            grep -Eq 'Machine:[[:space:]]+AArch64' "$unpack/elf.txt"
+            report="arm64-dev-artifact/$(basename "$binary").abi.txt"
+            readelf -W -h -l -d --version-info "$binary" > "$report"
+            if grep -q 'INTERP' "$report"; then
+              ldd "$binary" > "$unpack/ldd.txt"
+              cat "$unpack/ldd.txt" >> "$report"
+              if grep -q 'not found' "$unpack/ldd.txt"; then cat "$unpack/ldd.txt"; exit 1; fi
+            fi
+          done
+          cmp "${core[0]}" "src-tauri/sidecar/verge-meow-$TARGET"
+          "${core[0]}" --version
+          python3 scripts/smoke-meow-sidecar.py "${core[0]}"
+          cp -- "$package" submodules.txt arm64-dev-artifact/
+          git rev-parse HEAD > arm64-dev-artifact/APP_COMMIT
+          git -C vendor/meow-rs rev-parse HEAD > arm64-dev-artifact/MEOW_COMMIT
+          git -C vendor/meow-rs remote get-url origin > arm64-dev-artifact/MEOW_SOURCE
+          (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meow-verge-rev-linux-arm64-dev
+          path: arm64-dev-artifact/
+          if-no-files-found: error
+          retention-days: 7
