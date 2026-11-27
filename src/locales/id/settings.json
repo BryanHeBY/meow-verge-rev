@@ -97,7 +97,7 @@
       "system": "System"
     },
     "clash": {
-      "title": "Pengaturan Clash",
+      "title": "Pengaturan Meow",
       "form": {
         "fields": {
           "allowLan": "Izinkan LAN",
@@ -674,10 +674,10 @@
         "coreAlreadyRunning": "Tidak dapat memulai inti: proses inti sudah berjalan. Tutup aplikasi terkait atau hentikan proses yang tersisa, lalu coba lagi. Jika masalah berlanjut, mulai ulang komputer."
       },
       "sysproxy": {
-        "privilegeRequired": "Tidak dapat mengatur proxy sistem: macOS menolak perubahan ini karena hak akses tidak mencukupi. Pasang layanan Clash Verge; jika Anda administrator, Anda juga dapat mematikan keharusan kata sandi administrator untuk pengaturan seluruh sistem di opsi lanjutan Pengaturan Sistem → Privasi & Keamanan.",
+        "privilegeRequired": "Sistem operasi tidak mengizinkan perubahan proksi sistem.",
         "directFallback": "Gagal mengatur proxy sistem; lalu lintas dikembalikan ke koneksi langsung.",
         "guardStopped": "Penjaga proxy sistem berhenti setelah gagal beberapa kali berturut-turut. Proxy sistem tidak lagi dipertahankan secara otomatis.",
-        "sidecarWhileServiceReady": "Proxy sistem tidak dapat diatur: layanan Clash Verge sudah siap, tetapi inti masih berjalan sebagai Sidecar. Mulai ulang inti untuk beralih ke mode layanan.",
+        "sidecarWhileServiceReady": "Sistem operasi tidak mengizinkan perubahan proksi sistem.",
         "coreNotReady": "Proxy sistem tidak dapat diaktifkan karena inti tidak berjalan. Jalankan inti lalu coba lagi.",
         "systemCallFailed": "Proxy sistem gagal ditulis karena panggilan sistem Windows gagal. Ini biasanya sementara, coba lagi."
       }
@@ -692,18 +692,18 @@
         "geoDataUpdated": "GeoData Diperbarui"
       },
       "clashService": {
-        "appDataNotOwned": "Layanan menolak memulai inti karena, di disk, folder data aplikasi tidak dimiliki oleh akun Anda (sering terjadi jika folder beranda berada di drive eksternal). Memperbaiki layanan tidak akan mengatasinya. Jalankan perintah ini di terminal, lalu mulai ulang aplikasi:",
+        "appDataNotOwned": "Mode layanan tidak tersedia pada versi ini; Meow berjalan sebagai proses lokal.",
         "installSuccess": "Layanan Berhasil Diinstal",
-        "permissionFallback": "{{reason}} Beralih ke mode Sidecar; TUN memerlukan hak administrator. Ikuti panduan untuk memperbaiki dan menginstal ulang layanan, atau jalankan aplikasi sebagai administrator tanpa menginstal layanan.",
+        "permissionFallback": "{{reason}}",
         "permissionWritableReason": "Akun biasa dapat mengubah berkas inti atau folder induknya, sehingga layanan menolak menjalankan inti dengan hak istimewa.",
-        "permissionRejectedReason": "Layanan tidak dapat memastikan bahwa berkas dan folder inti aman dijalankan dengan hak istimewa.",
-        "permissionRepairGuide": "Lihat panduan perbaikan",
+        "permissionRejectedReason": "Mode layanan tidak tersedia pada versi ini; Meow berjalan sebagai proses lokal.",
+        "permissionRepairGuide": "Mode layanan tidak tersedia pada versi ini; Meow berjalan sebagai proses lokal.",
         "sidecarFallback": "Layanan tidak dapat memulai inti. Beralih ke mode Sidecar; layanan masih tidak tersedia.",
         "uninstallSuccess": "Layanan Berhasil Dicopot"
       },
       "updater": {
-        "withClashProxySuccess": "Update with Clash proxy successfully",
-        "withClashProxyFailed": "Update failed even with Clash proxy"
+        "withClashProxySuccess": "Update with Meow proxy successfully",
+        "withClashProxyFailed": "Update failed even with Meow proxy"
       }
     }
   },

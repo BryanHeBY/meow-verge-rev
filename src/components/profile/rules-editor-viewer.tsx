@@ -194,7 +194,7 @@ const rules: {
   },
   {
     name: 'IN-USER',
-    example: 'mihomo',
+    example: 'meow-user',
   },
   {
     name: 'IN-NAME',

@@ -19,7 +19,7 @@
         "traffic": "Cartão de estatísticas de tráfego",
         "tests": "Cartão de testes de sites",
         "ip": "Cartão de informações de IP",
-        "clashInfo": "Cartões de informações do Clash",
+        "clashInfo": "Cartões de informações do Meow",
         "systemInfo": "Cartões de informações do sistema"
       },
       "title": "Configurações do início"
@@ -31,7 +31,7 @@
       "status": {
         "systemProxyEnabled": "Proxy do sistema ativado",
         "systemProxyDisabled": "Proxy do sistema desativado",
-        "tunModeServiceRequired": "Modo TUN requer o serviço",
+        "tunModeServiceRequired": "O modo TUN não está disponível nesta versão.",
         "tunModeEnabled": "Modo TUN ativado",
         "tunModeDisabled": "Modo TUN desativado"
       },
@@ -41,7 +41,7 @@
       }
     },
     "clashInfo": {
-      "title": "Informações do Clash",
+      "title": "Informações do Meow",
       "fields": {
         "coreVersion": "Versão do núcleo",
         "systemProxyAddress": "Endereço do proxy do sistema",

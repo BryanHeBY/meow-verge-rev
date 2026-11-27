@@ -97,7 +97,7 @@
       "system": "系統"
     },
     "clash": {
-      "title": "Clash 設定",
+      "title": "Meow 設定",
       "form": {
         "fields": {
           "allowLan": "區域網路連線",
@@ -674,10 +674,10 @@
         "coreAlreadyRunning": "無法啟動核心：已有核心程序正在執行。請結束相關應用程式或清理殘留程序後重試。若仍無法解決，請重新啟動電腦。"
       },
       "sysproxy": {
-        "privilegeRequired": "無法設定系統代理：macOS 以權限不足為由拒絕了這次修改。請安裝 Clash Verge 服務；管理者也可以在系統設定 → 隱私權與安全性的進階選項中，關閉存取系統層級設定需要管理者密碼的要求。",
+        "privilegeRequired": "作業系統未允許變更系統代理。",
         "directFallback": "系統代理設定失敗，已回退為直連。",
         "guardStopped": "系統代理守衛連續多次失敗後已停止，系統代理不再被自動維持。",
-        "sidecarWhileServiceReady": "系統代理設定失敗：Clash Verge 服務已就緒，但內核仍以 Sidecar 執行。重新啟動內核即可切換到服務模式。",
+        "sidecarWhileServiceReady": "作業系統未允許變更系統代理。",
         "coreNotReady": "無法開啟系統代理：內核尚未執行。請先啟動內核後重試。",
         "systemCallFailed": "系統代理寫入失敗：Windows 系統呼叫未成功，通常是瞬時故障。請稍後重試。"
       }
@@ -692,18 +692,18 @@
         "geoDataUpdated": "已更新 GeoData"
       },
       "clashService": {
-        "appDataNotOwned": "服務拒絕啟動核心：磁碟上應用程式資料目錄的擁有者不是目前帳戶（常見於使用者目錄位於外接磁碟）。修復服務無法解決此問題，請在終端機執行以下命令，然後重新啟動軟體：",
+        "appDataNotOwned": "此版本不支援服務模式，Meow 核心以本機處理程序執行。",
         "installSuccess": "已成功安裝服務",
-        "permissionFallback": "{{reason}} 已切換至一般模式（Sidecar），一般權限下無法使用 TUN。可依文件修復後重新安裝服務；不想或不會修復時，可直接以系統管理員身分執行軟體，無需安裝服務。",
+        "permissionFallback": "{{reason}}",
         "permissionWritableReason": "核心檔案或上層資料夾允許一般帳戶修改，服務為防止核心被替換而拒絕以高權限執行。",
-        "permissionRejectedReason": "服務無法確認核心檔案及所在目錄是否安全，已拒絕以高權限執行。",
-        "permissionRepairGuide": "查看修復方法",
+        "permissionRejectedReason": "此版本不支援服務模式，Meow 核心以本機處理程序執行。",
+        "permissionRepairGuide": "此版本不支援服務模式，Meow 核心以本機處理程序執行。",
         "sidecarFallback": "服務無法啟動核心，已降級為 Sidecar 模式執行，服務仍無法使用。",
         "uninstallSuccess": "已成功解除安裝服務"
       },
       "updater": {
-        "withClashProxySuccess": "使用 Clash 代理更新成功",
-        "withClashProxyFailed": "使用 Clash 代理更新也失敗"
+        "withClashProxySuccess": "使用 Meow 代理更新成功",
+        "withClashProxyFailed": "使用 Meow 代理更新也失敗"
       }
     }
   },

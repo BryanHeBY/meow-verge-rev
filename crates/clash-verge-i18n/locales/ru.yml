@@ -12,10 +12,10 @@ notifications:
     'off': Системный прокси отключён.
   systemProxyFailed:
     title: Системный прокси
-    body: Не удалось настроить системный прокси. Откройте Clash Verge, чтобы узнать причину.
+    body: Не удалось настроить системный прокси. Откройте Meow Verge Rev, чтобы узнать причину.
   systemProxyGuardStopped:
     title: Страж системного прокси
-    body: Остановлен после нескольких неудач подряд. Откройте Clash Verge, чтобы узнать причину.
+    body: Остановлен после нескольких неудач подряд. Откройте Meow Verge Rev, чтобы узнать причину.
   tunModeToggled:
     title: Режим TUN
     'on': Режим TUN включён.
@@ -28,15 +28,15 @@ notifications:
     body: Профиль повторно активирован.
   appQuit:
     title: Скорый выход
-    body: Clash Verge скоро завершит работу.
+    body: Meow Verge Rev скоро завершит работу.
   updateReady:
-    title: Обновление Clash Verge
+    title: Обновление Meow Verge Rev
     body: Новая версия (v{version}) скачана и готова к установке.
     installNow: Установить сейчас
     later: Позже
 service:
-  adminInstallPrompt: Для установки службы Clash Verge требуются права администратора.
-  adminUninstallPrompt: Для удаления службы Clash Verge требуются права администратора.
+  adminInstallPrompt: Режим службы недоступен в этой сборке; Meow работает как локальный процесс.
+  adminUninstallPrompt: Режим службы недоступен в этой сборке; Meow работает как локальный процесс.
 core:
   alreadyRunning: 'Не удалось запустить ядро: процесс ядра уже работает. Закройте соответствующее приложение или завершите оставшийся процесс и повторите попытку. Если проблема сохраняется, перезагрузите компьютер.'
 launchGuard:

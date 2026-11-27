@@ -40,8 +40,8 @@
         "updateFailed": "Профильне яңартып булмады"
       },
       "notifications": {
-        "importRetry": "Import failed, retrying with Clash proxy...",
-        "importFail": "Import failed even with Clash proxy",
+        "importRetry": "Import failed, retrying with Meow proxy...",
+        "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",
         "importSuccess": "Profile imported successfully, please restart if not visible",
         "profileSwitched": "Профиль алмаштырылды",
@@ -122,7 +122,7 @@
         "httpTimeout": "HTTP Request Timeout",
         "updateInterval": "Яңарту интервалы",
         "useSystemProxy": "Системалы проксины кулланып яңарту",
-        "useClashProxy": "Clash прокси кулланып яңарту",
+        "useClashProxy": "Meow прокси кулланып яңарту",
         "acceptInvalidCerts": "Дөрес булмаган сертификатларны кабул итү (Куркыныч)",
         "allowAutoUpdate": "Allow Auto Update"
       },
@@ -141,8 +141,8 @@
       },
       "feedback": {
         "notifications": {
-          "creationRetry": "Profile creation failed, retrying with Clash proxy...",
-          "creationSuccess": "Profile creation succeeded with Clash proxy"
+          "creationRetry": "Profile creation failed, retrying with Meow proxy...",
+          "creationSuccess": "Profile creation succeeded with Meow proxy"
         }
       }
     },

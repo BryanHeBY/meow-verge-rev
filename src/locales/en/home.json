@@ -19,7 +19,7 @@
         "traffic": "Traffic Stats Card",
         "tests": "Website Tests Card",
         "ip": "IP Information Card",
-        "clashInfo": "Clash Info Cards",
+        "clashInfo": "Meow Info Cards",
         "systemInfo": "System Info Cards"
       },
       "title": "Home Settings"
@@ -31,7 +31,7 @@
       "status": {
         "systemProxyEnabled": "System Proxy Enabled",
         "systemProxyDisabled": "System Proxy Disabled",
-        "tunModeServiceRequired": "TUN Mode Service Required",
+        "tunModeServiceRequired": "TUN mode is unavailable in this build.",
         "tunModeEnabled": "TUN Mode Enabled",
         "tunModeDisabled": "TUN Mode Disabled"
       },
@@ -41,7 +41,7 @@
       }
     },
     "clashInfo": {
-      "title": "Clash Info",
+      "title": "Meow Info",
       "fields": {
         "coreVersion": "Core Version",
         "systemProxyAddress": "System Proxy Address",

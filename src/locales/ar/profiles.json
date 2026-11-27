@@ -40,8 +40,8 @@
         "updateFailed": "تعذّر تحديث الملف الشخصي"
       },
       "notifications": {
-        "importRetry": "Import failed, retrying with Clash proxy...",
-        "importFail": "Import failed even with Clash proxy",
+        "importRetry": "Import failed, retrying with Meow proxy...",
+        "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",
         "importSuccess": "Profile imported successfully, please restart if not visible",
         "profileSwitched": "تم التبديل إلى الملف الشخصي",
@@ -122,7 +122,7 @@
         "httpTimeout": "HTTP Request Timeout",
         "updateInterval": "فاصل التحديث",
         "useSystemProxy": "استخدام وكيل النظام",
-        "useClashProxy": "استخدام وكيل Clash",
+        "useClashProxy": "استخدام وكيل Meow",
         "acceptInvalidCerts": "قبول الشهادات غير الصالحة (خطر)",
         "allowAutoUpdate": "Allow Auto Update"
       },
@@ -141,8 +141,8 @@
       },
       "feedback": {
         "notifications": {
-          "creationRetry": "Profile creation failed, retrying with Clash proxy...",
-          "creationSuccess": "Profile creation succeeded with Clash proxy"
+          "creationRetry": "Profile creation failed, retrying with Meow proxy...",
+          "creationSuccess": "Profile creation succeeded with Meow proxy"
         }
       }
     },

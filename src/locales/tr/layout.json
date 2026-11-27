@@ -21,16 +21,16 @@
       }
     },
     "serviceMigration": {
-      "locationRefusedMessage": "Hizmetin kurulum yolu veya dizin izinleri güvenlik denetiminden geçemediği için çekirdek başlatılamıyor. Dosyaları ve izinleri geri yüklemek için hizmeti yeniden kurup tekrar deneyin. Windows yönetici onayı isteyebilir.",
-      "notAutoStartedMessage": "Clash Verge hizmetinin başlangıç türü El ile veya Devre dışı olarak değiştirildi (genellikle optimizasyon araçları tarafından), bu nedenle artık Windows ile başlamıyor; bu oturum Sidecar kullanıyor. Otomatik başlatmayı geri yüklemek için hizmeti yeniden kurun. Windows yönetici onayı isteyebilir.",
-      "title": "Hizmet güncellemesi gerekli",
-      "message": "Clash Verge hizmet sürümü, bu uygulamanın gerektirdiği sürümle eşleşmiyor. Mevcut hizmeti kaldırıp gerekli sürümü yüklemek için hizmeti yeniden kurun ya da bu oturumda Sidecar ile devam edin.",
-      "checkingMessage": "Sistem hizmetinin durumu ve geçerli çalışma modu denetleniyor. Lütfen bekleyin…",
-      "unavailableMessage": "Gerekli Clash Verge hizmeti kullanılamıyor. Hizmeti kurun veya onarın ya da bu oturumda Sidecar ile devam edin.",
+      "locationRefusedMessage": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "notAutoStartedMessage": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "title": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "message": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "checkingMessage": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "unavailableMessage": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
       "reinstall": "Hizmeti yeniden kur",
       "repair": "Hizmeti onar",
       "continueSidecar": "Sidecar ile devam et",
-      "success": "Clash Verge hizmeti başarıyla güncellendi",
+      "success": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
       "errors": {
         "actionFailed": "Hizmet işlemi başarısız oldu",
         "stateRefreshFailed": "Hizmet durumu yenilenemedi",
@@ -41,15 +41,15 @@
     },
     "sysproxyPrivilege": {
       "title": "Sistem proxy'si ayarlanamadı",
-      "message": "macOS bu değişikliği yetersiz yetki nedeniyle reddetti. Clash Verge hizmeti kurulduktan sonra proxy ayarlarını hizmet yönetici olarak uygular ve bu uyarı bir daha görünmez.",
-      "serviceReadyMessage": "Clash Verge hizmeti hazır, ancak çekirdek hâlâ sidecar olarak çalıştığından sistem proxy'si ayarlanamadı. Hizmet moduna geçmek sorunu yeniden kurulum gerekmeden çözer.",
-      "alternative": "Alternatif olarak Sistem Ayarları → Gizlilik ve Güvenlik → Gelişmiş bölümünde sistem genelindeki ayarlar için yönetici parolası isteyen seçeneği kapatın.",
+      "message": "İşletim sistemi, sistem proxy değişikliğine izin vermedi.",
+      "serviceReadyMessage": "İşletim sistemi, sistem proxy değişikliğine izin vermedi.",
+      "alternative": "İşletim sistemi, sistem proxy değişikliğine izin vermedi.",
       "later": "Daha sonra",
-      "installing": "Sistem hizmeti kuruluyor. Yönetici parolası istenebilir.",
-      "restarting": "Hizmet kuruldu. Çekirdek onun üzerinden yeniden başlatılıyor…",
+      "installing": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
+      "restarting": "Bu derlemede hizmet modu kullanılamıyor; Meow yerel bir işlem olarak çalışıyor.",
       "applying": "Sistem proxy değişikliğiniz uygulanıyor…",
-      "tunTitle": "TUN modu sistem hizmetine ihtiyaç duyar",
-      "tunMessage": "TUN modunun ağ trafiğini üstlenebilmesi için Clash Verge sistem hizmeti gerekir. Kurulum tamamlandığında TUN modu sizin için açılacaktır."
+      "tunTitle": "TUN modu bu derlemede kullanılamıyor.",
+      "tunMessage": "TUN modu bu derlemede kullanılamıyor."
     }
   },
   "feedback": {

@@ -19,7 +19,6 @@ vi.mock('react', async (importOriginal) => ({
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) =>
     snapshot(),
 }))
-vi.mock('@/utils/open-external-url', () => ({ openExternalUrl: vi.fn() }))
 
 afterEach(() => {
   getSnapshotNotices().forEach(({ id }) => hideNotice(id))
@@ -28,7 +27,7 @@ afterEach(() => {
 it.each([
   [
     'startup',
-    'process verge-mihomo remains after IPC failure; refusing a second core',
+    'process verge-meow remains after IPC failure; refusing a second core',
   ],
   [
     'restart',
@@ -60,7 +59,8 @@ it.each([
     expect(html).toContain('Close the related app or stop the leftover process')
     expect(html).toContain(detail)
     if (operation === 'sidecar') {
-      expect(html).toContain('service-core-permissions')
+      expect(html).not.toContain('service-core-permissions')
+      expect(html).toContain('Service mode is unavailable in this build')
       expect(html).toContain('PID 123')
     }
   },

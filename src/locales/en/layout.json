@@ -21,16 +21,16 @@
       }
     },
     "serviceMigration": {
-      "locationRefusedMessage": "The service cannot start the core because its installation path or directory permissions failed a security check. Reinstall the service to restore its files and permissions, then try again. Windows may ask for administrator approval.",
-      "notAutoStartedMessage": "The Clash Verge service startup type was changed to Manual or Disabled (often by system optimizer tools), so it no longer starts with Windows; this session is using Sidecar. Reinstall the service to restore automatic startup. Windows may ask for administrator approval.",
-      "title": "Service update required",
-      "message": "The Clash Verge service version does not match the version required by this app. Choose Reinstall Service to uninstall the existing service and install the required version, or continue with Sidecar for this session.",
-      "checkingMessage": "Checking the system service status and current running mode. Please wait…",
-      "unavailableMessage": "The required Clash Verge service is not available. Install or repair it, or continue with Sidecar for this session.",
+      "locationRefusedMessage": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "notAutoStartedMessage": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "title": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "message": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "checkingMessage": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "unavailableMessage": "Service mode is unavailable in this build; Meow runs as a local process.",
       "reinstall": "Reinstall service",
       "repair": "Repair service",
       "continueSidecar": "Continue with Sidecar",
-      "success": "The Clash Verge service was updated successfully",
+      "success": "Service mode is unavailable in this build; Meow runs as a local process.",
       "errors": {
         "actionFailed": "The service operation failed",
         "stateRefreshFailed": "Failed to refresh the service state",
@@ -41,15 +41,15 @@
     },
     "sysproxyPrivilege": {
       "title": "Could not set the system proxy",
-      "message": "macOS refused the change for lack of privileges. Installing the Clash Verge service lets it make proxy changes as an administrator, and this prompt will not come back.",
-      "serviceReadyMessage": "The Clash Verge service is ready, but the core is still running as a sidecar, which is why setting the system proxy was refused. Switching to service mode fixes it — no reinstall needed.",
-      "alternative": "Alternatively, turn off “require an administrator password to access system-wide settings” in System Settings → Privacy & Security → Advanced.",
+      "message": "The operating system did not allow the system proxy change.",
+      "serviceReadyMessage": "The operating system did not allow the system proxy change.",
+      "alternative": "The operating system did not allow the system proxy change.",
       "later": "Later",
-      "installing": "Installing the system service. This may ask for an administrator password.",
-      "restarting": "Service installed. Restarting the core through it…",
+      "installing": "Service mode is unavailable in this build; Meow runs as a local process.",
+      "restarting": "Service mode is unavailable in this build; Meow runs as a local process.",
       "applying": "Applying your system proxy change…",
-      "tunTitle": "TUN mode needs the system service",
-      "tunMessage": "TUN mode needs the Clash Verge system service to take over network traffic. Once it is installed, TUN mode will be turned on for you."
+      "tunTitle": "TUN mode is unavailable in this build.",
+      "tunMessage": "TUN mode is unavailable in this build."
     }
   },
   "feedback": {

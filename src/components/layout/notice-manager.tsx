@@ -3,7 +3,6 @@ import {
   Snackbar,
   Alert,
   IconButton,
-  Link,
   Box,
   Stack,
   type SnackbarOrigin,
@@ -19,12 +18,9 @@ import {
   showNotice,
 } from '@/services/notice-service'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
-import { openExternalUrl } from '@/utils/open-external-url'
 
 const SERVICE_PERMISSION_NOTICE =
   'settings.feedback.notifications.clashService.permissionFallback'
-const SERVICE_PERMISSION_GUIDE =
-  'https://clash-verge-rev.github.io/faq/windows.html#service-core-permissions'
 const SERVICE_OWNER_NOTICE =
   'settings.feedback.notifications.clashService.appDataNotOwned'
 
@@ -71,7 +67,7 @@ const resolveNoticeMessage = (
   const detail = i18n.params?.message
   const existingCore =
     typeof detail === 'string'
-      ? /process verge-mihomo(?:-alpha|-al)?(?:\.exe)? (?:\(PID (\d+)\) is still running|remains after IPC failure); refusing a second core\s*$/.exec(
+      ? /process verge-(?:meow|mihomo(?:-alpha|-al)?)(?:\.exe)? (?:\(PID (\d+)\) is still running|remains after IPC failure); refusing a second core\s*$/.exec(
           detail,
         )
       : null
@@ -83,22 +79,7 @@ const resolveNoticeMessage = (
           <Box sx={{ mb: 1 }}>
             {t(
               'settings.feedback.notifications.clashService.permissionRejectedReason',
-            )}{' '}
-            <Link
-              href={SERVICE_PERMISSION_GUIDE}
-              color="inherit"
-              underline="always"
-              onClick={(event) => {
-                event.preventDefault()
-                void openExternalUrl(SERVICE_PERMISSION_GUIDE).catch(
-                  showNotice.error,
-                )
-              }}
-            >
-              {t(
-                'settings.feedback.notifications.clashService.permissionRepairGuide',
-              )}
-            </Link>
+            )}
           </Box>
         )}
         {t('settings.feedback.errors.clashService.coreAlreadyRunning')}
@@ -128,52 +109,15 @@ const resolveNoticeMessage = (
   }
 
   if (i18n.key === SERVICE_PERMISSION_NOTICE) {
-    return (
-      <>
-        {t(SERVICE_PERMISSION_NOTICE, {
-          reason: t(
-            'settings.feedback.notifications.clashService.permissionRejectedReason',
-          ),
-        })}
-        <Box sx={{ mt: 1 }}>
-          <Link
-            href={SERVICE_PERMISSION_GUIDE}
-            color="inherit"
-            underline="always"
-            onClick={(event) => {
-              event.preventDefault()
-              void openExternalUrl(SERVICE_PERMISSION_GUIDE).catch(
-                showNotice.error,
-              )
-            }}
-          >
-            {t(
-              'settings.feedback.notifications.clashService.permissionRepairGuide',
-            )}
-          </Link>
-        </Box>
-      </>
-    )
+    return t(SERVICE_PERMISSION_NOTICE, {
+      reason: t(
+        'settings.feedback.notifications.clashService.permissionRejectedReason',
+      ),
+    })
   }
 
   if (i18n.key === SERVICE_OWNER_NOTICE) {
-    return (
-      <>
-        {t(SERVICE_OWNER_NOTICE)}
-        <Box
-          component="code"
-          sx={{
-            display: 'block',
-            mt: 1,
-            userSelect: 'text',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all',
-          }}
-        >
-          {String(i18n.params?.command ?? '')}
-        </Box>
-      </>
-    )
+    return t(SERVICE_OWNER_NOTICE)
   }
 
   const source = (i18n.params ?? {}) as Record<string, unknown>

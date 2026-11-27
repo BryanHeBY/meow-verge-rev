@@ -19,7 +19,7 @@
         "traffic": "Traffic Stats Card",
         "tests": "Website Tests Card",
         "ip": "IP Information Card",
-        "clashInfo": "Clash Info Cards",
+        "clashInfo": "Meow Info Cards",
         "systemInfo": "System Info Cards"
       },
       "title": "Home Settings"
@@ -31,7 +31,7 @@
       "status": {
         "systemProxyEnabled": "System proxy is enabled, your applications will access the network through the proxy",
         "systemProxyDisabled": "System proxy is disabled, it is recommended for most users to turn on this option",
-        "tunModeServiceRequired": "TUN mode requires service mode, please install the service first",
+        "tunModeServiceRequired": "Mode TUN tidak tersedia pada versi ini.",
         "tunModeEnabled": "TUN mode is enabled, applications will access the network through the virtual network card",
         "tunModeDisabled": "TUN mode is disabled, suitable for special applications"
       },
@@ -41,7 +41,7 @@
       }
     },
     "clashInfo": {
-      "title": "Clash Info",
+      "title": "Meow Info",
       "fields": {
         "coreVersion": "Core Version",
         "systemProxyAddress": "System Proxy Address",

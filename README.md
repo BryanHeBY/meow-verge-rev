@@ -14,6 +14,8 @@ Meow Verge Rev 是基于 [Clash Verge Rev](https://github.com/clash-verge-rev/cl
 - 完整桌面应用仍未验证：本次构建受锁定的 GitHub 依赖拉取失败阻塞，不能将内核验证视为 GUI 或安装包验证。
 - 本分支使用独立的应用标识和数据目录，不安装或修改原版 Clash Verge 的特权服务。TUN 与服务模式暂不开放，原版应用和内核更新功能均已禁用。
 
+订阅请求仍保留原版默认的 `clash-verge/v<版本>` User-Agent，以兼容按客户端标识返回配置的订阅服务。界面与系统通知统一使用 Meow Verge Rev。
+
 ## 本地构建与内核测试
 
 准备 Node.js、pnpm、Rust、Git、CMake、C/C++ 工具链和系统原生依赖（Linux 需要 GTK 3 和 WebKitGTK 4.1 开发文件）。在仓库根目录运行：

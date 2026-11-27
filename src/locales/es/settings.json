@@ -97,7 +97,7 @@
       "system": "System"
     },
     "clash": {
-      "title": "Ajustes de Clash",
+      "title": "Ajustes de Meow",
       "form": {
         "fields": {
           "allowLan": "Conexión a la red local",
@@ -674,10 +674,10 @@
         "coreAlreadyRunning": "No se puede iniciar el núcleo: ya hay un proceso del núcleo en ejecución. Cierre la aplicación correspondiente o finalice el proceso restante y vuelva a intentarlo. Si el problema persiste, reinicie el equipo."
       },
       "sysproxy": {
-        "privilegeRequired": "No se puede establecer el proxy del sistema: macOS rechazó el cambio por falta de permisos. Instale el servicio de Clash Verge; si es administrador, también puede desactivar la exigencia de contraseña de administrador para los ajustes de todo el sistema en las opciones avanzadas de Ajustes del Sistema → Privacidad y seguridad.",
+        "privilegeRequired": "El sistema operativo no permitió cambiar el proxy del sistema.",
         "directFallback": "No se pudo establecer el proxy del sistema; el tráfico volvió a una conexión directa.",
         "guardStopped": "El guardián del proxy del sistema se detuvo tras varios fallos seguidos. El proxy del sistema ya no se mantiene automáticamente.",
-        "sidecarWhileServiceReady": "No se pudo establecer el proxy del sistema: el servicio de Clash Verge está listo, pero el núcleo sigue ejecutándose como Sidecar. Reinicie el núcleo para cambiar al modo de servicio.",
+        "sidecarWhileServiceReady": "El sistema operativo no permitió cambiar el proxy del sistema.",
         "coreNotReady": "No se pudo activar el proxy del sistema porque el núcleo no está en ejecución. Inicie el núcleo e inténtelo de nuevo.",
         "systemCallFailed": "No se pudo escribir el proxy del sistema porque falló una llamada al sistema de Windows. Suele ser transitorio; inténtelo de nuevo."
       }
@@ -692,18 +692,18 @@
         "geoDataUpdated": "GeoData actualizado"
       },
       "clashService": {
-        "appDataNotOwned": "El servicio se negó a iniciar el núcleo porque, en el disco, la carpeta de datos de la aplicación no pertenece a su cuenta (es habitual cuando la carpeta de inicio está en una unidad externa). Reparar el servicio no lo soluciona. Ejecute este comando en una terminal y luego reinicie la aplicación:",
+        "appDataNotOwned": "El modo de servicio no está disponible en esta versión; Meow se ejecuta como proceso local.",
         "installSuccess": "Servicio instalado con éxito",
-        "permissionFallback": "{{reason}} Se ha cambiado al modo Sidecar; TUN requiere permisos de administrador. Siga la guía para reparar y reinstalar el servicio, o ejecute la aplicación como administrador sin instalar el servicio.",
+        "permissionFallback": "{{reason}}",
         "permissionWritableReason": "Las cuentas normales pueden modificar los archivos del núcleo o una carpeta superior, por lo que el servicio rechazó ejecutarlo con privilegios elevados.",
-        "permissionRejectedReason": "El servicio no pudo confirmar que los archivos y carpetas del núcleo sean seguros para ejecutarlos con privilegios elevados.",
-        "permissionRepairGuide": "Ver instrucciones de reparación",
+        "permissionRejectedReason": "El modo de servicio no está disponible en esta versión; Meow se ejecuta como proceso local.",
+        "permissionRepairGuide": "El modo de servicio no está disponible en esta versión; Meow se ejecuta como proceso local.",
         "sidecarFallback": "El servicio no pudo iniciar el núcleo. Se ha cambiado al modo Sidecar; el servicio sigue sin estar disponible.",
         "uninstallSuccess": "Servicio desinstalado con éxito"
       },
       "updater": {
-        "withClashProxySuccess": "Actualización con el proxy de Clash exitosa",
-        "withClashProxyFailed": "Error al actualizar incluso con el proxy de Clash"
+        "withClashProxySuccess": "Actualización con el proxy de Meow exitosa",
+        "withClashProxyFailed": "Error al actualizar incluso con el proxy de Meow"
       }
     }
   },

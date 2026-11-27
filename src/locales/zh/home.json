@@ -19,7 +19,7 @@
         "traffic": "流量统计卡",
         "tests": "网站测试卡",
         "ip": "IP 信息卡",
-        "clashInfo": "Clash 信息卡",
+        "clashInfo": "Meow 信息卡",
         "systemInfo": "系统信息卡"
       },
       "title": "首页设置"
@@ -31,7 +31,7 @@
       "status": {
         "systemProxyEnabled": "系统代理已启用，您的应用将通过代理访问网络",
         "systemProxyDisabled": "系统代理已关闭，建议大多数用户打开此选项",
-        "tunModeServiceRequired": "TUN 模式需要服务模式，请先安装服务",
+        "tunModeServiceRequired": "此版本不提供 TUN 模式。",
         "tunModeEnabled": "TUN 模式已启用，应用将通过虚拟网卡访问网络",
         "tunModeDisabled": "TUN 模式已关闭，适用于特殊应用"
       },
@@ -41,7 +41,7 @@
       }
     },
     "clashInfo": {
-      "title": "Clash 信息",
+      "title": "Meow 信息",
       "fields": {
         "coreVersion": "内核版本",
         "systemProxyAddress": "系统代理地址",
@@ -152,7 +152,7 @@
       "descriptions": {
         "rule": "基于预设规则智能判断流量走向，提供灵活的代理策略",
         "global": "所有流量均通过代理服务器，适用于需要全局科学上网的场景",
-        "direct": "所有流量不经过代理节点，但经过 Clash 内核转发连接目标服务器，适用于需要通过内核进行分流的特定场景"
+        "direct": "所有流量不经过代理节点，但经过 Meow 内核转发连接目标服务器，适用于需要通过内核进行分流的特定场景"
       }
     }
   }

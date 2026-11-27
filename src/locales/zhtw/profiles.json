@@ -40,8 +40,8 @@
         "updateFailed": "更新訂閱失敗"
       },
       "notifications": {
-        "importRetry": "訂閱匯入失敗，嘗試使用 Clash 代理匯入",
-        "importFail": "使用 Clash 代理匯入訂閱也失敗",
+        "importRetry": "訂閱匯入失敗，嘗試使用 Meow 代理匯入",
+        "importFail": "使用 Meow 代理匯入訂閱也失敗",
         "importNeedsRefresh": "Profile imported but may need manual refresh",
         "importSuccess": "Profile imported successfully, please restart if not visible",
         "profileSwitched": "訂閱已切換",
@@ -141,8 +141,8 @@
       },
       "feedback": {
         "notifications": {
-          "creationRetry": "訂閱建立失敗，嘗試使用 Clash 代理建立",
-          "creationSuccess": "使用 Clash 代理建立訂閱成功"
+          "creationRetry": "訂閱建立失敗，嘗試使用 Meow 代理建立",
+          "creationSuccess": "使用 Meow 代理建立訂閱成功"
         }
       }
     },
