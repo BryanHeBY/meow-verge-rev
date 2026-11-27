@@ -1249,6 +1249,26 @@ mod merge_default_config_tests {
         assert!(!merged.contains_key(Value::from("port")));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_run_linux_profile_does_not_enable_transparent_listeners() {
+        let settings = crate::config::IVerge::template();
+        let defaults = crate::config::IClashTemp::template().0;
+        let merged = merge_default_config(
+            Mapping::new(),
+            defaults,
+            settings.verge_socks_enabled.unwrap_or(false),
+            settings.verge_http_enabled.unwrap_or(false),
+            settings.enable_external_controller.unwrap_or(false),
+            settings.verge_redir_enabled.unwrap_or(false),
+            settings.verge_tproxy_enabled.unwrap_or(false),
+        );
+
+        assert!(merged.contains_key("mixed-port"));
+        assert!(!merged.contains_key("tproxy-port"));
+        assert!(!merged.contains_key("redir-port"));
+    }
+
     #[test]
     fn an_enabled_listener_takes_the_merge_config_value() {
         let config = mapping(&[("socks-port", Value::from(7891))]);
