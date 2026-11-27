@@ -444,7 +444,7 @@ mod meow_sidecar_tests {
     #[test]
     fn removes_other_control_transports_and_keeps_proxy_config() -> anyhow::Result<()> {
         let input: Mapping = serde_yaml_ng::from_str(
-            r#"
+            "
 mixed-port: 7897
 mode: rule
 external-controller: 0.0.0.0:9097
@@ -455,7 +455,7 @@ external-controller-cors: {}
 secret: external
 external-ui: dashboard
 tun: { enable: false }
-"#,
+",
         )?;
         let output = meow_sidecar_config(&input)?;
         assert_eq!(

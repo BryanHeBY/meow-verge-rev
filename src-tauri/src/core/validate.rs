@@ -509,8 +509,8 @@ impl ValidationOutput {
 }
 
 async fn wait_for_core_validation(child: &mut Child, deadline: Duration) -> Result<ValidationOutcome> {
-    let stdout = child.stdout.take().expect("validation stdout is piped");
-    let stderr = child.stderr.take().expect("validation stderr is piped");
+    let stdout = child.stdout.take().context("validation stdout is not piped")?;
+    let stderr = child.stderr.take().context("validation stderr is not piped")?;
     let mut out = ValidationOutput::default();
     let mut err = ValidationOutput::default();
     let result = tokio::time::timeout(deadline, async {
@@ -569,9 +569,11 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
-    fn fixture(mode: &str) -> Child {
-        let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
-        let (_, module) = module_path!().split_once("::").expect("fixture is in a test module");
+    fn fixture(mode: &str) -> Result<Child> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        let (_, module) = module_path!()
+            .split_once("::")
+            .context("fixture is not in a test module")?;
         command
             .args([
                 "--exact",
@@ -580,36 +582,35 @@ mod tests {
                 "--nocapture",
             ])
             .env("MVR_VALIDATION_FIXTURE", mode);
-        spawn_validation_child(command).expect("spawn validation fixture")
+        spawn_validation_child(command).context("spawn validation fixture")
     }
 
     #[test]
     #[ignore = "subprocess fixture; driven by the validation tests"]
-    fn core_fixture() {
+    fn core_fixture() -> io::Result<()> {
         match std::env::var("MVR_VALIDATION_FIXTURE").as_deref() {
             Ok("hang") => std::thread::sleep(Duration::from_secs(30)),
             Ok("reject") => {
                 println!("benign startup output");
-                io::stderr().write_all(b"invalid route: \xff port\n").unwrap();
+                io::stderr().write_all(b"invalid route: \xff port\n")?;
                 std::process::exit(3);
             }
             Ok("fatal") => {
                 let mut stderr = io::stderr().lock();
-                stderr.write_all(b"Parse config error\n").unwrap();
-                stderr.write_all(&vec![b'x'; 128 * 1024]).unwrap();
+                stderr.write_all(b"Parse config error\n")?;
+                stderr.write_all(&vec![b'x'; 128 * 1024])?;
             }
             Ok("ok") => eprintln!("Core warning: optional setting ignored"),
-            _ => panic!("missing validation fixture mode"),
+            _ => return Err(io::Error::other("missing validation fixture mode")),
         }
+        Ok(())
     }
 
     #[tokio::test]
-    async fn times_out_and_reaps_the_validation_child() {
-        let mut child = fixture("hang");
+    async fn times_out_and_reaps_the_validation_child() -> Result<()> {
+        let mut child = fixture("hang")?;
         assert!(child.id().is_some());
-        let result = wait_for_core_validation(&mut child, Duration::from_millis(250))
-            .await
-            .unwrap();
+        let result = wait_for_core_validation(&mut child, Duration::from_millis(250)).await?;
         assert!(matches!(
             result,
             ValidationOutcome::Invalid {
@@ -618,31 +619,31 @@ mod tests {
             }
         ));
         assert!(child.id().is_none());
-        assert!(!child.try_wait().unwrap().expect("child was reaped").success());
+        let status = child.try_wait()?.context("validation child was not reaped")?;
+        assert!(!status.success());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn rejection_preserves_stderr_over_stdout_and_lossy_bytes() {
-        let result = wait_for_core_validation(&mut fixture("reject"), Duration::from_secs(5))
-            .await
-            .unwrap();
+    async fn rejection_preserves_stderr_over_stdout_and_lossy_bytes() -> Result<()> {
+        let result = wait_for_core_validation(&mut fixture("reject")?, Duration::from_secs(5)).await?;
         assert_eq!(
             result,
             ValidationOutcome::invalid(ValidationErrorKind::CoreRejected, "invalid route: � port")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn drains_large_stderr_and_preserves_fatal_and_tail_output() {
-        let result = wait_for_core_validation(&mut fixture("fatal"), Duration::from_secs(5))
-            .await
-            .unwrap();
+    async fn drains_large_stderr_and_preserves_fatal_and_tail_output() -> Result<()> {
+        let result = wait_for_core_validation(&mut fixture("fatal")?, Duration::from_secs(5)).await?;
         let ValidationOutcome::Invalid { message, .. } = result else {
-            panic!("expected fatal stderr to fail a successful exit");
+            anyhow::bail!("expected fatal stderr to fail a successful exit");
         };
         assert!(message.starts_with("Parse config error\n"));
         assert!(message.contains("\n[intermediate output omitted]\n"));
         assert!(message.len() <= VALIDATION_OUTPUT_LIMIT + "\n[intermediate output omitted]\n".len());
+        Ok(())
     }
 
     #[tokio::test]
@@ -658,10 +659,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepts_a_successful_core_with_nonfatal_stderr() {
-        let result = wait_for_core_validation(&mut fixture("ok"), Duration::from_secs(5))
-            .await
-            .unwrap();
+    async fn accepts_a_successful_core_with_nonfatal_stderr() -> Result<()> {
+        let result = wait_for_core_validation(&mut fixture("ok")?, Duration::from_secs(5)).await?;
         assert_eq!(result, ValidationOutcome::Valid);
+        Ok(())
     }
 }

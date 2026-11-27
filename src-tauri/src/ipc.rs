@@ -1,5 +1,7 @@
 use crate::cmd;
 
+pub use crate::core::notify::NoticeStatus;
+
 pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
         .types(&platform_types())

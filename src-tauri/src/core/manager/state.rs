@@ -17,6 +17,7 @@ use std::path::Path;
 use tauri_plugin_mihomo::MihomoExt as _;
 use tauri_plugin_shell::ShellExt as _;
 
+#[cfg(any(target_os = "windows", test))]
 pub(super) fn explain_core_occupancy(error: anyhow::Error) -> anyhow::Error {
     let detail = error.to_string();
     if detail.starts_with("process verge-mihomo") && detail.ends_with("; refusing a second core") {
