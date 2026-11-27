@@ -1,14 +1,21 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde::Serialize;
 use std::{
     fmt,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    io,
     mem::DropGuard,
+    process::Stdio,
     sync::LazyLock,
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 use tauri_plugin_shell::ShellExt as _;
-use tokio::fs;
+use tokio::{
+    fs,
+    io::{AsyncRead, AsyncReadExt as _},
+    process::{Child, Command},
+};
 use tristr::alias::String;
 
 use crate::config::Config;
@@ -17,7 +24,13 @@ use crate::singleton;
 use crate::utils::{dirs, help};
 use clash_verge_logging::{Type, logging};
 
-const SYNTAX_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const SYNTAX_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const CORE_VALIDATION_TIMEOUT: Duration = Duration::from_secs(15);
+const VALIDATION_OUTPUT_LIMIT: usize = 16 * 1024;
+const VALIDATION_OUTPUT_HEAD: usize = 4 * 1024;
+const VALIDATION_OUTPUT_TAIL: usize = VALIDATION_OUTPUT_LIMIT - VALIDATION_OUTPUT_HEAD;
+const FATAL_MARKERS: [&[u8]; 4] = [b"FATA", b"fatal", b"Parse config error", b"level=fatal"];
+const FATAL_MARKER_OVERLAP: usize = b"Parse config error".len() - 1;
 
 static LAST_VALIDATED: LazyLock<parking_lot::Mutex<Option<u64>>> = LazyLock::new(|| parking_lot::Mutex::new(None));
 
@@ -363,50 +376,18 @@ impl CoreConfigValidator {
             anyhow::anyhow!("failed to build validation command for core {clash_core:?}: {error:#}")
         })?;
         let command = command.args(["-t", "-d", app_dir_str, "-f", config_path]);
-        let output = command.output().await.map_err(|error| {
-            anyhow::anyhow!(
-                "failed to run validation core {clash_core:?} for config {config_path:?} in data directory {}: {error:#}",
+        let run_context = || {
+            format!(
+                "failed to run validation core {clash_core:?} for config {config_path:?} in data directory {}",
                 app_dir.display()
             )
-        })?;
-
-        let status = &output.status;
-        let stderr = &output.stderr;
-        let stdout = &output.stdout;
-
-        let error_keywords = ["FATA", "fatal", "Parse config error", "level=fatal"];
-        let has_error = !status.success() || contains_any_keyword(stderr, &error_keywords);
-
-        logging!(info, Type::Validate, "-------- 验证结果 --------");
-
-        if !stderr.is_empty() {
-            logging!(info, Type::Validate, "stderr输出:\n{:?}", stderr);
-        }
-
-        if has_error {
-            logging!(info, Type::Validate, "发现错误，开始处理错误信息");
-            let error_msg: String = if !stdout.is_empty() {
-                str::from_utf8(stdout).unwrap_or_default().into()
-            } else if !stderr.is_empty() {
-                str::from_utf8(stderr).unwrap_or_default().into()
-            } else if let Some(code) = status.code() {
-                format!("验证进程异常退出，退出码: {code}").into()
-            } else {
-                "验证进程被终止，请检查是否有安全软件阻止了内核运行，或电脑 CPU/运行环境是否支持该内核程序。".into()
-            };
-
-            logging!(info, Type::Validate, "-------- 验证结束 --------");
-            let outcome = if status.code().is_none() {
-                ValidationOutcome::invalid(ValidationErrorKind::ProcessTerminated, error_msg)
-            } else {
-                ValidationOutcome::invalid_from_message(error_msg)
-            };
-            Ok(outcome)
-        } else {
-            logging!(info, Type::Validate, "验证成功");
-            logging!(info, Type::Validate, "-------- 验证结束 --------");
-            Ok(ValidationOutcome::Valid)
-        }
+        };
+        let mut child = spawn_validation_child(command.into()).with_context(run_context)?;
+        let outcome = wait_for_core_validation(&mut child, CORE_VALIDATION_TIMEOUT)
+            .await
+            .with_context(run_context)?;
+        logging!(info, Type::Validate, "验证结束，验证通过: {}", outcome.is_valid());
+        Ok(outcome)
     }
 
     /// Skips the subprocess when these bytes were already accepted by the same core build.
@@ -446,21 +427,241 @@ fn has_ext<P: AsRef<std::path::Path>>(path: P, ext: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case(ext))
 }
 
-fn contains_any_keyword<'a>(buf: &'a [u8], keywords: &'a [&str]) -> bool {
-    for &kw in keywords {
-        let needle = kw.as_bytes();
-        if needle.is_empty() {
-            continue;
-        }
-        let mut i = 0;
-        while i + needle.len() <= buf.len() {
-            if &buf[i..i + needle.len()] == needle {
-                return true;
+fn spawn_validation_child(command: std::process::Command) -> io::Result<Child> {
+    // Keep the Tauri-resolved sidecar path and platform command flags, but own
+    // the child so dropping a timed-out wait cannot leave it running.
+    Command::from(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+}
+
+#[derive(Default)]
+struct ValidationOutput {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    truncated: bool,
+    fatal: bool,
+}
+
+impl ValidationOutput {
+    async fn collect(&mut self, mut reader: impl AsyncRead + Unpin, check_fatal: bool) -> io::Result<()> {
+        // Keep scanning for fatal markers even when intermediate output is omitted.
+        let mut chunk = [0; 4096 + FATAL_MARKER_OVERLAP];
+        let mut carry = 0;
+        loop {
+            let read = reader.read(&mut chunk[carry..]).await?;
+            if read == 0 {
+                return Ok(());
             }
-            i += 1;
+
+            let total = carry + read;
+            if check_fatal && !self.fatal {
+                self.fatal = FATAL_MARKERS
+                    .iter()
+                    .any(|marker| chunk[..total].windows(marker.len()).any(|window| window == *marker));
+            }
+            self.retain(&chunk[carry..total]);
+            carry = if check_fatal && !self.fatal {
+                let keep = total.min(FATAL_MARKER_OVERLAP);
+                chunk.copy_within(total - keep..total, 0);
+                keep
+            } else {
+                0
+            };
         }
     }
-    false
+
+    fn retain(&mut self, bytes: &[u8]) {
+        let head_len = bytes.len().min(VALIDATION_OUTPUT_HEAD - self.head.len());
+        let (prefix, tail) = bytes.split_at(head_len);
+        self.head.extend_from_slice(prefix);
+        let excess = (self.tail.len() + tail.len()).saturating_sub(VALIDATION_OUTPUT_TAIL);
+        if excess > 0 {
+            self.tail.drain(..excess);
+            self.truncated = true;
+        }
+        self.tail.extend_from_slice(tail);
+    }
+
+    fn diagnostic(&self) -> Option<std::string::String> {
+        if self.truncated {
+            let head = std::string::String::from_utf8_lossy(&self.head);
+            let tail = std::string::String::from_utf8_lossy(&self.tail);
+            if head.trim().is_empty() && tail.trim().is_empty() {
+                return None;
+            }
+            Some(format!(
+                "{}\n[intermediate output omitted]\n{}",
+                head.trim_end(),
+                tail.trim_start()
+            ))
+        } else {
+            let mut full = self.head.clone();
+            full.extend_from_slice(&self.tail);
+            let decoded = std::string::String::from_utf8_lossy(&full);
+            let trimmed = decoded.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+    }
+}
+
+async fn wait_for_core_validation(child: &mut Child, deadline: Duration) -> Result<ValidationOutcome> {
+    let stdout = child.stdout.take().expect("validation stdout is piped");
+    let stderr = child.stderr.take().expect("validation stderr is piped");
+    let mut out = ValidationOutput::default();
+    let mut err = ValidationOutput::default();
+    let result = tokio::time::timeout(deadline, async {
+        tokio::try_join!(child.wait(), out.collect(stdout, false), err.collect(stderr, true))
+    })
+    .await;
+    let diagnostic = || err.diagnostic().or_else(|| out.diagnostic());
+
+    let status = match result {
+        Ok(Ok((status, (), ()))) => status,
+        Ok(Err(error)) => {
+            child
+                .kill()
+                .await
+                .context("failed to reap validation core after an I/O error")?;
+            return Err(error.into());
+        }
+        Err(_) => {
+            let mut message = format!(
+                "Core configuration validation timed out after {}s",
+                deadline.as_secs_f64()
+            );
+            if let Some(detail) = diagnostic() {
+                message.push_str(": ");
+                message.push_str(&detail);
+            }
+            if let Err(error) = child.kill().await {
+                let detail = format!("Failed to terminate and reap validation core: {error}");
+                logging!(warn, Type::Validate, "{detail}");
+                message.push_str(&format!(". {detail}"));
+            }
+            return Ok(ValidationOutcome::invalid(ValidationErrorKind::Timeout, message));
+        }
+    };
+
+    if status.success() && !err.fatal {
+        return Ok(ValidationOutcome::Valid);
+    }
+    let message = diagnostic().unwrap_or_else(|| {
+        status.code().map_or_else(
+            || "验证进程被终止，请检查是否有安全软件阻止了内核运行，或电脑 CPU/运行环境是否支持该内核程序。".to_owned(),
+            |code| format!("验证进程异常退出，退出码: {code}"),
+        )
+    });
+    Ok(if status.code().is_none() {
+        ValidationOutcome::invalid(ValidationErrorKind::ProcessTerminated, message)
+    } else {
+        ValidationOutcome::invalid_from_message(message)
+    })
 }
 
 singleton!(CoreConfigValidator, CORECONFIGVALIDATOR);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn fixture(mode: &str) -> Child {
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
+        let (_, module) = module_path!().split_once("::").expect("fixture is in a test module");
+        command
+            .args([
+                "--exact",
+                &format!("{module}::core_fixture"),
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("MVR_VALIDATION_FIXTURE", mode);
+        spawn_validation_child(command).expect("spawn validation fixture")
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture; driven by the validation tests"]
+    fn core_fixture() {
+        match std::env::var("MVR_VALIDATION_FIXTURE").as_deref() {
+            Ok("hang") => std::thread::sleep(Duration::from_secs(30)),
+            Ok("reject") => {
+                println!("benign startup output");
+                io::stderr().write_all(b"invalid route: \xff port\n").unwrap();
+                std::process::exit(3);
+            }
+            Ok("fatal") => {
+                let mut stderr = io::stderr().lock();
+                stderr.write_all(b"Parse config error\n").unwrap();
+                stderr.write_all(&vec![b'x'; 128 * 1024]).unwrap();
+            }
+            Ok("ok") => eprintln!("Core warning: optional setting ignored"),
+            _ => panic!("missing validation fixture mode"),
+        }
+    }
+
+    #[tokio::test]
+    async fn times_out_and_reaps_the_validation_child() {
+        let mut child = fixture("hang");
+        assert!(child.id().is_some());
+        let result = wait_for_core_validation(&mut child, Duration::from_millis(250))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            ValidationOutcome::Invalid {
+                kind: ValidationErrorKind::Timeout,
+                ..
+            }
+        ));
+        assert!(child.id().is_none());
+        assert!(!child.try_wait().unwrap().expect("child was reaped").success());
+    }
+
+    #[tokio::test]
+    async fn rejection_preserves_stderr_over_stdout_and_lossy_bytes() {
+        let result = wait_for_core_validation(&mut fixture("reject"), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            ValidationOutcome::invalid(ValidationErrorKind::CoreRejected, "invalid route: � port")
+        );
+    }
+
+    #[tokio::test]
+    async fn drains_large_stderr_and_preserves_fatal_and_tail_output() {
+        let result = wait_for_core_validation(&mut fixture("fatal"), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let ValidationOutcome::Invalid { message, .. } = result else {
+            panic!("expected fatal stderr to fail a successful exit");
+        };
+        assert!(message.starts_with("Parse config error\n"));
+        assert!(message.contains("\n[intermediate output omitted]\n"));
+        assert!(message.len() <= VALIDATION_OUTPUT_LIMIT + "\n[intermediate output omitted]\n".len());
+    }
+
+    #[tokio::test]
+    async fn detects_markers_split_across_stream_reads() {
+        let (reader, mut writer) = tokio::io::duplex(2);
+        let mut output = ValidationOutput::default();
+        let write = async move {
+            use tokio::io::AsyncWriteExt as _;
+            writer.write_all(b"Parse config error").await
+        };
+        tokio::try_join!(output.collect(reader, true), write).unwrap();
+        assert!(output.fatal);
+    }
+
+    #[tokio::test]
+    async fn accepts_a_successful_core_with_nonfatal_stderr() {
+        let result = wait_for_core_validation(&mut fixture("ok"), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(result, ValidationOutcome::Valid);
+    }
+}
