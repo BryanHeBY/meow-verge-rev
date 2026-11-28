@@ -721,8 +721,6 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
         supports_runtime_geo_read: capabilities.runtime_geo_read,
     });
 
-    // PAC follows the Running Mode; the caller opens it via `core_started(Service)`.
-    start_owner_monitor();
     tracing::Span::current().record("outcome", "started");
     PENDING_SERVICE_FALLBACK_NOTICE.lock().take();
     PENDING_SERVICE_REPAIR_NOTICE.store(false, Ordering::Relaxed);
@@ -1419,7 +1417,7 @@ const OWNER_MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 /// Mirrors `OwnerWatch`'s tolerance, for the log line only.
 const SUSTAINED_OWNER_SAMPLES: u8 = 3;
 
-fn start_owner_monitor() {
+pub(super) fn start_owner_monitor() {
     let generation = OWNER_MONITOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     AsyncHandler::spawn(move || async move {
         logging!(debug, Type::Service, "owner monitor started (generation {generation})");

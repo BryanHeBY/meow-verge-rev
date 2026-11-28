@@ -473,11 +473,18 @@ impl CoreManager {
             select_idle_controller(client)?;
             return Err(error);
         }
-        self.mark_core_ready();
-        self.core_started(RunningMode::Service);
+        self.publish_ready_service(service::start_owner_monitor);
         self.restore_selected_nodes().await;
         service::request_runtime_provider_sync(crate::constants::timing::RUNTIME_PROVIDER_SYNC_DELAY);
         Ok(())
+    }
+
+    fn publish_ready_service(&self, arm_owner_monitor: impl FnOnce()) {
+        self.mark_core_ready();
+        self.core_started(RunningMode::Service);
+        // A provisional core can take longer to answer than the monitor's first
+        // sample. An early monitor would exit while RunningMode is NotRunning.
+        arm_owner_monitor();
     }
 
     pub(super) async fn stop_core_by_service(&self) -> Result<()> {
@@ -868,6 +875,20 @@ mod readiness_tests {
         assert_eq!(*manager.get_running_mode(), RunningMode::Service);
         assert_eq!(manager.current_core_readiness_generation(), None);
     }
+    #[test]
+    fn owner_monitor_is_armed_after_service_readiness_is_published() {
+        let manager = CoreManager::isolated();
+        assert_eq!(*manager.get_running_mode(), RunningMode::NotRunning);
+        assert_eq!(manager.current_core_readiness_generation(), None);
+        let mut armed = false;
+        manager.publish_ready_service(|| {
+            assert_eq!(*manager.get_running_mode(), RunningMode::Service);
+            assert!(manager.current_core_readiness_generation().is_some());
+            armed = true;
+        });
+        assert!(armed);
+    }
+
     #[test]
     fn owner_loss_retires_service_controller_without_touching_sidecar() -> anyhow::Result<()> {
         use reqwest::{Method, header::AUTHORIZATION};
