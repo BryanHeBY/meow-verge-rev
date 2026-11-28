@@ -55,9 +55,9 @@ def generate(resvg, *, tray_only=False):
         outline, face = cat.findall("svg:path", NS)[1::2]
         geometry = outline.attrib["d"] + " " + face.attrib["d"]
         colored = {
-            "tray-icon": ("#2177BF", "#0F69AA"),
-            "tray-icon-sys": ("#AE6307", "#995004"),
-            "tray-icon-tun": ("#158465", "#126B50"),
+            "tray-icon": ("#3A96DC", "#2378B8"),
+            "tray-icon-sys": ("#D17C22", "#B66513"),
+            "tray-icon-tun": ("#299E78", "#1C815E"),
         }
         templates = {
             "tray-icon-mono": "",
@@ -65,7 +65,7 @@ def generate(resvg, *, tray_only=False):
             "tray-icon-tun-mono-new": '<rect x="19" y="18" width="4" height="4" rx="1"/>',
         }
         variants = {
-            name: ('<defs><linearGradient id="tray" x1="0" y1="0" x2="1" y2="1">'
+            name: ('<defs><linearGradient id="tray" x1="0.22" y1="0" x2="0.78" y2="1">'
                    f'<stop offset="0" stop-color="{light}"/>'
                    f'<stop offset="1" stop-color="{dark}"/></linearGradient></defs>'
                    '<circle cx="12" cy="12" r="12" fill="url(#tray)"/>'
