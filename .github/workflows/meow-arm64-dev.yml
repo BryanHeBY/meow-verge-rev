@@ -205,6 +205,12 @@ jobs:
           done
           "$core" --version
           python3 scripts/smoke-meow-sidecar.py "$core"
+          test_name=core::manager::state::readiness_tests::private_service_controller_drives_pinned_meow_core
+          receipt="$RUNNER_TEMP/mvr-packaged-controller-test.log"
+          TAURI_ENV_TARGET_TRIPLE="$TARGET" MVR_TEST_MEOW_BIN="$(realpath "$core")" \
+            cargo test --release --locked --target "$TARGET" -p clash-verge --lib "$test_name" \
+              -- --exact --ignored | tee "$receipt"
+          grep -Fx "test $test_name ... ok" "$receipt"
           sudo python3 scripts/smoke-meow-tun.py --meow "$(realpath "$core")"
           rustc --edition 2024 --test scripts/smoke-meow-service-argv.rs -o "$unpack/service-argv-tests"
           "$unpack/service-argv-tests"
