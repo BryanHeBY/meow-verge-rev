@@ -949,6 +949,7 @@ export type RunStateView = RunStateView_Serialize | RunStateView_Deserialize
 
 export type RunStateView_Deserialize = {
   mode: RunningMode
+  coreConnectionGeneration?: string | null
   service: ServiceHealthKind
   serviceUnavailableReason?: string | null
   pendingAction?: PendingAction | null
@@ -962,6 +963,7 @@ export type RunStateView_Deserialize = {
 
 export type RunStateView_Serialize = {
   mode: RunningMode
+  coreConnectionGeneration: string | null
   service: ServiceHealthKind
   serviceUnavailableReason: string | null
   pendingAction: PendingAction | null

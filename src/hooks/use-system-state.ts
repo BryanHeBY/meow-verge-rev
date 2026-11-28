@@ -14,6 +14,7 @@ const unknownRunState: RunState = {
   isAdmin: false,
   opInFlight: false,
   serviceUsable: false,
+  coreConnectionGeneration: null,
   tunCapable: false,
   serviceNeedsAttention: false,
 }

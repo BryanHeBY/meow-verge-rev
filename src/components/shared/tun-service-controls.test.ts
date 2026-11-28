@@ -50,6 +50,7 @@ it.each([
     verge.enable_tun_mode = enabled
     const runState = {
       mode: 'Sidecar',
+      coreConnectionGeneration: null,
       service,
       serviceUnavailableReason: null,
       pendingAction: null,

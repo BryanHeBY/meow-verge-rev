@@ -17,6 +17,7 @@ const state = (
   sidecarAllowed: true,
   isAdmin: false,
   opInFlight: false,
+  coreConnectionGeneration: null,
   tunCapable: false,
   serviceUsable: false,
   serviceNeedsAttention: false,

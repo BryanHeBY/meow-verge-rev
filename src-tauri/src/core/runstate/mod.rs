@@ -73,12 +73,18 @@ impl VersionedService {
     }
 }
 
+#[derive(Debug)]
+struct RuntimeConnection {
+    mode: Arc<RunningMode>,
+    ready_generation: Option<u64>,
+}
+
 /// Holds the Run State and the effects needed to keep it current.
 #[derive(Debug)]
 pub struct RunStateStore<E: RunStateEnv> {
     env: E,
     service: Mutex<VersionedService>,
-    mode: ArcSwap<RunningMode>,
+    runtime: ArcSwap<RuntimeConnection>,
     operation_running: AtomicBool,
     operation_done: Notify,
 }
@@ -88,7 +94,10 @@ impl<E: RunStateEnv> RunStateStore<E> {
         Self {
             env,
             service: Mutex::new(VersionedService::default()),
-            mode: ArcSwap::new(Arc::new(RunningMode::NotRunning)),
+            runtime: ArcSwap::from_pointee(RuntimeConnection {
+                mode: Arc::new(RunningMode::NotRunning),
+                ready_generation: None,
+            }),
             operation_running: AtomicBool::new(false),
             operation_done: Notify::new(),
         }
@@ -390,15 +399,37 @@ impl<E: RunStateEnv> RunStateStore<E> {
 
     /// The Running Mode, shared so hot callers such as the tray do not allocate.
     pub fn mode_arc(&self) -> Arc<RunningMode> {
-        Arc::clone(&self.mode.load())
+        Arc::clone(&self.runtime.load().mode)
     }
 
+    #[cfg(test)]
     pub fn core_started(&self, mode: RunningMode) {
-        self.enter_mode(mode);
+        self.core_started_with_readiness(mode, None);
+    }
+
+    pub fn core_started_with_readiness(&self, mode: RunningMode, generation: Option<u64>) {
+        self.enter_mode(mode, generation.filter(|_| mode != RunningMode::NotRunning));
     }
 
     pub fn core_stopped(&self) {
-        self.enter_mode(RunningMode::NotRunning);
+        self.enter_mode(RunningMode::NotRunning, None);
+    }
+
+    /// Revoke only the matching published transport, never a newer session.
+    pub fn revoke_core_connection(&self, generation: u64) {
+        let previous = self.runtime.rcu(|state| {
+            if state.ready_generation == Some(generation) {
+                Arc::new(RuntimeConnection {
+                    mode: Arc::clone(&state.mode),
+                    ready_generation: None,
+                })
+            } else {
+                Arc::clone(state)
+            }
+        });
+        if previous.ready_generation == Some(generation) {
+            self.announce();
+        }
     }
 
     /// Closes PAC during a start or handover without changing the last running mode.
@@ -409,17 +440,20 @@ impl<E: RunStateEnv> RunStateStore<E> {
 
     /// Idempotently re-derives PAC availability after a start attempt settles.
     pub fn core_start_settled(&self) {
-        let running = !matches!(**self.mode.load(), RunningMode::NotRunning);
+        let running = !matches!(*self.runtime.load().mode, RunningMode::NotRunning);
         self.env.set_pac_available(running);
     }
 
     /// Moves to `mode`, closing PAC before the transition and reopening it only afterward.
-    fn enter_mode(&self, mode: RunningMode) {
+    fn enter_mode(&self, mode: RunningMode, ready_generation: Option<u64>) {
         let running = !matches!(mode, RunningMode::NotRunning);
         if !running {
             self.env.set_pac_available(false);
         }
-        self.mode.store(Arc::new(mode));
+        self.runtime.store(Arc::new(RuntimeConnection {
+            mode: Arc::new(mode),
+            ready_generation,
+        }));
         if running {
             self.env.set_pac_available(true);
         }
@@ -461,11 +495,13 @@ impl<E: RunStateEnv> RunStateStore<E> {
     }
 
     fn snapshot(&self, service: StoredService) -> RunState {
+        let runtime = self.runtime.load();
         RunState {
             health: service.health,
             pending: service.pending,
             sidecar_allowed: service.sidecar_allowed,
-            mode: *self.mode.load().as_ref(),
+            mode: *runtime.mode,
+            core_connection_generation: runtime.ready_generation,
             is_admin: self.env.is_elevated(),
             op_in_flight: self.operation_running.load(Ordering::Acquire),
         }
@@ -513,6 +549,23 @@ mod tests {
 
         assert_eq!(health, ServiceHealth::Ready);
         assert_eq!(store.state().health, ServiceHealth::Ready);
+    }
+
+    #[test]
+    fn connection_generation_is_revoked_without_retiring_a_later_core() {
+        let store = RunStateStore::new(FakeEnv::default());
+        assert_eq!(store.state().to_view().core_connection_generation, None);
+        store.core_started_with_readiness(RunningMode::Service, Some(1));
+        assert_eq!(store.state().to_view().core_connection_generation.as_deref(), Some("1"));
+        store.core_started_with_readiness(RunningMode::Service, Some(3));
+        store.revoke_core_connection(1);
+        assert_eq!(store.state().to_view().core_connection_generation.as_deref(), Some("3"));
+        store.revoke_core_connection(3);
+        assert_eq!(store.state().to_view().core_connection_generation, None);
+        store.core_started_with_readiness(RunningMode::Sidecar, Some(5));
+        assert_eq!(store.state().to_view().core_connection_generation.as_deref(), Some("5"));
+        store.core_stopped();
+        assert_eq!(store.state().to_view().core_connection_generation, None);
     }
 
     #[test]

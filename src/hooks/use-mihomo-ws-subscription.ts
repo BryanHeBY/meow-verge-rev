@@ -54,7 +54,9 @@ const closeSharedSocket = async (entry: SharedSubscriptionEntry) => {
   if (!ws) return
 
   entry.ws = null
-  await ws.close()
+  // Native owner-loss may already have pruned this socket. A failed close
+  // should not reject the effect cleanup or stop a replacement connection.
+  await ws.close().catch(() => {})
 }
 
 const createSharedSubscriptionEntry = (
@@ -97,15 +99,15 @@ const createSharedSubscriptionEntry = (
         return
       }
 
+      entry.ws = ws
       ws.addListener((msg: Message) => {
-        if (msg.type !== 'Text') return
+        if (entry.closed || entry.ws !== ws || msg.type !== 'Text') return
         const activeOwner = pickActiveOwner(entry)
         if (!activeOwner) return
 
         activeOwner.handleMessage(msg.data)
       })
 
-      entry.ws = ws
       clearReconnectTimer()
     } catch (ignoreError) {
       if (!entry.closed && !entry.ws) {
@@ -152,6 +154,8 @@ interface HandlerResult {
 
 interface UseMihomoWsSubscriptionOptions<T> {
   subscriptionKey: string | null
+  /** undefined keeps legacy transport behavior; null suspends until ready. */
+  connectionGeneration?: string | null
   fallbackData: T
   connect: () => Promise<MihomoWebSocket>
   /**
@@ -169,18 +173,33 @@ interface UseMihomoWsSubscriptionOptions<T> {
 export const useMihomoWsSubscription = <T>(
   options: UseMihomoWsSubscriptionOptions<T>,
 ) => {
-  const { subscriptionKey, fallbackData, connect, throttleMs, setupHandlers } =
-    options
+  const {
+    subscriptionKey,
+    connectionGeneration,
+    fallbackData,
+    connect,
+    throttleMs,
+    setupHandlers,
+  } = options
 
-  const subscriptionCacheKey = subscriptionKey
-    ? `$sub$${subscriptionKey}`
-    : null
+  const subscriptionCacheKey =
+    subscriptionKey && connectionGeneration !== null
+      ? `$sub$${subscriptionKey}`
+      : null
+  // Keep display cache stable while, independently, replacing the shared socket
+  // even if React only renders the next ready state of a same-mode restart.
+  const transportKey =
+    subscriptionCacheKey && connectionGeneration !== undefined
+      ? JSON.stringify([subscriptionCacheKey, connectionGeneration])
+      : subscriptionCacheKey
   const lastSubscriptionCacheKeyRef = useRef<string | null>(null)
   if (subscriptionCacheKey) {
     lastSubscriptionCacheKeyRef.current = subscriptionCacheKey
   }
   const responseCacheKey =
-    subscriptionCacheKey ?? lastSubscriptionCacheKeyRef.current
+    connectionGeneration === null
+      ? null
+      : (subscriptionCacheKey ?? lastSubscriptionCacheKeyRef.current)
 
   // Bumping the epoch re-runs the subscription effect, rebuilding the shared
   // entry (and its captured `connect`/handler closures) under the same key.
@@ -198,13 +217,16 @@ export const useMihomoWsSubscription = <T>(
   })
 
   useEffect(() => {
-    if (!subscriptionCacheKey) return
+    if (!subscriptionCacheKey || !transportKey) return
 
     let isMounted = true
-    let entry = sharedSubscriptions.get(subscriptionCacheKey)
+    let entry = sharedSubscriptions.get(transportKey)
     if (!entry) {
       entry = createSharedSubscriptionEntry(connect)
-      sharedSubscriptions.set(subscriptionCacheKey, entry)
+      sharedSubscriptions.set(transportKey, entry)
+      if (connectionGeneration !== undefined) {
+        writeSubscriptionSnapshot(subscriptionCacheKey, fallbackData)
+      }
     }
 
     entry.refs += 1
@@ -300,13 +322,13 @@ export const useMihomoWsSubscription = <T>(
           clearTimeout(entry.reconnectTimer)
           entry.reconnectTimer = null
         }
-        sharedSubscriptions.delete(subscriptionCacheKey)
+        sharedSubscriptions.delete(transportKey)
         void closeSharedSocket(entry)
       }
     }
     // eslint-disable-next-line react-compiler/react-compiler
     // eslint-disable-next-line react-hooks/exhaustive-deps, @eslint-react/exhaustive-deps
-  }, [subscriptionCacheKey, refreshEpoch])
+  }, [subscriptionCacheKey, transportKey, refreshEpoch])
 
   const refresh = useCallback(() => {
     if (subscriptionCacheKey) {

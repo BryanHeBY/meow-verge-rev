@@ -1,5 +1,7 @@
 import { MihomoWebSocket, Traffic } from 'tauri-plugin-mihomo-api'
 
+import { useRunState } from '@/store/app-store-context'
+
 import { useMihomoWsSubscription } from './use-mihomo-ws-subscription'
 import { useTrafficMonitorEnhanced } from './use-traffic-monitor'
 
@@ -27,12 +29,14 @@ const shouldSkipDuplicateTraffic = (traffic: Traffic) => {
 
 export const useTrafficData = (options?: { enabled?: boolean }) => {
   const enabled = options?.enabled ?? true
+  const generation = useRunState()?.coreConnectionGeneration ?? null
 
   const {
     graphData: { appendData },
   } = useTrafficMonitorEnhanced({ subscribe: false, enabled })
   const { response, refresh } = useMihomoWsSubscription<ITrafficItem>({
     subscriptionKey: enabled ? 'getClashTraffic' : null,
+    connectionGeneration: generation,
     fallbackData: FALLBACK_TRAFFIC,
     connect: () => MihomoWebSocket.connect_traffic(),
     throttleMs: 200,

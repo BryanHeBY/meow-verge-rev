@@ -47,6 +47,7 @@ pub struct RunState {
     pub pending: Option<PendingAction>,
     pub sidecar_allowed: bool,
     pub mode: RunningMode,
+    pub core_connection_generation: Option<u64>,
     pub is_admin: bool,
     /// A privileged operation is currently in flight, so `health` may be stale.
     pub op_in_flight: bool,
@@ -105,6 +106,7 @@ impl RunState {
     pub fn to_view(&self) -> RunStateView {
         RunStateView {
             mode: self.mode,
+            core_connection_generation: self.core_connection_generation.map(|generation| generation.to_string()),
             service: self.health.kind(),
             service_unavailable_reason: self.health.reason(),
             pending_action: self.pending,
@@ -122,6 +124,7 @@ impl RunState {
 #[serde(rename_all = "camelCase")]
 pub struct RunStateView {
     pub mode: RunningMode,
+    pub core_connection_generation: Option<String>,
     pub service: ServiceHealthKind,
     pub service_unavailable_reason: Option<String>,
     pub pending_action: Option<PendingAction>,
@@ -171,6 +174,7 @@ mod tests {
             pending: None,
             sidecar_allowed: false,
             mode: RunningMode::NotRunning,
+            core_connection_generation: None,
             is_admin,
             op_in_flight,
         }

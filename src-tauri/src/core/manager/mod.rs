@@ -188,7 +188,15 @@ impl CoreManager {
             logging!(info, Type::Core, "Core running mode changed: {previous} -> {mode}");
         }
         let mut startup_error = self.startup_error.lock();
-        self.run_state.core_started(mode);
+        let generation = self.current_core_readiness_generation();
+        self.run_state.core_started_with_readiness(mode, generation);
+        // A terminating child may invalidate the atomic readiness before its
+        // lifecycle task acquires the lock. It may beat the publication above.
+        if let Some(generation) = generation
+            && self.current_core_readiness_generation() != Some(generation)
+        {
+            self.run_state.revoke_core_connection(generation);
+        }
         *startup_error = None;
     }
 
@@ -242,15 +250,23 @@ impl CoreManager {
     }
 
     pub(crate) fn invalidate_core_readiness(&self) {
-        let _ = self
+        if let Ok(previous) = self
             .core_readiness_state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 active_core_readiness_generation(current).map(inactive_core_readiness_state)
-            });
+            })
+        {
+            self.run_state.revoke_core_connection(previous);
+        }
     }
 
     pub(super) fn invalidate_core_readiness_if(&self, captured_generation: u64) -> bool {
-        claim_core_readiness_generation(&self.core_readiness_state, captured_generation)
+        if claim_core_readiness_generation(&self.core_readiness_state, captured_generation) {
+            self.run_state.revoke_core_connection(captured_generation);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn set_last_update(&self, time: Instant) {

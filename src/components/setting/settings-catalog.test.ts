@@ -63,6 +63,7 @@ it.each([
       isAdmin: false,
       opInFlight: false,
       serviceUsable: service === 'ready',
+      coreConnectionGeneration: null,
       tunCapable: service === 'ready',
       serviceNeedsAttention: false,
     })

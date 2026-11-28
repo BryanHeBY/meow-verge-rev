@@ -368,6 +368,7 @@ mod wire_tests {
 #[cfg(test)]
 fn sample_frontend_events(uid: &str) -> Vec<(FrontendEvent<'_>, &'static str, serde_json::Value)> {
     let state = crate::core::runstate::RunState {
+        core_connection_generation: None,
         health: Default::default(),
         pending: None,
         sidecar_allowed: false,
