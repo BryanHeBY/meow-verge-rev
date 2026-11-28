@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Driver for smoke-meow-native-gui.sh; never run outside that isolation."""
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -190,7 +191,7 @@ class WebDriver:
         }]})
 
 
-def gui(root, proxy_port, events, peer_input):
+def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False):
     profile = {
         "mode": "rule", "allow-lan": False, "log-level": "warning",
         "dns": {"enable": True, "proxy-server-nameserver": [f"udp://{PROXY_IP}:53"]},
@@ -226,13 +227,31 @@ def gui(root, proxy_port, events, peer_input):
     env.update(GDK_BACKEND="x11", GSETTINGS_BACKEND="memory", XDG_SESSION_TYPE="x11",
                WEBKIT_DISABLE_COMPOSITING_MODE="1", LIBGL_ALWAYS_SOFTWARE="1",
                TAURI_WEBVIEW_AUTOMATION="true", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+    if direct_window:
+        env.pop("TAURI_WEBVIEW_AUTOMATION")
 
+    service_bin = ("/var/lib/meow-verge-service/install/meow-verge-service"
+                   if approval_digest else "/usr/bin/meow-verge-service")
     with child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
                env=env, stdout=subprocess.PIPE, text=True) as display:
         env["DISPLAY"] = ":" + display.stdout.readline().strip()
         with child("openbox", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), \
-                child("/usr/bin/meow-verge-service", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+                child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as service:
             eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
+            if direct_window:
+                with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL) as app:
+                    def visible_app():
+                        if app.poll() is not None:
+                            raise AssertionError("packaged app exited before mapping a window")
+                        return subprocess.run(
+                            ["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=3).returncode == 0
+
+                    eventually("visible packaged app window", visible_app)
+                    verify_upgraded_launch(service.pid, approval_digest)
+                return
             with socket.socket() as temporary:
                 temporary.bind(("127.0.0.1", 0))
                 driver = WebDriver(temporary.getsockname()[1])
@@ -248,9 +267,53 @@ def gui(root, proxy_port, events, peer_input):
                 eventually("private WebKitWebDriver", ready)
                 driver.start()
                 try:
-                    exercise(driver, events, peer_input)
+                    if approval_digest:
+                        eventually("packaged app in service mode",
+                                   lambda: driver.read("document.body.innerText.includes('服务模式')"))
+                        verify_upgraded_launch(service.pid, approval_digest)
+                    else:
+                        exercise(driver, events, peer_input)
                 finally:
                     driver.request("DELETE", driver.session)
+
+
+def verify_upgraded_launch(service_pid, expected_digest):
+    child_pids = Path(f"/proc/{service_pid}/task/{service_pid}/children")
+
+    # The service can spawn its child from another runtime worker.
+    def approved_child():
+        for children in child_pids.parent.parent.glob("*/children"):
+            try:
+                pids = children.read_text().split()
+            except FileNotFoundError:
+                continue
+            for pid in pids:
+                exe = Path(f"/proc/{pid}/exe")
+                try:
+                    if exe.readlink().parent != Path("/var/lib/meow-verge-service/cores"):
+                        continue
+                    with exe.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() == expected_digest:
+                            return pid
+                except FileNotFoundError:
+                    continue
+        return None
+
+    pid = eventually("upgraded owned core process and matching executable digest", approved_child)
+    controller = "/run/meow-verge-service/users/0/verge-meow.sock"
+    def has_version():
+        try:
+            version = subprocess.check_output(
+                ["curl", "--noproxy", "*", "--silent", "--fail",
+                 "--max-time", "1", "--unix-socket", controller, "http://localhost/version"],
+                text=True, timeout=2)
+            return bool(json.loads(version).get("version"))
+        except (subprocess.SubprocessError, ValueError):
+            return False
+
+    eventually("upgraded controller /version", has_version)
+    assert approved_child() == pid, "the core changed while collecting its receipt"
+    print(f"launched_sha256={expected_digest} service_mode=yes private_version=yes", flush=True)
 
 
 def exercise(driver, events, peer_input):
@@ -329,6 +392,16 @@ def exercise(driver, events, peer_input):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--peer":
         peer(int(sys.argv[2]))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-package-upgrade":
+        mode = sys.argv[2]
+        assert mode in {"arch", "deb"}
+        if links() != {"lo"} or not Path("/run/mvr-upgrade-fixture").is_file():
+            raise RuntimeError("package-upgrade verification requires its isolated fixture")
+        ip("link", "set", "lo", "up")
+        digest = Path("/run/mvr-upgrade-approved-sha256").read_text().strip()
+        with tempfile.TemporaryDirectory(prefix="mvr-upgrade-gui-") as tmp:
+            gui(Path(tmp), 9, None, None, digest, direct_window=mode == "arch")
         return
     if len(sys.argv) != 1 or os.getpid() != 1 or links() != {"lo"}:
         raise RuntimeError("invoke smoke-meow-native-gui.sh; a fresh PID/net namespace is required")

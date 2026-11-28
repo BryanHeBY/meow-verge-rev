@@ -7,6 +7,8 @@ on:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
       - 'scripts/smoke-meow-native-gui.*'
+      - 'scripts/smoke-meow-package-upgrade.sh'
+      - 'scripts/smoke-meow-debian-upgrade.sh'
       - 'scripts/smoke-meow-service-argv.rs'
       - 'scripts/smoke-meow-sidecar.py'
       - 'scripts/smoke-meow-tun.py'
@@ -37,6 +39,10 @@ on:
     inputs:
       native_gui_smoke:
         description: Run the isolated native GUI/service TUN regression
+        type: boolean
+        default: false
+      native_upgrade_smoke:
+        description: Verify both native package upgrades and launch the approved core offline
         type: boolean
         default: false
 
@@ -92,7 +98,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         run: sudo apt-get install -y --no-install-recommends openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
@@ -255,6 +261,19 @@ jobs:
           dpkg-deb -x "${packages[0]}" "$unpack"
           sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
 
+      - name: Verify native Debian cold install and stateful package upgrade
+        if: ${{ inputs.native_upgrade_smoke }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(target/"$TARGET"/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          sudo bash scripts/smoke-meow-debian-upgrade.sh "${packages[0]}" \
+            | tee arm64-dev-artifact/DEBIAN_UPGRADE_RECEIPT
+          grep -Eq '^package_upgrade=deb .* old_process_retained=yes$' arm64-dev-artifact/DEBIAN_UPGRADE_RECEIPT
+          grep -Eq '^launched_sha256=[a-f0-9]{64} service_mode=yes private_version=yes$' arm64-dev-artifact/DEBIAN_UPGRADE_RECEIPT
+
       - uses: actions/upload-artifact@v7
         with:
           name: meow-verge-rev-linux-arm64-dev
@@ -278,7 +297,16 @@ jobs:
           path: ${{ runner.temp }}/mvr-arm64-input
 
       - name: Build and smoke-install the pacman package
+        env:
+          MVR_UPGRADE_SMOKE: ${{ inputs.native_upgrade_smoke && '1' || '0' }}
         run: bash packaging/arch/build-ci.sh "$RUNNER_TEMP/mvr-arm64-input"
+
+      - name: Require a native Arch upgrade receipt
+        if: ${{ inputs.native_upgrade_smoke }}
+        run: |
+          receipt="$RUNNER_TEMP/mvr-arch-artifact/ARCH_UPGRADE_RECEIPT"
+          grep -Eq '^package_upgrade=arch .* old_process_retained=yes$' "$receipt"
+          grep -Eq '^launched_sha256=[a-f0-9]{64} service_mode=yes private_version=yes$' "$receipt"
 
       - uses: actions/upload-artifact@v7
         with:

@@ -82,7 +82,11 @@ archrun() {
 }
 archrun pacman-key --init
 archrun pacman-key --populate archlinuxarm
-archrun pacman -Syu --needed --noconfirm --ignore linux-aarch64 base-devel binutils python
+upgrade_deps=()
+if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
+    upgrade_deps=(curl iproute2 openbox xdotool xorg-server-xvfb)
+fi
+archrun pacman -Syu --needed --noconfirm --ignore linux-aarch64 base-devel binutils python "${upgrade_deps[@]}"
 archrun useradd --create-home --shell /bin/bash builder
 sudo install -d "$root/build"
 sudo install -m644 "$deb" "$root/build/source.deb"
@@ -141,6 +145,33 @@ isolated() {
             exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root /usr/bin/bash /ci-meow/smoke "$2"
         ' -- "$root" "$1"
 }
+# Mandatory when selected: package tests have their own private native GUI
+# and never use a manager socket, host services, or a pre-approved new core.
+if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
+    for file in smoke-meow-package-upgrade.sh smoke-meow-native-gui.py; do
+        sudo install -m755 "$repo/scripts/$file" "$root/ci-meow/$file"
+    done
+    sudo install -m644 "$repo/vendor/meow-verge-service-ipc/resources/systemd_service_unit.tmpl" \
+        "$root/ci-meow/systemd_service_unit.tmpl"
+    sudo timeout --kill-after=8s 150s unshare --mount --propagation private \
+        --pid --ipc --net --fork --kill-child -- \
+        bash -euc '
+            [[ $$ == 1 && $(readlink /proc/self/ns/mnt) != "$3" && $(readlink /proc/self/ns/net) != "$4" ]]
+            [[ $(findmnt -rn --first-only --mountpoint / -o PROPAGATION) == private ]]
+            mount -t proc -o nodev,noexec,nosuid proc "$1/proc"
+            mount -t tmpfs -o mode=755,nodev,nosuid tmpfs "$1/run"
+            mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs "$1/tmp"
+            for tree in usr etc var; do
+                mkdir "$1/tmp/upper-$tree" "$1/tmp/work-$tree"
+                mount -t overlay overlay -o "lowerdir=$1/$tree,upperdir=$1/tmp/upper-$tree,workdir=$1/tmp/work-$tree" "$1/$tree"
+                [[ $(findmnt -rn --first-only --mountpoint "$1/$tree" -o FSTYPE,PROPAGATION) == "overlay private" ]]
+            done
+            : > "$1/run/mvr-upgrade-fixture"
+            exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8 \
+                /usr/bin/bash /ci-meow/smoke-meow-package-upgrade.sh arch "$2" "$4" /ci-meow/systemd_service_unit.tmpl
+        ' -- "$root" "$inside" "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" \
+        | tee "$out/ARCH_UPGRADE_RECEIPT"
+fi
 if isolated --check-isolation; then
     echo 'Running the isolated, opt-in service lifecycle rehearsal'
     isolated --exercise || fail "isolated service lifecycle rehearsal failed"
