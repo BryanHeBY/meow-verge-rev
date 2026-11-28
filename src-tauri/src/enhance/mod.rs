@@ -931,6 +931,8 @@ pub async fn enhance(
     notify_discarded_keys(authoritative.overridden(&authoritative.fingerprints, &authoritative.current(&config)));
     let config = authoritative.enforce(config);
     let config = ensure_tun_default_mtu(config);
+    #[cfg(target_os = "linux")]
+    let config = tun::ensure_fake_ip_ipv6_tun_address(config);
     let config = ensure_lan_bind_address(config);
 
     let config = cleanup_proxy_groups(config);
