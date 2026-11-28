@@ -1,4 +1,7 @@
+import type { nativeServiceAvailability } from '@/services/native-service-ui'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
+
+type NativeServiceAvailability = ReturnType<typeof nativeServiceAvailability>
 
 export interface SettingEntry {
   id: string
@@ -11,6 +14,7 @@ export interface SettingEntry {
   fallback?: string
   dialog?: string
   platforms?: readonly string[]
+  nativeService?: keyof NativeServiceAvailability
 }
 
 type GroupDefaults = Pick<SettingEntry, 'section' | 'path'> &
@@ -155,6 +159,25 @@ const liteMode = {
 const settingsCatalog: readonly SettingEntry[] = [
   ...group(system, {
     'settings.sections.system.toggles.systemProxy': 'system proxy 系统代理',
+    'settings.sections.system.toggles.tunMode': {
+      aliases: 'TUN',
+      nativeService: 'supported',
+    },
+    'settings.sections.proxyControl.actions.installService': {
+      id: 'service-install',
+      aliases: 'install native service',
+      nativeService: 'install',
+    },
+    'layout.components.serviceMigration.reinstall': {
+      id: 'service-reinstall',
+      aliases: 'reinstall native service',
+      nativeService: 'reinstall',
+    },
+    'settings.sections.proxyControl.actions.uninstallService': {
+      id: 'service-remove',
+      aliases: 'uninstall native service',
+      nativeService: 'remove',
+    },
   }),
   ...group(sysproxy, {
     'settings.modals.sysproxy.fields.proxyHost': 'proxy host',
@@ -305,7 +328,10 @@ const settingsCatalog: readonly SettingEntry[] = [
     'settings.components.verge.layout.fields.commonTrayIcon': 'commonTrayIcon',
     'settings.components.verge.layout.fields.systemProxyTrayIcon':
       'systemProxyTrayIcon',
-    'settings.components.verge.layout.fields.tunTrayIcon': 'tunTrayIcon',
+    'settings.components.verge.layout.fields.tunTrayIcon': {
+      aliases: 'tunTrayIcon',
+      nativeService: 'supported',
+    },
   }),
   ...group(basic, {
     'settings.components.verge.basic.fields.misc': 'misc ',
@@ -340,7 +366,10 @@ const settingsCatalog: readonly SettingEntry[] = [
     'settings.modals.hotkey.functions.global': 'hotkey viewer',
     'settings.modals.hotkey.functions.direct': 'hotkey viewer',
     'settings.modals.hotkey.functions.toggleSystemProxy': 'hotkey viewer',
-    'settings.modals.hotkey.functions.toggleTunMode': 'hotkey viewer',
+    'settings.modals.hotkey.functions.toggleTunMode': {
+      aliases: 'hotkey viewer',
+      nativeService: 'supported',
+    },
     'settings.modals.hotkey.functions.entryLightweightMode': 'hotkey viewer',
     'settings.modals.hotkey.functions.reactivateProfiles': 'hotkey viewer',
     'settings.modals.hotkey.toggles.enableGlobal':
@@ -446,11 +475,17 @@ export function searchSettings(
   platform: string,
   translate: (key: TranslationKey) => string,
   english: (key: TranslationKey) => string,
+  availability?: NativeServiceAvailability,
 ) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return []
   return settingsCatalog
     .filter((e) => !e.platforms || e.platforms.includes(platform))
+    .filter(
+      (e) =>
+        !e.nativeService ||
+        (platform === 'linux' && availability?.[e.nativeService]),
+    )
     .map((entry, order) => {
       const names = (
         translate(entry.name) +

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Switch, TooltipIcon, switchChangeValue } from '@/components/base'
 import ProxyControlSwitches from '@/components/shared/proxy-control-switches'
+import { TunServiceControls } from '@/components/shared/tun-service-controls'
 import { useVerge } from '@/hooks/use-verge'
 
 import { GuardState } from './mods/guard-state'
@@ -28,6 +29,7 @@ const SettingSystem = ({ onError }: Props) => {
       <Box data-setting-target="settings.sections.system.toggles.systemProxy">
         <ProxyControlSwitches onError={onError} />
       </Box>
+      <TunServiceControls onError={onError} />
 
       <SettingItem
         data-setting-target="settings.sections.system.fields.autoLaunch"

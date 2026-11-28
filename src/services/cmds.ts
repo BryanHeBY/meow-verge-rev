@@ -435,6 +435,10 @@ export const installService = async () => {
   return commands.installService()
 }
 
+export const uninstallService = async () => {
+  return commands.uninstallService()
+}
+
 export const reinstallService = async () => {
   return commands.reinstallService()
 }

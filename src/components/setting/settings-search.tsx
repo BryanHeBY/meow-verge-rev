@@ -13,16 +13,13 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import getSystem from '@/utils/get-system'
+import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 
 import { searchSettings, type SettingEntry } from './settings-catalog'
 import {
   SettingsSearchContext,
   type SearchDialog,
 } from './settings-search-context'
-
-// Constant for the runtime; module-level like the other getSystem() callers.
-const OS = getSystem()
 
 export function SettingsSearch({
   children,
@@ -34,6 +31,7 @@ export function SettingsSearch({
   ) => ReactNode
 }) {
   const { t } = useTranslation()
+  const { platform, availability } = useLinuxNativeService()
   const [registry] = useState(() => new Set<SearchDialog>())
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
@@ -49,11 +47,12 @@ export function SettingsSearch({
     () =>
       searchSettings(
         query,
-        OS,
+        platform,
         (key) => t(key),
         (key) => t(key, { lng: 'en' }),
+        availability,
       ),
-    [query, t],
+    [availability, platform, query, t],
   )
   const searching = !!query.trim()
   const scroller = () =>

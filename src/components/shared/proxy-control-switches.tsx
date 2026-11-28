@@ -1,4 +1,5 @@
 import {
+  HelpOutlineRounded,
   PauseCircleOutlineRounded,
   PlayCircleOutlineRounded,
   SettingsRounded,
@@ -34,7 +35,7 @@ interface SwitchRowProps {
  * 抽取的子组件：统一的开关 UI
  * active = 真实状态OS/配置 乐观更新
  */
-const SwitchRow = ({
+export const SwitchRow = ({
   label,
   active,
   disabled,
@@ -100,7 +101,7 @@ const SwitchRow = ({
         </Typography>
         <TooltipIcon
           title={infoTitle}
-          icon={SettingsRounded}
+          icon={onInfoClick ? SettingsRounded : HelpOutlineRounded}
           onClick={onInfoClick}
           sx={{ ml: 1 }}
         />
@@ -110,6 +111,7 @@ const SwitchRow = ({
         edge="end"
         disabled={disabled}
         checked={checked}
+        slotProps={{ input: { 'aria-label': label } }}
         onChange={handleChange}
       />
     </Box>

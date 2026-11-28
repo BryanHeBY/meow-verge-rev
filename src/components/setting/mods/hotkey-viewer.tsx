@@ -4,6 +4,7 @@ import { forwardRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseDialog, DialogRef, Switch } from '@/components/base'
+import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 import { useVerge } from '@/hooks/use-verge'
 import { showNotice } from '@/services/notice-service'
 
@@ -45,6 +46,7 @@ const HOTKEY_FUNC_LABELS: Record<(typeof HOTKEY_FUNC)[number], string> = {
 const EMPTY_KEYS: string[] = []
 
 export const HotkeyViewer = forwardRef<DialogRef>((props, ref) => {
+  const { availability } = useLinuxNativeService()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
 
@@ -130,7 +132,9 @@ export const HotkeyViewer = forwardRef<DialogRef>((props, ref) => {
         />
       </ItemWrapper>
 
-      {HOTKEY_FUNC.map((func) => (
+      {HOTKEY_FUNC.filter(
+        (func) => func !== 'toggle_tun_mode' || availability.supported,
+      ).map((func) => (
         <ItemWrapper key={func} data-setting-target={HOTKEY_FUNC_LABELS[func]}>
           <Typography>{t(HOTKEY_FUNC_LABELS[func])}</Typography>
           <HotkeyInput
