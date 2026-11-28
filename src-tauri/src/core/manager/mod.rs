@@ -249,7 +249,7 @@ impl CoreManager {
             });
     }
 
-    fn invalidate_core_readiness_if(&self, captured_generation: u64) -> bool {
+    pub(super) fn invalidate_core_readiness_if(&self, captured_generation: u64) -> bool {
         claim_core_readiness_generation(&self.core_readiness_state, captured_generation)
     }
 

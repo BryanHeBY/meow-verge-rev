@@ -222,6 +222,27 @@ use {
 };
 
 impl CoreManager {
+    pub(in crate::core) fn retire_lost_service_controller(&self, client: &Mihomo) -> bool {
+        if matches!(*self.get_running_mode(), RunningMode::Sidecar) {
+            return false;
+        }
+        if let Err(error) = select_idle_controller(client) {
+            logging!(
+                warn,
+                Type::Core,
+                "failed to retire the displaced service controller: {error:#}"
+            );
+        }
+        if let Err(error) = client.clear_all_ws_connections() {
+            logging!(
+                warn,
+                Type::Core,
+                "failed to close displaced service controller streams: {error:#}"
+            );
+        }
+        true
+    }
+
     pub async fn get_clash_logs(&self) -> Result<Vec<String>> {
         match *self.get_running_mode() {
             RunningMode::Service => service::get_clash_logs_by_service().await,
@@ -846,6 +867,59 @@ mod readiness_tests {
 
         assert_eq!(*manager.get_running_mode(), RunningMode::Service);
         assert_eq!(manager.current_core_readiness_generation(), None);
+    }
+    #[test]
+    fn owner_loss_retires_service_controller_without_touching_sidecar() -> anyhow::Result<()> {
+        use reqwest::{Method, header::AUTHORIZATION};
+        use std::path::Path;
+        use tauri_plugin_mihomo::{Mihomo, MihomoContext, models::Protocol};
+
+        #[cfg(windows)]
+        let socket = Path::new(r"\\.\pipe\mvr-owner-fixture");
+        #[cfg(not(windows))]
+        let socket = Path::new("/tmp/mvr-owner-fixture.sock");
+        let manager = CoreManager::isolated();
+        let client = Mihomo::new(MihomoContext::new(
+            Protocol::Http,
+            Some("127.0.0.1".into()),
+            Some(0),
+            None,
+            None,
+            Duration::from_secs(2),
+            MihomoContext::build_client(&Protocol::Http, None)?,
+        ));
+
+        // Ownership can be revoked after Start succeeds but before readiness.
+        for mode in [RunningMode::NotRunning, RunningMode::Service] {
+            manager.core_started(mode);
+            super::select_service_controller(&client, socket)?;
+            assert_eq!(
+                client
+                    .load_ctx()
+                    .build_request(Method::GET, "/version")?
+                    .build()?
+                    .url()
+                    .as_str(),
+                "http://localhost/version"
+            );
+            assert!(manager.retire_lost_service_controller(&client));
+            let request = client.load_ctx().build_request(Method::GET, "/version")?.build()?;
+            assert_eq!(request.url().as_str(), "http://127.0.0.1:0/version");
+            assert!(!request.headers().contains_key(AUTHORIZATION));
+        }
+
+        let service_readiness = manager.mark_core_ready();
+        manager.core_stopped();
+        let sidecar_readiness = manager.mark_core_ready();
+        manager.core_started(RunningMode::Sidecar);
+        super::publish_sidecar_controller(&client, 4143, "synthetic-sidecar-secret");
+        assert!(!manager.invalidate_core_readiness_if(service_readiness));
+        assert!(!manager.retire_lost_service_controller(&client));
+        assert_eq!(manager.current_core_readiness_generation(), Some(sidecar_readiness));
+        let request = client.load_ctx().build_request(Method::GET, "/version")?.build()?;
+        assert_eq!(request.url().as_str(), "http://127.0.0.1:4143/version");
+        assert_eq!(request.headers()[AUTHORIZATION], "Bearer synthetic-sidecar-secret");
+        Ok(())
     }
 }
 

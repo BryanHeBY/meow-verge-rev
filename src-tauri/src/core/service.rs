@@ -1568,10 +1568,13 @@ async fn recover_after_owner_loss(
     if !matches!(*manager.get_running_mode(), RunningMode::Service) {
         return;
     }
+    let readiness = manager.current_core_readiness_generation();
     let Some(recovery_generation) = claim_owner_recovery_generation(&OWNER_MONITOR_GENERATION, generation) else {
         return;
     };
-    manager.invalidate_core_readiness();
+    if let Some(readiness) = readiness {
+        manager.invalidate_core_readiness_if(readiness);
+    }
     let _lifecycle = manager.lifecycle_lock.lock().await;
     if OWNER_MONITOR_GENERATION.load(Ordering::Acquire) != recovery_generation
         || !matches!(*manager.get_running_mode(), RunningMode::Service)
@@ -1600,6 +1603,10 @@ fn claim_owner_recovery_generation(generation: &AtomicU64, captured_generation: 
 
 #[tracing::instrument(skip_all, level = "info", fields(reason = ?reason))]
 async fn recover_after_owner_loss_while_locked(reason: OwnerRecoveryReason) {
+    let manager = CoreManager::global();
+    if !manager.retire_lost_service_controller(Handle::mihomo()) {
+        return;
+    }
     logging!(
         warn,
         Type::Service,
@@ -1613,7 +1620,7 @@ async fn recover_after_owner_loss_while_locked(reason: OwnerRecoveryReason) {
         clear_proxy_after_owner_loss().await;
     }
     clear_active_service_session();
-    CoreManager::global().core_stopped();
+    manager.core_stopped();
     // A displaced Service may still run TUN for its new owner, and DNS settings are system-wide.
     #[cfg(target_os = "macos")]
     if policy.reset_system_proxy {
