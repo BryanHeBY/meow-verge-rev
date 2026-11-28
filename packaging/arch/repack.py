@@ -159,6 +159,27 @@ PATTERNS = {
     "libdbusmenu-glib": r"libdbusmenu-glib\.so\.4",
 }
 
+def arch_archive_members(tar, files, install_hook):
+    metadata = {PurePosixPath(n) for n in (".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL")}
+    provenance = PurePosixPath("usr/share/doc/meow-verge-rev-bin/BUILD-PROVENANCE")
+    expected = files | {provenance} | {p for p in provenance.parents if p.parts}
+    packaged = {}
+    for entry in tar:
+        path = PurePosixPath(entry.name)
+        if (path in packaged or path not in expected | metadata
+            or not (entry.isfile() or entry.isdir()) or entry.uid != 0 or entry.gid != 0
+            or entry.mode & 0o7022
+            or any("security.capability" in key for key in entry.pax_headers)
+            or (path in metadata and (not entry.isfile() or entry.mode != 0o644))):
+            raise ValueError(f"unexpected, duplicate, or privileged Arch archive entry: {entry.name}")
+        packaged[path] = entry
+    install = packaged.get(PurePosixPath(".INSTALL"))
+    if (not (expected | metadata) <= packaged.keys()
+        or install.size != len(install_hook) or tar.extractfile(install).read() != install_hook):
+        raise ValueError("payload or reviewed Arch install script unexpectedly changed")
+    return packaged
+
+
 def build(deb, receipt, app, meow, destination, revision=None):
     if revision is not None and not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}', revision):
         raise ValueError('expected a numeric CI revision (timestamp.run.attempt)')
@@ -243,23 +264,19 @@ package() {{
             raise ValueError("makepkg did not emit exactly one aarch64 package")
         package = packages[0]
         with tarfile.open(package, "r:*") as tf:
-            pkginfo = tf.extractfile(".PKGINFO").read().decode()
+            packaged = arch_archive_members(tf, files, install_hook)
+            pkginfo = tf.extractfile(packaged[PurePosixPath(".PKGINFO")]).read().decode()
             if "arch = aarch64\n" not in pkginfo or "pkgname = meow-verge-rev-bin\n" not in pkginfo:
                 raise ValueError("unexpected package identity")
-            packaged = {PurePosixPath(e.name): e for e in tf}
-            install = packaged.get(PurePosixPath(".INSTALL"))
-            if (not files <= packaged.keys() or PurePosixPath(".CHANGELOG") in packaged
-                or install is None or not install.isfile() or install.uid != 0 or install.gid != 0
-                or install.mode != 0o644 or install.size != len(install_hook)
-                or tf.extractfile(install).read() != install_hook):
-                raise ValueError("payload or reviewed Arch install script unexpectedly changed")
             for rel in files:
                 original = payload.joinpath(*rel.parts)
                 item = packaged[rel]
-                if original.is_file() and (not item.isfile()
+                if item.isdir() != original.is_dir():
+                    raise ValueError(f"packaged file type changed: {rel}")
+                if original.is_file() and (
+                    item.mode != stat.S_IMODE(original.stat().st_mode)
                     or hashlib.file_digest(tf.extractfile(item), "sha256").hexdigest() != sha(original)
-                    or stat.S_IMODE(original.stat().st_mode) != item.mode
-                    or item.uid != 0 or item.gid != 0):
+                ):
                     raise ValueError(f"packaged file changed: {rel}")
         output = destination / package.name
         if output.exists():

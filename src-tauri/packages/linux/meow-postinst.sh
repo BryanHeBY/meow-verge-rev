@@ -5,9 +5,78 @@ meow_path_is_protected() {
     [ ! -L "$1" ] && [ -f "$1" ] || return 1
     entry=$(/usr/bin/stat -c '%u:%g:%a' -- "$1") || return 1
     case "$entry" in
-        0:0:644|0:0:755|0:0:550|0:0:555|0:0:600|0:0:700) return 0 ;;
+        0:0:644|0:0:755|0:0:550|0:0:555|0:0:600|0:0:700) ;;
+        *) return 1 ;;
     esac
-    return 1
+    parent=$1
+    while [ "$parent" != / ]; do
+        parent=${parent%/*}
+        parent=${parent:-/}
+        [ ! -L "$parent" ] && [ -d "$parent" ] || return 1
+        # Require root (as the Rust helper does) and no writable group/other,
+        # sticky, or set-ID bits. Accept private as well as public trees.
+        entry=$(/usr/bin/stat -c '%u:%a' -- "$parent") || return 1
+        case "$entry" in
+            0:[0-7][0145][0145]) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+meow_standard_registration() {
+    if [ -e "$unit" ] || [ -L "$unit" ]; then
+        # Do not qualify alternate systemd startup overrides by merely finding
+        # the expected command in the main file.
+        for prefix in /etc /run /usr/lib /usr/local/lib; do
+            for directory in meow-verge-service.service.d meow-verge-.service.d meow-.service.d service.d; do
+                override=$prefix/systemd/system/$directory
+                [ ! -e "$override" ] && [ ! -L "$override" ] || return 1
+            done
+        done
+        [ ! -e "$openrc" ] && [ ! -L "$openrc" ] || return 1
+        meow_path_is_protected "$unit" || return 1
+        actual=$(/usr/bin/sed -E 's/^Group=[A-Za-z0-9_.-]+$/Group={group}/' "$unit") || return 1
+        [ "$actual" = "$(/usr/bin/cat <<'SYSTEMD'
+[Unit]
+Description=Meow Verge Service manages the pinned Meow core.
+After=network-online.target nftables.service iptables.service
+
+[Service]
+Type=simple
+ExecStart=/var/lib/meow-verge-service/install/meow-verge-service
+Group={group}
+Restart=always
+RestartSec=5
+RuntimeDirectory=meow-verge-service
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+SYSTEMD
+)" ]
+    else
+        # Never source the registration or a local OpenRC override as root.
+        override=/etc/conf.d/meow-verge-service
+        [ ! -e "$override" ] && [ ! -L "$override" ] || return 1
+        meow_path_is_protected "$openrc" || return 1
+        actual=$(/usr/bin/sed -E 's/^command_user="root:[A-Za-z0-9_.-]+"$/command_user="root:{group}"/' "$openrc") || return 1
+        [ "$actual" = "$(/usr/bin/cat <<'OPENRC'
+#!/sbin/openrc-run
+
+description="Meow Verge Service helps to launch Clash Core."
+supervisor="supervise-daemon"
+command="/var/lib/meow-verge-service/install/meow-verge-service"
+command_user="root:{group}"
+respawn_delay=5
+respawn_max=0
+
+depend() {
+	after net
+	use nftables iptables
+}
+OPENRC
+)" ]
+    fi
 }
 
 meow_stage_installed_core() {
@@ -19,7 +88,7 @@ meow_stage_installed_core() {
     if [ ! -e "$unit" ] && [ ! -L "$unit" ] && [ ! -e "$openrc" ] && [ ! -L "$openrc" ]; then
         return 0
     fi
-    if ! { meow_path_is_protected "$unit" || meow_path_is_protected "$openrc"; } ||
+    if ! meow_standard_registration ||
         ! meow_path_is_protected "$service" ||
         ! meow_path_is_protected "$core" || [ ! -x "$core" ] ||
         ! meow_path_is_protected "$installer" || [ ! -x "$installer" ]; then

@@ -1,15 +1,22 @@
 """Hook contract tests; never install a package or use the host service filesystem."""
 import io
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
 import tempfile
 import unittest
 
-from repack import arch_install, package_postinst, verify_control_entries
+from repack import arch_archive_members, arch_install, package_postinst, verify_control_entries
 
 POSTINST = package_postinst()
+SERVICE = "/var/lib/meow-verge-service/install/meow-verge-service"
+UNIT = "/etc/systemd/system/meow-verge-service.service"
+OPENRC = "/etc/init.d/meow-verge-service"
+TEMPLATES = Path(__file__).resolve().parents[2] / "vendor/meow-verge-service-ipc/resources"
+SYSTEMD_TEXT = (TEMPLATES / "systemd_service_unit.tmpl").read_text().format(
+    exec_start=SERVICE, group="root", runtime_directory="meow-verge-service")
+OPENRC_TEXT = (TEMPLATES / "openrc_service.tmpl").read_text().format(exec_start=SERVICE, group="root")
 
 
 class InstallHooks(unittest.TestCase):
@@ -17,12 +24,20 @@ class InstallHooks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = {
-                "/etc/systemd/system/meow-verge-service.service": "unit; not enabled or started",
+                UNIT: SYSTEMD_TEXT,
                 "/var/lib/meow-verge-service/install/meow-verge-service": "existing daemon",
                 "/usr/bin/verge-meow": "new packaged core",
             }
-            if state == "absent":
-                files.pop("/etc/systemd/system/meow-verge-service.service")
+            if state in ("absent", "openrc", "openrc-override"):
+                files.pop(UNIT)
+            if state in ("openrc", "openrc-override"):
+                files[OPENRC] = OPENRC_TEXT
+            if state == "custom":
+                files[UNIT] = SYSTEMD_TEXT.replace("ExecStart=" + SERVICE, "ExecStart=/bin/true")
+            if state == "dropin":
+                files["/etc/systemd/system/meow-verge-service.service.d/local.conf"] = "[Service]"
+            if state == "openrc-override":
+                files["/etc/conf.d/meow-verge-service"] = "command=/bin/true"
             for name, contents in files.items():
                 path = root / name[1:]
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -31,6 +46,11 @@ class InstallHooks(unittest.TestCase):
             unit_path = root / "etc/systemd/system/meow-verge-service.service"
             if state == "untrusted":
                 unit_path.chmod(0o777)
+            if state == "unsafe-parent":
+                (root / "usr/bin").chmod(0o777)
+            if state == "symlink-parent":
+                (root / "usr/bin").rename(root / "usr/actual")
+                (root / "usr/bin").symlink_to(root / "usr/actual")
             core_path = root / "usr/bin/verge-meow"
             approved = root / "approved"
             approved.write_text("old approved core")
@@ -49,13 +69,19 @@ echo invoked > "{invoked}"
             installer.chmod(0o755)
             hook = POSTINST if distro == "deb" else arch_install(POSTINST)
             script = hook.decode()
-            for name in [*files, "/etc/init.d/meow-verge-service",
-                         "/etc/systemd/system/meow-verge-service.service",
-                         "/usr/bin/meow-verge-service-install"]:
-                script = script.replace("=" + name + "\n", "=" + str(root / name[1:]) + "\n")
+            for variable, name in (("unit", UNIT), ("openrc", OPENRC), ("service", SERVICE),
+                                   ("core", "/usr/bin/verge-meow"),
+                                   ("installer", "/usr/bin/meow-verge-service-install")):
+                script = script.replace(variable + "=" + name + "\n",
+                                        variable + "=" + str(root / name[1:]) + "\n")
             # For an unprivileged fixture, only substitute owner/group literals. Path,
             # mode, argv, stamp absence and package hook entry behavior remain real.
             script = script.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+            script = script.replace("0:[0-7]", f"{os.getuid()}:[0-7]")
+            script = script.replace('[ "$parent" != / ]', f'[ "$parent" != "{root}" ]')
+            script = script.replace('for prefix in /etc /run /usr/lib /usr/local/lib;',
+                                   f'for prefix in "{root}/etc" "{root}/run" "{root}/usr/lib" "{root}/usr/local/lib";')
+            script = script.replace('override=/etc/conf.d/', f'override={root}/etc/conf.d/')
             target = root / "hook"
             target.write_text(script)
             if distro == "deb":
@@ -73,9 +99,11 @@ echo invoked > "{invoked}"
                 self.assertEqual(self.run_hook(distro, upgrade), ("new packaged core", True, ""))
                 self.assertEqual(self.run_hook(distro, fresh), ("old approved core", False, ""))
                 self.assertEqual(self.run_hook(distro, upgrade, "absent"), ("old approved core", False, ""))
-                approved, invoked, notice = self.run_hook(distro, upgrade, "untrusted")
-                self.assertEqual((approved, invoked), ("old approved core", False))
-                self.assertIn("not trusted", notice)
+                self.assertEqual(self.run_hook(distro, upgrade, "openrc"), ("new packaged core", True, ""))
+                for unsafe in ("untrusted", "unsafe-parent", "symlink-parent", "custom", "dropin", "openrc-override"):
+                    approved, invoked, notice = self.run_hook(distro, upgrade, unsafe)
+                    self.assertEqual((approved, invoked), ("old approved core", False), unsafe)
+                    self.assertIn("not trusted", notice, unsafe)
                 approved, invoked, notice = self.run_hook(distro, upgrade, helper="failure")
                 self.assertEqual((approved, invoked), ("old approved core", True))
                 self.assertIn("core staging failed", notice)
@@ -99,6 +127,36 @@ echo invoked > "{invoked}"
                         (("postinst", 0o755, POSTINST), ("prerm", 0o755, b"foreign"))]:
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 fixture(*entries)
+
+    def test_arch_metadata_requires_unique_expected_entries(self):
+        install = arch_install(POSTINST)
+        metadata = {".PKGINFO": b"info", ".BUILDINFO": b"build", ".MTREE": b"tree", ".INSTALL": install}
+        files = {"usr", "usr/share", "usr/share/doc", "usr/share/doc/meow-verge-rev-bin"}
+        provenance = "usr/share/doc/meow-verge-rev-bin/BUILD-PROVENANCE"
+
+        def fixture(*extra):
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                for name in files:
+                    entry = tarfile.TarInfo(name)
+                    entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                    tar.addfile(entry)
+                for name, data, mode in [(k, v, 0o644) for k, v in metadata.items()] + [
+                    (provenance, b"source", 0o644), *extra,
+                ]:
+                    entry = tarfile.TarInfo(name)
+                    entry.size, entry.mode = len(data), mode
+                    tar.addfile(entry, io.BytesIO(data))
+            archive.seek(0)
+            with tarfile.open(fileobj=archive, mode="r:") as tar:
+                arch_archive_members(tar, set(map(PurePosixPath, files)), install)
+
+        fixture()
+        for unexpected in [(".INSTALL", install, 0o644), (".CHANGELOG", b"unknown", 0o644),
+                           ("usr/lib/systemd/system/test.service", b"unit", 0o644),
+                           ("./.PKGINFO", b"duplicate", 0o644), ("/.INSTALL", install, 0o644)]:
+            with self.subTest(path=unexpected[0]), self.assertRaises(ValueError):
+                fixture(unexpected)
 
 
 if __name__ == "__main__":
