@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
+      - 'scripts/smoke-meow-native-gui.*'
       - 'scripts/smoke-meow-service-argv.rs'
       - 'scripts/smoke-meow-sidecar.py'
       - 'scripts/smoke-meow-tun.py'
@@ -33,6 +34,11 @@ on:
       - 'src-tauri/icons/tray-icon*.ico'
       - 'src-tauri/tauri.conf*.json'
   workflow_dispatch:
+    inputs:
+      native_gui_smoke:
+        description: Run the isolated native GUI/service TUN regression
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,6 +90,10 @@ jobs:
             binutils file patchelf libssl-dev libxdo-dev libxslt1.1 \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
+
+      - name: Install native GUI smoke dependencies
+        if: ${{ inputs.native_gui_smoke }}
+        run: sudo apt-get install -y --no-install-recommends openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
         shell: bash
@@ -231,6 +241,19 @@ jobs:
           git -C vendor/meow-rs rev-parse HEAD > arm64-dev-artifact/MEOW_COMMIT
           git -C vendor/meow-rs remote get-url origin > arm64-dev-artifact/MEOW_SOURCE
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
+
+      - name: Verify packaged GUI and service TUN off/on/off
+        if: ${{ inputs.native_gui_smoke }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(target/"$TARGET"/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          unpack=$(mktemp -d "$RUNNER_TEMP/mvr-native-gui.XXXXXX")
+          trap 'rm -rf -- "$unpack"' EXIT
+          dpkg-deb -x "${packages[0]}" "$unpack"
+          sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
 
       - uses: actions/upload-artifact@v7
         with:

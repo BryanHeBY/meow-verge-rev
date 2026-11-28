@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Driver for smoke-meow-native-gui.sh; never run outside that isolation."""
+import contextlib
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+PROXY_HOST = "proxy-stage.test"
+PROXY_IP = "192.0.2.1"
+DESTINATION = "198.18.0.42:18080"
+DRIVER_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+TUN_SWITCH = "[data-setting-target='settings.sections.system.toggles.tunMode'] input[role='switch']"
+TUN_DEVICE = "meow-tun"
+ROW = ".MuiListItemButton-root"
+GROUP = "Synthetic Group"
+NODE = "Synthetic Node"
+
+
+def ip(*args):
+    return subprocess.check_output(["ip", *args], text=True, timeout=5)
+
+
+def links():
+    return {item["ifname"] for item in json.loads(ip("-j", "link", "show"))}
+
+
+def eventually(description, condition, seconds=8):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = condition()
+        if result:
+            return result
+        time.sleep(0.1)
+    raise AssertionError(f"not observed: {description}")
+
+
+@contextlib.contextmanager
+def child(*args, **kwargs):
+    process = subprocess.Popen(args, **kwargs)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=4)
+
+
+class DNS(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        question_name = b"\x0bproxy-stage\x04test\0"
+        if len(packet) < 12 + len(question_name) + 4 or not packet[12:].startswith(question_name):
+            return
+        kind, klass = struct.unpack("!HH", packet[12 + len(question_name):16 + len(question_name)])
+        if klass != 1:
+            return
+        record = b""
+        if kind == 1:
+            record = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 10, 4) + socket.inet_aton(PROXY_IP)
+        header = packet[:2] + struct.pack("!5H", 0x8180, 1, bool(record), 0, 0)
+        sock.sendto(header + packet[12:16 + len(question_name)] + record, self.client_address)
+
+
+class Proxy(socketserver.StreamRequestHandler):
+    def read_headers(self):
+        for _ in range(50):
+            line = self.rfile.readline(2048)
+            if line == b"\r\n":
+                return True
+            if not line:
+                return False
+        return False
+
+    def handle(self):
+        self.connection.settimeout(4)
+        line = self.rfile.readline(512).strip()
+        if line != f"CONNECT {DESTINATION} HTTP/1.1".encode() or not self.read_headers():
+            # Background IP-info traffic and other URLs never reach an upstream.
+            return
+        if self.server.reject.is_set():
+            self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            self.wfile.flush()
+            print("REJECT", flush=True)
+            return
+        self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        self.wfile.flush()
+        line = self.rfile.readline(512).strip()
+        if line not in (b"GET /tunnel-proof HTTP/1.1", b"HEAD /tunnel-proof HTTP/1.1"):
+            return
+        if not self.read_headers():
+            return
+        self.wfile.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        self.wfile.flush()
+        print("CONNECT", flush=True)
+
+
+def serve(server):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def peer(parent_inode):
+    if (os.stat(f"/proc/{os.getppid()}/ns/net").st_ino != parent_inode
+            or os.stat("/proc/self/ns/net").st_ino == parent_inode or links() != {"lo"}):
+        raise RuntimeError("isolated synthetic uplink must start with only loopback")
+    print("PEER", flush=True)
+    if sys.stdin.readline().strip() != "CONFIGURE" or links() != {"lo", "mvr-peer"}:
+        raise RuntimeError("peer did not receive isolated veth")
+    ip("link", "set", "lo", "up")
+    ip("link", "set", "mvr-peer", "up")
+    ip("address", "add", f"{PROXY_IP}/24", "dev", "mvr-peer")
+    with socketserver.UDPServer((PROXY_IP, 53), DNS) as dns, \
+            socketserver.ThreadingTCPServer((PROXY_IP, 0), Proxy) as proxy:
+        proxy.reject = threading.Event()
+        proxy.daemon_threads = True
+        serve(dns)
+        serve(proxy)
+        print(f"READY {proxy.server_address[1]}", flush=True)
+        for command in sys.stdin:
+            if command.strip() == "REJECT":
+                proxy.reject.set()
+                print("REJECTING", flush=True)
+            elif command.strip() == "ALLOW":
+                proxy.reject.clear()
+                print("ALLOWING", flush=True)
+            else:
+                raise RuntimeError("unexpected fixture command")
+        dns.shutdown()
+        proxy.shutdown()
+
+
+class WebDriver:
+    def __init__(self, port):
+        self.port = port
+        self.session = ""
+
+    def request(self, verb, route, payload=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
+        try:
+            body = None if payload is None else json.dumps(payload)
+            connection.request(verb, route, body, {"Content-Type": "application/json"} if body else {})
+            response = connection.getresponse()
+            reply = json.loads(response.read(256 * 1024))
+            if response.status != 200:
+                raise AssertionError(f"WebDriver {verb} {route}: {response.status}: {reply['value']}")
+            return reply["value"]
+        finally:
+            connection.close()
+
+    def start(self):
+        result = self.request("POST", "/session", {"capabilities": {"alwaysMatch": {
+            "webkitgtk:browserOptions": {"binary": "/usr/bin/meow-verge-rev"}
+        }}})
+        self.session = "/session/" + result["sessionId"]
+
+    def read(self, expression):
+        return self.request("POST", self.session + "/execute/sync",
+                            {"script": "return " + expression, "args": []})
+
+    def element(self, description, expression):
+        return eventually(description, lambda: self.read(expression))[DRIVER_ELEMENT]
+
+    def click(self, description, expression):
+        element = self.element(description, expression)
+        self.request("POST", self.session + f"/element/{element}/click", {})
+
+    def hover(self, description, expression):
+        element = self.element(description, expression)
+        self.request("POST", self.session + "/actions", {"actions": [{
+            "type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"},
+            "actions": [{"type": "pointerMove", "duration": 100, "x": 0, "y": 0,
+                         "origin": {DRIVER_ELEMENT: element}}]
+        }]})
+
+
+def gui(root, proxy_port, events, peer_input):
+    profile = {
+        "mode": "rule", "allow-lan": False, "log-level": "warning",
+        "dns": {"enable": True, "proxy-server-nameserver": [f"udp://{PROXY_IP}:53"]},
+        "proxies": [{"name": NODE, "type": "http", "server": PROXY_HOST, "port": proxy_port}],
+        "proxy-groups": [{"name": GROUP, "type": "select", "proxies": [NODE]}],
+        "rules": [f"MATCH,{GROUP}"],
+    }
+    preferences = (
+        "language: zh\nenable_system_proxy: false\nenable_proxy_guard: false\n"
+        "enable_tun_mode: false\nenable_auto_launch: false\nenable_silent_start: false\n"
+        "auto_check_update: false\n"
+        f"default_latency_test: http://{DESTINATION}/tunnel-proof\ndefault_latency_timeout: 2500\n"
+    )
+    for suffix in ("", ".dev"):  # packaged release and local compiled artifact
+        directory = root / "data" / ("io.github.bryanheby.meow-verge-rev" + suffix)
+        (directory / "profiles").mkdir(parents=True)
+        (directory / "verge.yaml").write_text(preferences)
+        (directory / "profiles.yaml").write_text(
+            "current: Lfixture\nitems:\n- uid: Lfixture\n  type: local\n"
+            "  name: Demo-local.yaml\n  file: local.yaml\n  updated: 1795840000\n")
+        (directory / "profiles/local.yaml").write_text(json.dumps(profile))
+
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    for name in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+                 "XDG_RUNTIME_DIR", "XDG_STATE_HOME"):
+        directory = root / ("data" if name == "XDG_DATA_HOME" else name.lower())
+        directory.mkdir(mode=0o700, exist_ok=True)
+        env[name] = str(directory)
+    for name in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"):
+        env.pop(name, None)
+    for kind in ("SYSTEM", "SESSION"):
+        env[f"DBUS_{kind}_BUS_ADDRESS"] = f"unix:path={root}/no-{kind.lower()}-bus"
+    env.update(GDK_BACKEND="x11", GSETTINGS_BACKEND="memory", XDG_SESSION_TYPE="x11",
+               WEBKIT_DISABLE_COMPOSITING_MODE="1", LIBGL_ALWAYS_SOFTWARE="1",
+               TAURI_WEBVIEW_AUTOMATION="true", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+
+    with child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
+               env=env, stdout=subprocess.PIPE, text=True) as display:
+        env["DISPLAY"] = ":" + display.stdout.readline().strip()
+        with child("openbox", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), \
+                child("/usr/bin/meow-verge-service", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
+            with socket.socket() as temporary:
+                temporary.bind(("127.0.0.1", 0))
+                driver = WebDriver(temporary.getsockname()[1])
+            # Child diagnostics can contain generated test configuration; keep
+            # the CI receipt limited to test assertions, never raw app logs.
+            with child("WebKitWebDriver", f"--port={driver.port}", "--host=127.0.0.1", env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+                def ready():
+                    try:
+                        return driver.request("GET", "/status")["ready"]
+                    except OSError:
+                        return False
+                eventually("private WebKitWebDriver", ready)
+                driver.start()
+                try:
+                    exercise(driver, events, peer_input)
+                finally:
+                    driver.request("DELETE", driver.session)
+
+
+def exercise(driver, events, peer_input):
+    def receipt(expected):
+        try:
+            found = events.get(timeout=6)
+        except queue.Empty:
+            raise AssertionError(f"missing private proxy receipt {expected}") from None
+        assert found == expected, f"expected peer receipt {expected}, received {found}"
+
+    def text_row(caption, first_line=False):
+        body = 'x.innerText.split("\\n")[0].trim()' if first_line else 'x.innerText.replace(/\\s/g,"")'
+        return f"[...document.querySelectorAll({json.dumps(ROW)})].find(x=>{body}==={json.dumps(caption)})"
+
+    visible = "e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'"
+    group = text_row(GROUP, first_line=True)
+    node = ("[...document.querySelectorAll('[title]')].find(x=>"
+            "x.title.split('\\n')[0]==='Synthetic Node')?.closest('.MuiListItemButton-root')")
+    group_test = f"({group})?.querySelector('button[title=\"延迟测试\"]')"
+    value = f"({node})?.querySelector('.the-delay')?.textContent.trim()"
+    tun_switch = f"document.querySelector({json.dumps(TUN_SWITCH)})"
+    home = text_row("首页")
+    proxies = text_row("代理")
+
+    def open_proxies():
+        driver.click("sidebar Proxies", proxies)
+        driver.element("synthetic proxy group", group)
+        if not driver.read(f"Boolean({node})"):
+            driver.click("expand synthetic proxy group", group)
+        driver.element("synthetic proxy node", node)
+
+    def toggle(enabled):
+        driver.click("sidebar Home", home)
+        driver.click("Home TUN tab", "[...document.querySelectorAll('[role=tab]')].find(x=>x.textContent.includes('虚拟网卡模式'))")
+        assert driver.read(f"({tun_switch})?.checked") is (not enabled)
+        driver.click("native TUN switch", tun_switch)
+        eventually(f"TUN switch commits {enabled}", lambda: driver.read(f"({tun_switch})?.checked") is enabled)
+        eventually(f"kernel TUN link present={enabled}", lambda: (TUN_DEVICE in links()) is enabled)
+        print(f"kernel TUN={enabled}", flush=True)
+
+    def measure(control, expected, event):
+        if control == "node":
+            driver.hover("synthetic proxy node", node)
+            driver.click("single-node delay action",
+                         f"[...(({node})?.querySelectorAll('.the-check,.the-delay')||[])].find({visible})")
+            driver.hover("synthetic group header", group)
+        else:
+            driver.click("group delay action", group_test)
+        receipt(event)
+        result = eventually(f"{control} displays {expected}", lambda: driver.read(
+            f"({value}) === 'Error'" if expected == "Error" else f"Number({value}) > 0"))
+        assert result
+        print(f"{control}: {expected}", flush=True)
+
+    eventually("native service-mode Home", lambda: driver.read("document.body.innerText.includes('服务模式')"))
+    assert links() == {"lo", "mvr-uplink"}, "unexpected pre-test network link"
+    open_proxies()
+    measure("node", "latency", "CONNECT")
+    toggle(True)
+    open_proxies()
+    measure("node", "latency", "CONNECT")
+    measure("group", "latency", "CONNECT")
+    peer_input.write("REJECT\n")
+    peer_input.flush()
+    receipt("REJECTING")
+    measure("node", "Error", "REJECT")
+    measure("group", "Error", "REJECT")
+    peer_input.write("ALLOW\n")
+    peer_input.flush()
+    receipt("ALLOWING")
+    toggle(False)
+    open_proxies()
+    measure("group", "latency", "CONNECT")
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--peer":
+        peer(int(sys.argv[2]))
+        return
+    if len(sys.argv) != 1 or os.getpid() != 1 or links() != {"lo"}:
+        raise RuntimeError("invoke smoke-meow-native-gui.sh; a fresh PID/net namespace is required")
+    ip("link", "set", "lo", "up")
+    inode = os.stat("/proc/self/ns/net").st_ino
+    with tempfile.TemporaryDirectory(prefix="mvr-gui-") as tmp, \
+            child("unshare", "--net", sys.executable, "-I", __file__, "--peer", str(inode),
+                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as physical, \
+            socketserver.UDPServer(("127.0.0.53", 53), DNS) as dns:
+        assert physical.stdout.readline().strip() == "PEER"
+        assert os.stat(f"/proc/{physical.pid}/ns/net").st_ino != inode
+        ip("link", "add", "mvr-uplink", "type", "veth", "peer", "name", "mvr-peer", "netns", str(physical.pid))
+        ip("address", "add", "192.0.2.2/24", "dev", "mvr-uplink")
+        ip("link", "set", "mvr-uplink", "up")
+        ip("route", "add", "default", "via", PROXY_IP, "dev", "mvr-uplink")
+        physical.stdin.write("CONFIGURE\n")
+        physical.stdin.flush()
+        label, port = physical.stdout.readline().split()
+        assert label == "READY"
+        events = queue.Queue()
+
+        def collect():
+            for line in physical.stdout:
+                events.put(line.strip())
+
+        threading.Thread(target=collect, daemon=True).start()
+        serve(dns)
+        try:
+            gui(Path(tmp), int(port), events, physical.stdin)
+        finally:
+            dns.shutdown()
+
+
+if __name__ == "__main__":
+    main()
