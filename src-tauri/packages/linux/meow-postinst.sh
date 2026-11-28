@@ -27,9 +27,20 @@ meow_standard_registration() {
     if [ -e "$unit" ] || [ -L "$unit" ]; then
         # Do not qualify alternate systemd startup overrides by merely finding
         # the expected command in the main file.
-        for prefix in /etc /run /usr/lib /usr/local/lib; do
-            for directory in meow-verge-service.service.d meow-verge-.service.d meow-.service.d service.d; do
-                override=$prefix/systemd/system/$directory
+        # Standard systemd system-unit search path only. A custom manager
+        # UnitPath is outside package-hook detection (we never query the manager).
+        for directory in /etc/systemd/system.control /run/systemd/system.control \
+            /run/systemd/transient /run/systemd/generator.early \
+            /etc/systemd/system /etc/systemd/system.attached /run/systemd/system \
+            /run/systemd/system.attached /run/systemd/generator \
+            /usr/local/lib/systemd/system /usr/lib/systemd/system \
+            /lib/systemd/system /run/systemd/generator.late; do
+            if [ "$directory" != /etc/systemd/system ]; then
+                alternate=$directory/meow-verge-service.service
+                [ ! -e "$alternate" ] && [ ! -L "$alternate" ] || return 1
+            fi
+            for name in meow-verge-service.service.d meow-verge-.service.d meow-.service.d service.d; do
+                override=$directory/$name
                 [ ! -e "$override" ] && [ ! -L "$override" ] || return 1
             done
         done

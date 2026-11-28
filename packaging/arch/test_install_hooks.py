@@ -1,6 +1,7 @@
 """Hook contract tests; never install a package or use the host service filesystem."""
 import io
 import os
+import re
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
@@ -36,6 +37,14 @@ class InstallHooks(unittest.TestCase):
                 files[UNIT] = SYSTEMD_TEXT.replace("ExecStart=" + SERVICE, "ExecStart=/bin/true")
             if state == "dropin":
                 files["/etc/systemd/system/meow-verge-service.service.d/local.conf"] = "[Service]"
+            if state == "early-shadow":
+                files["/run/systemd/generator.early/meow-verge-service.service"] = "[Service]"
+            if state == "transient-shadow":
+                files["/run/systemd/transient/meow-verge-service.service"] = "[Service]"
+            if state == "control-shadow":
+                files["/etc/systemd/system.control/meow-verge-service.service"] = "[Service]"
+            if state == "late-dropin":
+                files["/run/systemd/generator.late/meow-verge-.service.d/local.conf"] = "[Service]"
             if state == "openrc-override":
                 files["/etc/conf.d/meow-verge-service"] = "command=/bin/true"
             for name, contents in files.items():
@@ -79,8 +88,11 @@ echo invoked > "{invoked}"
             script = script.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
             script = script.replace("0:[0-7]", f"{os.getuid()}:[0-7]")
             script = script.replace('[ "$parent" != / ]', f'[ "$parent" != "{root}" ]')
-            script = script.replace('for prefix in /etc /run /usr/lib /usr/local/lib;',
-                                   f'for prefix in "{root}/etc" "{root}/run" "{root}/usr/lib" "{root}/usr/local/lib";')
+            start = script.index("        for directory in ")
+            end = script.index('                alternate=$directory/', start)
+            roots = re.sub(r"(?<!\S)/(?:etc|run|usr|lib)[^\s;]+",
+                           lambda match: str(root) + match[0], script[start:end])
+            script = script[:start] + roots + script[end:]
             script = script.replace('override=/etc/conf.d/', f'override={root}/etc/conf.d/')
             target = root / "hook"
             target.write_text(script)
@@ -100,7 +112,8 @@ echo invoked > "{invoked}"
                 self.assertEqual(self.run_hook(distro, fresh), ("old approved core", False, ""))
                 self.assertEqual(self.run_hook(distro, upgrade, "absent"), ("old approved core", False, ""))
                 self.assertEqual(self.run_hook(distro, upgrade, "openrc"), ("new packaged core", True, ""))
-                for unsafe in ("untrusted", "unsafe-parent", "symlink-parent", "custom", "dropin", "openrc-override"):
+                for unsafe in ("untrusted", "unsafe-parent", "symlink-parent", "custom", "dropin", "openrc-override",
+                               "early-shadow", "transient-shadow", "control-shadow", "late-dropin"):
                     approved, invoked, notice = self.run_hook(distro, upgrade, unsafe)
                     self.assertEqual((approved, invoked), ("old approved core", False), unsafe)
                     self.assertIn("not trusted", notice, unsafe)
