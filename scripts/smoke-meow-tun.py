@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -263,6 +264,32 @@ def exercise(binary):
     print("Meow private Linux TUN: disabled and REJECT blocked; active path reached synthetic sink")
 
 
+def wait_for_isolated_worker(command, *, env, parent_net, timeout):
+    # unshare execs the worker, which starts a core process. Put both in a
+    # dedicated group: subprocess.run(timeout=...) only kills its direct child.
+    process = subprocess.Popen(
+        command, env=env, pass_fds=(parent_net,), start_new_session=True,
+    )
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    try:
+        signal.signal(signal.SIGTERM, terminate)
+        return process.wait(timeout=timeout)
+    except BaseException:
+        # This group is private; never signal the invoking shell or host apps.
+        # SIGKILL also catches descendants which ignore SIGTERM. Reap our child.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--meow", required=True, type=Path, help="verified Linux Meow binary")
@@ -281,13 +308,13 @@ def main():
     try:
         env = os.environ | {PARENT_MARKER: f"{os.getpid()}:{parent_net}"}
         options = ["--net"] if os.geteuid() == 0 else ["--user", "--map-root-user", "--net"]
-        result = subprocess.run(
+        result = wait_for_isolated_worker(
             ["unshare", *options, sys.executable, str(Path(__file__).resolve()), "--meow", str(binary)],
-            env=env, pass_fds=(parent_net,), timeout=90, check=False,
+            env=env, parent_net=parent_net, timeout=90,
         )
     finally:
         os.close(parent_net)
-    if result.returncode:
+    if result:
         raise RuntimeError("required isolated TUN smoke failed (namespace, privileges, or data plane)")
 
 
