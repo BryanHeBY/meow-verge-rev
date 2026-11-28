@@ -376,7 +376,7 @@ impl CoreManager {
 
     #[tracing::instrument(skip_all, level = "info", fields(status = tracing::field::Empty, tun_disabled = false, readiness_generation = tracing::field::Empty))]
     pub async fn continue_with_sidecar(&self, service_rejection: Option<&str>) -> Result<()> {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
         }
         if !self.try_start_config_update() {
@@ -462,7 +462,7 @@ impl CoreManager {
 
     #[tracing::instrument(skip_all, level = "info", fields(readiness_generation = tracing::field::Empty))]
     pub async fn uninstall_service_and_start_sidecar(&self) -> Result<()> {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
         }
         if !self.try_start_config_update() {
@@ -695,7 +695,7 @@ impl CoreManager {
         }
 
         #[cfg(target_os = "windows")]
-        if crate::core::service::PRIVILEGED_SERVICE_SUPPORTED
+        if crate::core::service::privileged_service_supported()
             && matches!(*self.get_running_mode(), RunningMode::Sidecar)
         {
             self.spawn_service_handoff_watcher().await;
@@ -844,7 +844,7 @@ impl CoreManager {
     }
 
     async fn prepare_startup(&self) -> StartupDecision {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             return StartupDecision::Sidecar;
         }
         #[cfg(target_os = "windows")]

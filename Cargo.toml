@@ -9,6 +9,7 @@ members = [
   "crates/clash-verge-i18n",
   "crates/clash-verge-limiter",
 ]
+exclude = ["vendor/meow-verge-service-ipc"]
 resolver = "2"
 
 [profile.release]

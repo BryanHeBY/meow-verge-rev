@@ -165,6 +165,10 @@ impl<E: RunStateEnv> RunStateStore<E> {
 
     /// Detects health from platform evidence and then live IPC; unknown evidence is not absence.
     pub async fn detect_service_health(&self) -> ServiceHealth {
+        if !self.env.supports_service() {
+            return ServiceHealth::Unavailable(super::service::PRIVILEGED_SERVICE_UNAVAILABLE.to_owned());
+        }
+
         let has_marker = match self.env.trusted_install_evidence().await {
             Ok(exists) => exists,
             Err(error) => {

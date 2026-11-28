@@ -43,7 +43,7 @@ fn needs_public_dns(config: &Mapping) -> bool {
 
 /// Sets the placeholder DNS while the running config needs it, and restores the system DNS otherwise.
 pub async fn sync_public_dns() {
-    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+    if !crate::core::service::privileged_service_supported() {
         return;
     }
     use crate::{
@@ -66,7 +66,7 @@ pub async fn sync_public_dns() {
 }
 
 pub async fn restore_public_dns() -> anyhow::Result<()> {
-    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+    if !crate::core::service::privileged_service_supported() {
         return Ok(());
     }
     let _guard = DNS_LOCK.lock().await;

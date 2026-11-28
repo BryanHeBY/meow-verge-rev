@@ -348,7 +348,7 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
             .exists());
     }
     let unit = format!("{}.service", clash_verge_service_ipc::SERVICE_SLUG);
-    let output = StdCommand::new("systemctl")
+    let output = StdCommand::new("/usr/bin/systemctl")
         .args(["show", "--property=LoadState", "--value", &unit])
         .output()
         .context("failed to inspect systemd service registration")?;
@@ -366,12 +366,22 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
     macos_service_install_marker_exists().context("failed to inspect launchd service registration")
 }
 
-/// Stateless legacy façade over [`RUN_STATE`] retained for existing call sites.
-/// The upstream privileged service is not part of this build. In particular,
-/// an installed Clash Verge Rev service must never manage Meow Verge.
-pub(crate) const PRIVILEGED_SERVICE_SUPPORTED: bool = false;
 pub(crate) const PRIVILEGED_SERVICE_UNAVAILABLE: &str =
-    "Privileged service is not supported by Meow Verge Rev; use the Meow sidecar";
+    "Meow Verge service helpers are unavailable; use the native Linux package or the Meow sidecar";
+
+/// Only native Linux packages provide the opt-in privileged service. Portable
+/// copies and user-writable binaries must never be handed to a privilege broker.
+pub(crate) fn privileged_service_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use clash_verge_service_ipc::linux_package;
+        current_exe().is_ok_and(|path| path == Path::new(linux_package::APP)) && linux_package::binaries_are_trusted()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
 
 pub struct ServiceManager;
 
@@ -396,6 +406,7 @@ fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn uninstaller_tool_path(packaged_path: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
     let uninstall_path = packaged_path()?;
     if !uninstall_path.exists() {
@@ -455,41 +466,19 @@ fn uninstall_service() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn uninstall_service() -> Result<()> {
+    use clash_verge_service_ipc::linux_package;
     logging!(info, Type::Service, "uninstall service");
-
-    let uninstall_path = uninstaller_tool_path(|| {
-        Ok(tauri::utils::platform::current_exe()?.with_file_name("clash-verge-service-uninstall"))
-    })?;
-
-    let elevator = crate::utils::help::linux_elevator();
+    let uninstall_path = Path::new(linux_package::UNINSTALLER);
     let status = if linux_running_as_root() {
-        StdCommand::new(&uninstall_path).status()?
+        StdCommand::new(uninstall_path).status()?
     } else {
-        let result = StdCommand::new(&elevator)
-            .arg("--disable-internal-agent")
-            .arg(&uninstall_path)
-            .status()?;
-
-        // 如果 pkexec 执行失败，回退到 sudo
-        if !result.success() && elevator.contains("pkexec") {
-            logging!(
-                warn,
-                Type::Service,
-                "pkexec failed with code {}, falling back to sudo",
-                result.code().unwrap_or(-1)
-            );
-            StdCommand::new("sudo").arg(&uninstall_path).status()?
-        } else {
-            result
+        match StdCommand::new("/usr/bin/pkexec").arg(uninstall_path).status() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                StdCommand::new("/usr/bin/sudo").arg(uninstall_path).status()?
+            }
+            result => result?,
         }
     };
-    logging!(
-        info,
-        Type::Service,
-        "uninstall status code:{}",
-        status.code().unwrap_or(-1)
-    );
-
     ensure_uninstall_success(&status)
 }
 
@@ -541,7 +530,7 @@ fn install_service() -> Result<()> {
 }
 
 fn invoke_service_install(cores: &[clash_verge_service_ipc::management::CoreSource], core_only: bool) -> Result<()> {
-    let name = format!("clash-verge-service-install{}", std::env::consts::EXE_SUFFIX);
+    let name = format!("meow-verge-service-install{}", std::env::consts::EXE_SUFFIX);
     #[cfg(target_os = "linux")]
     let installer = tauri::utils::platform::current_exe()?.with_file_name(&name);
     #[cfg(not(target_os = "linux"))]
@@ -576,7 +565,7 @@ fn force_reinstall_service() -> Result<()> {
 
 /// Dispatches a privileged platform operation on a blocking thread.
 pub(crate) fn run_privileged_service_action(action: PendingAction) -> Result<()> {
-    if !PRIVILEGED_SERVICE_SUPPORTED {
+    if !privileged_service_supported() {
         bail!(PRIVILEGED_SERVICE_UNAVAILABLE);
     }
     let (operation, label): (fn() -> Result<()>, &'static str) = match action {
@@ -1747,7 +1736,7 @@ impl ServiceManager {
     }
 
     pub async fn handle_service_status(&self, status: ServiceStatus) -> Result<()> {
-        if !PRIVILEGED_SERVICE_SUPPORTED {
+        if !privileged_service_supported() {
             bail!(PRIVILEGED_SERVICE_UNAVAILABLE);
         }
         // Box the large operation future once instead of carrying it in every calling command.

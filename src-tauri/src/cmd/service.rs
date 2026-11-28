@@ -19,7 +19,7 @@ pub enum ServiceInstallOutcome {
 }
 
 async fn execute_service_operation_sync(status: ServiceStatus, error_code: &str) -> CmdResult<ServiceInstallOutcome> {
-    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+    if !crate::core::service::privileged_service_supported() {
         return Err(super::CommandFailure::coded(
             error_code,
             crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE,

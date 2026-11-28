@@ -7,6 +7,11 @@ use super::probe::ServiceVersionReply;
 
 /// Everything Run State needs from outside itself.
 pub trait RunStateEnv: Send + Sync + 'static {
+    /// Whether this build has trusted platform helpers, independently of registration status.
+    fn supports_service(&self) -> bool {
+        true
+    }
+
     fn probe_service_version(&self) -> impl Future<Output = Result<ServiceVersionReply>> + Send;
 
     /// Returns an error when installation evidence cannot be inspected, not when it is absent.
@@ -26,8 +31,12 @@ pub trait RunStateEnv: Send + Sync + 'static {
 pub struct RealEnv;
 
 impl RunStateEnv for RealEnv {
+    fn supports_service(&self) -> bool {
+        crate::core::service::privileged_service_supported()
+    }
+
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
         }
         // The IPC client would otherwise back off for about two minutes before failing.
@@ -70,7 +79,7 @@ impl RunStateEnv for RealEnv {
     }
 
     async fn trusted_install_evidence(&self) -> Result<bool> {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             return Ok(false);
         }
         let registered = tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
@@ -87,7 +96,7 @@ impl RunStateEnv for RealEnv {
     }
 
     fn is_elevated(&self) -> bool {
-        if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+        if !crate::core::service::privileged_service_supported() {
             return false;
         }
         // Startup may read Run State before the app handle exists; fail closed instead of panicking.

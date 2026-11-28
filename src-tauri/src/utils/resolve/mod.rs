@@ -173,7 +173,7 @@ async fn init_verge_config_before_window() -> bool {
 }
 
 async fn init_service_manager() {
-    if !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+    if !crate::core::service::privileged_service_supported() {
         crate::core::runstate::RUN_STATE.observe(crate::core::runstate::ServiceHealth::NotInstalled);
         return;
     }

@@ -54,7 +54,7 @@ fn validate_verge_patch_capabilities(patch: &IVerge) -> Result<()> {
     if patch.verge_tproxy_enabled == Some(true) {
         anyhow::bail!("Managed TProxy requires a privileged service, which Meow Verge Rev does not include");
     }
-    if patch.enable_tun_mode == Some(true) && !crate::core::service::PRIVILEGED_SERVICE_SUPPORTED {
+    if patch.enable_tun_mode == Some(true) && !crate::core::service::privileged_service_supported() {
         anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
     }
     Ok(())
