@@ -627,6 +627,131 @@ mod readiness_tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires MVR_TEST_MEOW_BIN pointing to the exact packaged Meow executable"]
+    async fn private_service_controller_drives_pinned_meow_core() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::process::Stdio;
+        use tauri_plugin_mihomo::{Mihomo, MihomoContext, models::Protocol};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let binary =
+            std::env::var_os("MVR_TEST_MEOW_BIN").ok_or_else(|| anyhow::anyhow!("MVR_TEST_MEOW_BIN is required"))?;
+        let binary = std::path::PathBuf::from(binary).canonicalize()?;
+        let mut suffix = [0_u8; 8];
+        getrandom::fill(&mut suffix)?;
+        let dir = std::env::temp_dir().join(format!("mvr-{:016x}", u64::from_ne_bytes(suffix)));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let fixture = Fixture(dir);
+        let socket = fixture.0.join("core.sock");
+        let config = fixture.0.join("config.yaml");
+        let log = fixture.0.join("core.log");
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = proxy.local_addr()?.port();
+        std::fs::write(fixture.0.join("rules.yaml"), "payload: [localcheck.invalid]\n")?;
+        std::fs::write(
+            &config,
+            format!(
+                "port: 0\nsocks-port: 0\nmixed-port: 0\nallow-lan: false\nexternal-controller: \"\"\n\
+             ipv6: false\nmode: rule\ntun: {{enable: false}}\ndns: {{enable: false}}\n\
+             proxies:\n  - {{name: localcheck, type: http, server: 127.0.0.1, port: {port}}}\n\
+             rule-providers:\n  localrules: {{type: file, behavior: domain, path: ./rules.yaml}}\n\
+             rules: [\"RULE-SET,localrules,REJECT\", \"MATCH,REJECT\"]\n"
+            ),
+        )?;
+        let log_file = std::fs::File::create(&log)?;
+        let mut core = tokio::process::Command::new(binary)
+            .arg("-d")
+            .arg(&fixture.0)
+            .arg("-f")
+            .arg(&config)
+            .arg("--ext-ctl-unix")
+            .arg(&socket)
+            .current_dir(&fixture.0)
+            .env_clear()
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(log_file.try_clone()?)
+            .stderr(log_file)
+            .spawn()?;
+        let client = Mihomo::new(MihomoContext::new(
+            Protocol::Http,
+            Some("127.0.0.1".into()),
+            Some(0),
+            None,
+            None,
+            Duration::from_secs(2),
+            MihomoContext::build_client(&Protocol::Http, None)?,
+        ));
+        let result = tokio::time::timeout(Duration::from_secs(18), async {
+            super::select_service_controller(&client, &socket)?;
+            let version = super::poll_sidecar_readiness(30, Duration::from_millis(100), || async {
+                tokio::time::timeout(Duration::from_secs(1), client.get_version()).await??;
+                Ok(())
+            })
+            .await;
+            version?;
+            assert!(!client.get_version().await?.version.is_empty());
+            assert!(client.get_proxies().await?.proxies.contains_key("localcheck"));
+            assert!(client.get_rule_providers().await?.providers.contains_key("localrules"));
+            let serve = async {
+                let (stream, _) = proxy.accept().await?;
+                let mut stream = BufReader::new(stream);
+                for (expected, response) in [
+                    (
+                        "CONNECT 127.0.0.1:1 ",
+                        &b"HTTP/1.1 200 Connection established\r\n\r\n"[..],
+                    ),
+                    (
+                        "HEAD /generate_204 ",
+                        &b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"[..],
+                    ),
+                ] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await?;
+                    anyhow::ensure!(
+                        line.starts_with(expected)
+                            || expected.starts_with("HEAD") && line.starts_with("GET /generate_204 "),
+                        "unexpected local proxy request: {line:?}"
+                    );
+                    loop {
+                        line.clear();
+                        if stream.read_line(&mut line).await? == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    if !expected.starts_with("CONNECT") {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    stream.get_mut().write_all(response).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            };
+            let delay = client.delay_proxy_by_name("localcheck", "http://127.0.0.1:1/generate_204", 2000);
+            let (_, delay) = tokio::try_join!(serve, async { Ok(delay.await?) })?;
+            anyhow::ensure!(delay.delay > 0, "Meow did not report successful local proxy delay");
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        let _ = core.kill().await;
+        let _ = core.wait().await;
+        let result = result.map_err(anyhow::Error::from).and_then(std::convert::identity);
+        result.with_context(|| {
+            format!(
+                "isolated Meow core log: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            )
+        })
+    }
+
     #[test]
     fn core_occupancy_explanation_preserves_the_original_error() {
         for detail in [
