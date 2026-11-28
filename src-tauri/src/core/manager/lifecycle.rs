@@ -140,6 +140,18 @@ where
     stop_core().await
 }
 
+#[cfg(any(target_os = "windows", test))]
+async fn prepare_handoff_sidecar_fallback<VerifyFuture: std::future::Future<Output = Result<()>>>(
+    stop: impl std::future::Future<Output = Result<()>>,
+    verify_idle: impl FnOnce() -> VerifyFuture,
+) -> Result<()> {
+    stop.await?;
+    // NotRunning means the GUI owns no verified controller, not that the
+    // service has no accepted start or recovering core. Even a successful
+    // local stop/no-op cannot substitute for the service occupancy proof.
+    verify_idle().await
+}
+
 fn warn_if_guard_lingers(stopped: bool) {
     if !stopped {
         logging!(
@@ -943,7 +955,7 @@ impl CoreManager {
                 match manager.try_handoff_sidecar_to_service().await {
                     HandoffOutcome::Done => Ok(()),
                     HandoffOutcome::Failed => {
-                        logging!(warn, Type::Core, "handoff attempt failed; staying in sidecar mode");
+                        logging!(warn, Type::Core, "service handoff attempt failed; stopping watcher");
                         Ok(())
                     }
                     HandoffOutcome::NotReady => Err(RetryError::Retry(())),
@@ -1019,11 +1031,17 @@ impl CoreManager {
         };
 
         logging!(error, Type::Core, "handoff to service failed: {service_error:#}");
-        if let Err(cleanup_error) = self.controlled_stop_core_inner().await {
+        if let Err(cleanup_error) = prepare_handoff_sidecar_fallback(self.controlled_stop_core_inner(), || async {
+            clash_verge_service_ipc::execution::check_sidecar_available()
+                .await
+                .map_err(super::state::explain_core_occupancy)
+        })
+        .await
+        {
             logging!(
                 error,
                 Type::Core,
-                "failed to stop service before sidecar fallback: {cleanup_error:#}"
+                "service not proven idle after failed handoff; sidecar fallback withheld: {cleanup_error:#}"
             );
             return HandoffOutcome::Failed;
         }
@@ -1061,9 +1079,9 @@ impl CoreManager {
 mod tests {
     use super::{
         CoreManager, ProxyRestoreExpectation, ProxyStopIntent, StartupDecision, can_allow_sidecar_for_session,
-        run_controlled_stop_transition, run_core_replacement_transition, run_core_start_transition,
-        run_ready_core_start_transition, run_service_config_replacement_transition, run_sidecar_termination_transition,
-        run_uninstall_transition, should_wait_for_service, startup_decision,
+        prepare_handoff_sidecar_fallback, run_controlled_stop_transition, run_core_replacement_transition,
+        run_core_start_transition, run_ready_core_start_transition, run_service_config_replacement_transition,
+        run_sidecar_termination_transition, run_uninstall_transition, should_wait_for_service, startup_decision,
     };
     use crate::core::{manager::RunningMode, service::ServiceStatus};
     use parking_lot::Mutex;
@@ -1118,6 +1136,28 @@ mod tests {
         } else {
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn windows_handoff_fallback_requires_idle_service_even_after_local_stop_noop() {
+        let steps = ["local-stop", "prove-service-idle", "spawn-sidecar"];
+        for (failure, expected) in [
+            (Some("local-stop"), &steps[..1]),
+            (Some("prove-service-idle"), &steps[..2]),
+            (None, &steps[..]),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let result = async {
+                prepare_handoff_sidecar_fallback(transition_step(&calls, "local-stop", failure), || {
+                    transition_step(&calls, "prove-service-idle", failure)
+                })
+                .await?;
+                transition_step(&calls, "spawn-sidecar", failure).await
+            }
+            .await;
+            assert_eq!(result.is_err(), failure.is_some());
+            assert_eq!(calls.lock().as_slice(), expected);
+        }
     }
 
     #[tokio::test]
