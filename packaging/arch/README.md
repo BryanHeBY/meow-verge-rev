@@ -5,10 +5,25 @@ builds and launch-tests the pinned app and Meow sidecar on an ARM64 runner.
 Its Arch job takes that exact checked Debian payload, creates an
 `aarch64.pkg.tar.zst` with makepkg in a signature-verified Arch Linux ARM
 environment, then installs the result in that disposable environment and
-checks both executables' runtime dependencies. It does not rebuild or run
+checks runtime dependencies for the app, Meow, and the three service helpers. It does not rebuild or run
 Debian maintainer scripts. CI does not publish a release or AUR entry.
 
 Download `meow-verge-rev-arch-aarch64` from the Actions run, extract it,
 verify `sha256sum -c SHA256SUMS`, and install the resulting package with
 `sudo pacman -U ./meow-verge-rev-bin-*-aarch64.pkg.tar.zst`. The package does
 not start the GUI or enable system proxy or TUN during installation.
+
+
+The Debian and Arch packages include the Linux service and its on-demand
+installer/uninstaller beside the app. The package manager does not register
+or start the service, install PolicyKit rules, or grant file capabilities.
+Service setup is a separate opt-in action requiring administrator approval.
+Regular builds omit the helpers unless explicitly built and bundled.
+
+CI checks package ownership, permissions, and helper digests. Its Arch
+installation rehearsal uses a separate user, mount, PID, IPC, and network
+namespace, a disposable filesystem, and a synthetic core. The service
+manager is recorded there rather than running systemd; the gate checks the
+real private service socket and removal, not actual systemd or TUN operation.
+If the runner cannot establish those namespaces, no installer is run and the
+artifact records that the lifecycle was not tested.

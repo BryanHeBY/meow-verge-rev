@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -210,12 +211,65 @@ const resolveUnSetDnsScript = () =>
     localPath: path.join(cwd, 'scripts/unset_dns.sh'),
   })
 
+const LINUX_SERVICE_BINS = [
+  'meow-verge-service',
+  'meow-verge-service-install',
+  'meow-verge-service-uninstall',
+]
+
+async function prepareLinuxService() {
+  if (process.env.MEOW_BUILD_LINUX_SERVICE !== '1') return
+  if (platform !== 'linux' || SIDECAR_HOST !== host) {
+    throw new Error('Linux service packages require a native Linux build')
+  }
+  const manifest = path.join(cwd, 'vendor/meow-verge-service-ipc/Cargo.toml')
+  const targetDir = path.resolve(cwd, process.env.CARGO_TARGET_DIR ?? 'target')
+  execFileSync(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--release',
+      '--manifest-path',
+      manifest,
+      '--target',
+      SIDECAR_HOST,
+      '--target-dir',
+      targetDir,
+      '--features',
+      'standalone,client',
+      ...LINUX_SERVICE_BINS.flatMap((name) => ['--bin', name]),
+    ],
+    { cwd, stdio: 'inherit' },
+  )
+  const sidecars = path.join(cwd, 'src-tauri', 'sidecar')
+  await fsp.mkdir(sidecars, { recursive: true })
+  for (const name of LINUX_SERVICE_BINS) {
+    const source = path.join(targetDir, SIDECAR_HOST, 'release', name)
+    const destination = path.join(sidecars, `${name}-${SIDECAR_HOST}`)
+    const temporary = `${destination}.${process.pid}.tmp`
+    try {
+      await fsp.copyFile(source, temporary)
+      await fsp.chmod(temporary, 0o755)
+      await fsp.rename(temporary, destination)
+    } finally {
+      await fsp.rm(temporary, { force: true })
+    }
+  }
+  await fsp.mkdir(RESOURCES_DIR, { recursive: true })
+  await fsp.copyFile(
+    path.join(path.dirname(manifest), 'LICENSE'),
+    path.join(RESOURCES_DIR, 'meow-verge-service-LICENSE.txt'),
+  )
+}
+
 const tasks = [
   {
     name: 'verge-meow',
     func: () => prepareMeowSidecar({ target: SIDECAR_HOST, host }),
     retry: 1,
   },
+  { name: 'linux-service', func: prepareLinuxService, retry: 1 },
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
   { name: 'asn_mmdb', func: resolveASNMmdb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },

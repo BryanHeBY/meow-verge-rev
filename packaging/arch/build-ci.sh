@@ -10,6 +10,8 @@ input=$(realpath -- "${1:?expected Actions artifact directory}")
 core=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-rs")
 [[ $(cat "$input/APP_COMMIT") == "$GITHUB_SHA" ]]
 [[ $(cat "$input/MEOW_COMMIT") == "$core" ]]
+service_source=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-verge-service-ipc")
+[[ $(cat "$input/LINUX_SERVICE_SOURCE") == "$service_source" ]]
 shopt -s nullglob
 packages=("$input"/*.deb)
 [[ ${#packages[@]} == 1 ]]
@@ -80,13 +82,52 @@ inside="/build/output/$package"
 archrun pacman -Qip "$inside"
 archrun pacman -U --noconfirm "$inside"
 archrun pacman -Qkk meow-verge-rev-bin
-for binary in meow-verge-rev verge-meow; do
-    archrun env LC_ALL=C ldd "/usr/bin/$binary" >"$work/ldd"
-    cat "$work/ldd"
-    if grep -Fq 'not found' "$work/ldd"; then exit 1; fi
+helpers=(meow-verge-service meow-verge-service-install meow-verge-service-uninstall)
+for binary in meow-verge-rev verge-meow "${helpers[@]}"; do
+    [[ $(archrun stat -c '%a:%u:%g' "/usr/bin/$binary") == 755:0:0 ]]
+    archrun readelf -lW "/usr/bin/$binary" >"$work/readelf"
+    if grep -q INTERP "$work/readelf"; then
+        archrun env LC_ALL=C ldd "/usr/bin/$binary" >"$work/ldd"
+        cat "$work/ldd"
+        if grep -Fq 'not found' "$work/ldd"; then exit 1; fi
+    fi
 done
 archrun runuser -u builder -- /usr/bin/verge-meow --version
+archrun sh -ec 'cd /usr/bin; sha256sum "$@"' -- "${helpers[@]}" \
+    | cmp - "$input/LINUX_SERVICE_SHA256SUMS"
+archrun test ! -e /etc/systemd/system/meow-verge-service.service
+archrun test ! -e /etc/systemd/system/multi-user.target.wants/meow-verge-service.service
+archrun test ! -e /var/lib/meow-verge-service
+archrun test ! -e /run/meow-verge-service
+cleanup_mounts
+
+# The privilege rehearsal has no route out, no host manager, and no bound
+# host devices. Its synthetic core is only staged; it must never be started.
+[[ ${GITHUB_ACTIONS:-} == true && "$root" == "$RUNNER_TEMP"/mvr-arch.*/root ]]
+for mount in "$root" "$root/dev" "$root/proc" "$root/run"; do
+    if mountpoint -q "$mount"; then exit 1; fi
+done
+sudo install -Dm755 "$repo/packaging/arch/smoke-service.sh" "$root/ci-meow/smoke"
+if [[ ! -e "$root/dev/null" ]]; then sudo mknod -m666 "$root/dev/null" c 1 3; fi
+isolated() {
+    sudo timeout --kill-after=5s 100s unshare --user --map-root-user --mount --propagation private \
+        --pid --ipc --net --fork --kill-child -- \
+        bash -euc '
+            mount -t proc -o nodev,noexec,nosuid proc "$1/proc"
+            mount -t tmpfs -o mode=755,nodev,nosuid,noexec tmpfs "$1/run"
+            exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root /usr/bin/bash /ci-meow/smoke "$2"
+        ' -- "$root" "$1"
+}
+if isolated --check-isolation; then
+    isolated --exercise
+    printf '%s\n' 'passed: isolated chroot + recorded service manager; not systemd or TUN' > "$out/LINUX_SERVICE_LIFECYCLE"
+else
+    echo '::warning::CI runner could not establish the private service-test namespace; installer not invoked'
+    printf '%s\n' 'not run: private namespace unavailable; installer not invoked' > "$out/LINUX_SERVICE_LIFECYCLE"
+fi
+cp -- "$input/LINUX_SERVICE_SHA256SUMS" "$out/"
+
 sudo install -m644 -o "$(id -u)" -g "$(id -g)" "${built[0]}" "$out/$package"
-printf 'app_commit=%s\nmeow_commit=%s\ndeb_sha256=%s\narch_rootfs_sha256=%s\n' \
-    "$GITHUB_SHA" "$core" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
+printf 'app_commit=%s\nmeow_commit=%s\nservice_source_tree=%s\ndeb_sha256=%s\narch_rootfs_sha256=%s\n' \
+    "$GITHUB_SHA" "$core" "$service_source" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
 (cd "$out" && sha256sum "$package" >SHA256SUMS)

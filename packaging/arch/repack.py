@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, os, re, shutil, stat, subprocess, tarfile, tempfile
+import argparse, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path, PurePosixPath
 
 def run(*args):
@@ -17,24 +17,41 @@ def member(deb, prefix, dst):
     with dst.open("wb") as f:
         subprocess.run(["ar", "p", str(deb), hit[0]], check=True, stdout=f)
 
-def extract_payload(archive, out):
+BINARIES = (
+    "meow-verge-rev",
+    "verge-meow",
+    "meow-verge-service",
+    "meow-verge-service-install",
+    "meow-verge-service-uninstall",
+)
+
+def validate_payload_entries(tar, out=None):
     seen = set()
-    with tarfile.open(archive, "r:*") as tar:
-        for entry in tar:
-            name = PurePosixPath(entry.name)
-            if entry.isdir() and not name.parts:
-                continue
-            parts = name.parts
-            if not parts or parts[0] != "usr" or ".." in parts or name.is_absolute():
-                raise ValueError(f"out-of-scope payload path: {entry.name}")
-            if len(parts) == 1 and not entry.isdir():
-                raise ValueError("invalid usr entry")
-            low = entry.name.lower().replace(" ", "-")
-            if any(s in low for s in ("verge-mihomo", "clash-verge", "systemd", "polkit-1", ".service", "/init.d/")):
-                raise ValueError(f"stock/privileged payload path: {entry.name}")
-            if entry.mode & 0o7000 or not (entry.isfile() or entry.isdir()) or name in seen:
-                raise ValueError(f"duplicate, special, or privileged payload entry: {entry.name}")
-            seen.add(name)
+    binaries = {PurePosixPath("usr/bin") / binary for binary in BINARIES}
+    for entry in tar:
+        name = PurePosixPath(entry.name)
+        if entry.isdir() and not name.parts:
+            continue
+        parts = name.parts
+        if not parts or parts[0] != "usr" or ".." in parts or name.is_absolute():
+            raise ValueError(f"out-of-scope payload path: {entry.name}")
+        if len(parts) == 1 and not entry.isdir():
+            raise ValueError("invalid usr entry")
+        low = entry.name.lower().replace(" ", "-")
+        if any(s in low for s in (
+            "mihomo", "clash-verge", "verge-clash", "systemd", "polkit-1", ".service",
+            "/init.d/", "/autostart/", "/tmpfiles.d/", "/sysusers.d/", "/dbus-1/system-services/",
+        )):
+            raise ValueError(f"stock/privileged payload path: {entry.name}")
+        if (entry.mode & 0o7022 or not (entry.isfile() or entry.isdir()) or name in seen
+            or any("security.capability" in key for key in entry.pax_headers)):
+            raise ValueError(f"duplicate, special, or privileged payload entry: {entry.name}")
+        if (entry.isfile() and name.name in BINARIES) or (parts[:2] == ("usr", "bin") and len(parts) > 2):
+            if (name not in binaries or not entry.isfile() or entry.mode != 0o755
+                or entry.uid != 0 or entry.gid != 0):
+                raise ValueError(f"unexpected binary path, type, owner, or mode: {entry.name}")
+        seen.add(name)
+        if out is not None:
             dest = out.joinpath(*parts)
             if entry.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
@@ -43,7 +60,38 @@ def extract_payload(archive, out):
                 with dest.open("xb") as f:
                     shutil.copyfileobj(tar.extractfile(entry), f)
                 dest.chmod(entry.mode & 0o777)
+    if not binaries <= seen:
+        raise ValueError(f"missing package binaries: {sorted(map(str, binaries - seen))}")
+    for license in ("meow-rs-LICENSE.txt", "meow-verge-service-LICENSE.txt"):
+        if sum(name.name == license for name in seen) != 1:
+            raise ValueError(f"missing or duplicate license {license}")
     return seen
+
+def verify_control_entries(tar):
+    allowed = {"control", "md5sums"}
+    seen = set()
+    for entry in tar:
+        path = PurePosixPath(entry.name)
+        if entry.isdir() and not path.parts:
+            continue
+        if (not entry.isfile() or len(path.parts) != 1 or path.name not in allowed
+            or path.name in seen or entry.mode & 0o7133):
+            raise ValueError(f"unexpected control payload or package install hook: {entry.name}")
+        seen.add(path.name)
+    if "control" not in seen:
+        raise ValueError("missing Debian control metadata")
+
+def verify_deb(deb):
+    for option, validate in (("--ctrl-tarfile", verify_control_entries),
+                             ("--fsys-tarfile", validate_payload_entries)):
+        with subprocess.Popen(["dpkg-deb", option, str(deb)], stdout=subprocess.PIPE) as process:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
+                validate(tar)
+            # tarfile stops at the tar end marker, dpkg still needs to drain its pipe.
+            while process.stdout.read(65536):
+                pass
+            if process.wait():
+                raise ValueError(f"dpkg-deb failed to read {option}")
 
 def metadata_field(metadata, key):
     m = re.findall("^" + key + r":\s*(.+)$", metadata, re.MULTILINE)
@@ -112,6 +160,7 @@ def build(deb, receipt, app, meow, destination, revision=None):
         member(archive, "control", control)
         member(archive, "data", data)
         with tarfile.open(control, "r:*") as tf:
+            verify_control_entries(tf)
             fields = [ent for ent in tf if PurePosixPath(ent.name) == PurePosixPath("control") and ent.isfile()]
             if len(fields) != 1 or fields[0].size > 65536:
                 raise ValueError("missing or invalid Debian control metadata")
@@ -122,20 +171,16 @@ def build(deb, receipt, app, meow, destination, revision=None):
         if not re.fullmatch(r"[0-9][A-Za-z0-9.+_]*", version):
             raise ValueError("invalid package version")
         payload = work / "payload"
-        files = extract_payload(data, payload)
-        binaries = [payload / "usr/bin" / n for n in ("meow-verge-rev", "verge-meow")]
-        for binary in binaries:
-            if not binary.is_file() or not binary.stat().st_mode & stat.S_IXUSR:
-                raise ValueError(f"missing executable {binary.name}")
+        with tarfile.open(data, "r:*") as tar:
+            files = validate_payload_entries(tar, payload)
+        binaries = [payload / "usr/bin" / n for n in BINARIES]
         desktops = list((payload / "usr/share/applications").glob("*.desktop"))
         if len(desktops) != 1 or not re.search(r"(?m)^Exec=(?:/usr/bin/)?meow-verge-rev(?:[ \t]+[^\n]*)?$", desktops[0].read_text()):
             raise ValueError("expected sole Meow Verge Rev desktop entry")
         if not any(path.is_file() for path in (payload / "usr/share/icons").rglob("*")):
             raise ValueError("missing desktop icons")
-        if len(list(payload.rglob("meow-rs-LICENSE.txt"))) != 1:
-            raise ValueError("missing or duplicate Meow license")
 
-        deps = {"gtk3", "webkit2gtk-4.1", "libayatana-appindicator"}
+        deps = {"gtk3", "webkit2gtk-4.1", "libayatana-appindicator", "polkit"}
         needed, glibc = set(), (0,)
         for binary in binaries:
             son, floor = sonames(binary)
@@ -157,7 +202,7 @@ def build(deb, receipt, app, meow, destination, revision=None):
         (work / "PKGBUILD").write_text(f"""pkgname=meow-verge-rev-bin
 pkgver={version}.r{revision + '.' if revision else ''}{app[:8]}
 pkgrel=1
-pkgdesc='Meow Verge Rev desktop client with its pinned Meow sidecar'
+pkgdesc='Meow Verge Rev desktop client with its pinned Meow sidecar and opt-in service'
 arch=('aarch64')
 url='https://github.com/BryanHeBY/meow-verge-rev'
 license=('GPL-3.0-only' 'MIT')
@@ -181,14 +226,15 @@ package() {{
             if "arch = aarch64\n" not in pkginfo or "pkgname = meow-verge-rev-bin\n" not in pkginfo:
                 raise ValueError("unexpected package identity")
             packaged = {PurePosixPath(e.name): e for e in tf}
-            if not files <= packaged.keys() or PurePosixPath(".INSTALL") in packaged:
+            if not files <= packaged.keys() or any(PurePosixPath(n) in packaged for n in (".INSTALL", ".CHANGELOG")):
                 raise ValueError("payload unexpectedly changed or install script appeared")
             for rel in files:
                 original = payload.joinpath(*rel.parts)
                 item = packaged[rel]
                 if original.is_file() and (not item.isfile()
                     or hashlib.file_digest(tf.extractfile(item), "sha256").hexdigest() != sha(original)
-                    or stat.S_IMODE(original.stat().st_mode) != item.mode):
+                    or stat.S_IMODE(original.stat().st_mode) != item.mode
+                    or item.uid != 0 or item.gid != 0):
                     raise ValueError(f"packaged file changed: {rel}")
         output = destination / package.name
         if output.exists():
@@ -197,6 +243,9 @@ package() {{
         print(f"{sha(output)}  {output}")
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-deb":
+        verify_deb(Path(sys.argv[2]).resolve(strict=True))
+        sys.exit(0)
     parser = argparse.ArgumentParser(description="Repack a verified ARM64 Meow Verge Rev Debian artifact without installing it")
     parser.add_argument("deb", type=Path)
     parser.add_argument("sha256")

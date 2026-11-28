@@ -6,6 +6,17 @@ on:
     paths:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
+      - 'scripts/smoke-meow-sidecar.py'
+      - 'scripts/prebuild.mjs'
+      - 'scripts/meow-sidecar.mjs'
+      - 'vendor/meow-verge-service-ipc/**'
+      - 'vendor/meow-rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src-tauri/src/cmd/service.rs'
+      - 'src-tauri/src/core/service.rs'
+      - 'src-tauri/tauri.linux.conf.json'
       - 'scripts/generate-meow-brand-icons.py'
       - 'packaging/arch/**'
       - 'src/assets/image/logo.svg'
@@ -51,6 +62,10 @@ jobs:
           test "$(git ls-tree HEAD vendor/meow-rs | awk '{print $1}')" = 160000
           meow_pin=$(git rev-parse HEAD:vendor/meow-rs)
           test "$meow_pin" = "$(git -C vendor/meow-rs rev-parse HEAD)"
+          service_source=$(git rev-parse HEAD:vendor/meow-verge-service-ipc)
+          test "$(git cat-file -t "$service_source")" = tree
+          git diff --quiet HEAD -- vendor/meow-verge-service-ipc
+          printf 'service=%s\n' "$service_source" >> "$GITHUB_OUTPUT"
           printf 'meow=%s\n' "$meow_pin" >> "$GITHUB_OUTPUT"
           git submodule status --recursive | tee submodules.txt
           if grep -Eq '^[-+U]' submodules.txt; then exit 1; fi
@@ -76,7 +91,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           prefix-key: v1-mvr-native-ubuntu2404-arm64
-          key: aarch64-unknown-linux-gnu-meow-${{ steps.source-pin.outputs.meow }}
+          key: aarch64-unknown-linux-gnu-meow-${{ steps.source-pin.outputs.meow }}-service-${{ steps.source-pin.outputs.service }}
           workspaces: |
             . -> target
             vendor/meow-rs -> ../../target-meow
@@ -95,14 +110,18 @@ jobs:
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
 
-      - name: Build pinned Meow and stage package resources
+      - name: Build pinned Meow, Linux service helpers, and package resources
+        env:
+          MEOW_BUILD_LINUX_SERVICE: '1'
         run: pnpm run prebuild "$TARGET"
 
       - name: Build desktop app and unsigned Debian package
         env:
           NODE_OPTIONS: --max-old-space-size=4096
           TAURI_ENV_TARGET_TRIPLE: aarch64-unknown-linux-gnu
-        run: pnpm tauri build --target "$TARGET" --bundles deb
+        run: |
+          pnpm tauri build --target "$TARGET" --bundles deb --config \
+            '{"bundle":{"externalBin":["sidecar/verge-meow","sidecar/meow-verge-service","sidecar/meow-verge-service-install","sidecar/meow-verge-service-uninstall"],"linux":{"deb":{"depends":["openssl","libayatana-appindicator3-1","pkexec | sudo"]}}}}'
 
       - name: Report build directories before cache pruning
         if: always()
@@ -120,17 +139,21 @@ jobs:
           test "${#packages[@]}" -eq 1
           package="${packages[0]}"
           test "$(dpkg-deb -f "$package" Architecture)" = arm64
+          dpkg-deb -f "$package" Depends | grep -F 'pkexec | sudo'
           unpack=$(mktemp -d "$GITHUB_WORKSPACE/.mvr-arm64-smoke.XXXXXX")
           trap 'rm -rf -- "$unpack"' EXIT
+          python3 packaging/arch/repack.py --verify-deb "$package"
           dpkg-deb -x "$package" "$unpack"
-          mapfile -t app < <(find "$unpack" -type f -name meow-verge-rev)
-          mapfile -t core < <(find "$unpack" -type f -name verge-meow)
-          test "${#app[@]}" -eq 1 && test "${#core[@]}" -eq 1
-          test -z "$(find "$unpack" -iname '*mihomo*' -o -iname 'verge-clash*' -o -iname 'clash-verge-service*')"
-          test -n "$(find "$unpack" -type f -name meow-rs-LICENSE.txt -print -quit)"
+          app="$unpack/usr/bin/meow-verge-rev"
+          core="$unpack/usr/bin/verge-meow"
+          helpers=(meow-verge-service meow-verge-service-install meow-verge-service-uninstall)
           mkdir -p arm64-dev-artifact
-          for binary in "${app[0]}" "${core[0]}"; do
-            test -x "$binary"
+          for name in meow-verge-rev verge-meow "${helpers[@]}"; do
+            binary="$unpack/usr/bin/$name"
+            test "$(stat -c %a "$binary")" = 755
+            if [ "$name" != meow-verge-rev ]; then
+              cmp "$binary" "src-tauri/sidecar/$name-$TARGET"
+            fi
             readelf -h "$binary" > "$unpack/elf.txt"
             grep -Eq 'Class:[[:space:]]+ELF64' "$unpack/elf.txt"
             grep -Eq 'Machine:[[:space:]]+AArch64' "$unpack/elf.txt"
@@ -142,17 +165,18 @@ jobs:
               if grep -q 'not found' "$unpack/ldd.txt"; then cat "$unpack/ldd.txt"; exit 1; fi
             fi
           done
-          cmp "${core[0]}" "src-tauri/sidecar/verge-meow-$TARGET"
-          "${core[0]}" --version
-          python3 scripts/smoke-meow-sidecar.py "${core[0]}"
+          "$core" --version
+          python3 scripts/smoke-meow-sidecar.py "$core"
           # Use a private X11 socket directory, D-Bus session, and loopback-only network.
           sudo unshare --mount --ipc --net -- bash -euc '
             mount -t tmpfs -o mode=1777,size=512m tmpfs /tmp
             ip link set lo up
             exec runuser -u "$1" -- env TMPDIR=/tmp dbus-run-session -- python3 "$2" "$3" "$4"
-          ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "${app[0]}" "${core[0]}"
+          ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "$app" "$core"
           cp -- "$package" submodules.txt arm64-dev-artifact/
           git rev-parse HEAD > arm64-dev-artifact/APP_COMMIT
+          git rev-parse HEAD:vendor/meow-verge-service-ipc > arm64-dev-artifact/LINUX_SERVICE_SOURCE
+          (cd "$unpack/usr/bin" && sha256sum "${helpers[@]}") > arm64-dev-artifact/LINUX_SERVICE_SHA256SUMS
           git -C vendor/meow-rs rev-parse HEAD > arm64-dev-artifact/MEOW_COMMIT
           git -C vendor/meow-rs remote get-url origin > arm64-dev-artifact/MEOW_SOURCE
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
