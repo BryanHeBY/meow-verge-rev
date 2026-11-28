@@ -2,6 +2,8 @@
 # Repackage the tested ARM64 Debian payload with native Arch makepkg.
 set -euo pipefail
 
+fail() { printf 'Arch package validation: %s\n' "$*" >&2; exit 1; }
+
 : "${RUNNER_TEMP:?}" "${GITHUB_SHA:?}" "${GITHUB_RUN_NUMBER:?}" "${GITHUB_RUN_ATTEMPT:?}"
 [[ $(uname -m) == aarch64 ]]
 repo=$(git rev-parse --show-toplevel)
@@ -27,6 +29,8 @@ revision="$epoch.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
 work=$(mktemp -d "$RUNNER_TEMP/mvr-arch.XXXXXXXX")
 root="$work/root"
 out="$RUNNER_TEMP/mvr-arch-artifact"
+[[ ${GITHUB_ACTIONS:-} == true && "$root" == "$RUNNER_TEMP"/mvr-arch.*/root ]] \
+    || fail "refusing to prepare service rehearsal outside a disposable Actions directory"
 mkdir -m 700 -p "$work/gnupg"
 mkdir -p "$root" "$out"
 fingerprint=68B3537F39A313B3E574D06777193F152BDBE6A6
@@ -46,23 +50,35 @@ gpgv --keyring "$work/rootfs-keyring.gpg" "$work/$image.sig" "$work/$image"
 image_sha=$(sha256sum "$work/$image" | cut -d' ' -f1)
 sudo tar --numeric-owner --acls --xattrs --xattrs-include='*' -xzf "$work/$image" -C "$root"
 rm -- "$work/$image"
+# The image's archive root can be owned by its builder; never change descendants.
+sudo chown 0:0 -- "$root"
+sudo chmod 0755 -- "$root"
+[[ $(stat -c '%a:%u:%g' "$root") == 755:0:0 ]] || fail "Arch image root is not protected"
 
 sudo rm -f -- "$root/etc/resolv.conf"
 sudo install -m644 /etc/resolv.conf "$root/etc/resolv.conf"
 printf 'Server = %s/$arch/$repo\n' "$mirror" | sudo tee "$root/etc/pacman.d/mirrorlist" >/dev/null
 cleanup_mounts() {
-    sudo umount "$root/proc" 2>/dev/null || true
-    sudo umount -R "$root/dev" 2>/dev/null || true
-    sudo umount "$root" 2>/dev/null || true
+    if mountpoint -q "$root"; then
+        sudo umount -R "$root"
+    fi
 }
-trap cleanup_mounts EXIT
+trap 'cleanup_mounts || true' EXIT
 # Supply a real mount point for pacman's CheckSpace in the chroot.
 sudo mount --bind "$root" "$root"
+sudo mount --make-private "$root"
 sudo mount --rbind /dev "$root/dev"
 sudo mount --make-rslave "$root/dev"
-sudo mount -t proc proc "$root/proc"
 
-archrun() { sudo chroot "$root" "$@"; }
+# pacman-key and package hooks can spawn resident processes. End their PID
+# namespace with each command so they cannot pin the package-build mounts.
+archrun() {
+    sudo unshare --mount --propagation private --pid --fork --kill-child -- \
+        bash -euc '
+            mount -t proc -o nodev,noexec,nosuid proc "$1/proc"
+            exec chroot "$@"
+        ' -- "$root" "$@"
+}
 archrun pacman-key --init
 archrun pacman-key --populate archlinuxarm
 archrun pacman -Syu --needed --noconfirm --ignore linux-aarch64 base-devel binutils python
@@ -93,19 +109,24 @@ for binary in meow-verge-rev verge-meow "${helpers[@]}"; do
     fi
 done
 archrun runuser -u builder -- /usr/bin/verge-meow --version
-archrun sh -ec 'cd /usr/bin; sha256sum "$@"' -- "${helpers[@]}" \
-    | cmp - "$input/LINUX_SERVICE_SHA256SUMS"
-archrun test ! -e /etc/systemd/system/meow-verge-service.service
-archrun test ! -e /etc/systemd/system/multi-user.target.wants/meow-verge-service.service
-archrun test ! -e /var/lib/meow-verge-service
-archrun test ! -e /run/meow-verge-service
-cleanup_mounts
+echo 'Verifying installed service helper digests and absence of automatic registration'
+archrun sh -ec 'cd /usr/bin; sha256sum "$@"' -- "${helpers[@]}" > "$work/installed-helpers.sha256" \
+    || fail "could not hash the installed helper binaries"
+cmp "$work/installed-helpers.sha256" "$input/LINUX_SERVICE_SHA256SUMS" \
+    || fail "installed helper bytes differ from the Debian producer receipt"
+for path in /etc/systemd/system/meow-verge-service.service \
+    /etc/systemd/system/multi-user.target.wants/meow-verge-service.service \
+    /var/lib/meow-verge-service /run/meow-verge-service; do
+    archrun sh -ec 'test ! -e "$1" && test ! -L "$1"' -- "$path" \
+        || fail "package installation created an unexpected service path or could not verify it: $path"
+done
+cleanup_mounts || fail "could not release the disposable Arch package-build mount tree"
 
+echo 'Checking the isolated service-rehearsal prerequisites'
 # The privilege rehearsal has no route out, no host manager, and no bound
 # host devices. Its synthetic core is only staged; it must never be started.
-[[ ${GITHUB_ACTIONS:-} == true && "$root" == "$RUNNER_TEMP"/mvr-arch.*/root ]]
 for mount in "$root" "$root/dev" "$root/proc" "$root/run"; do
-    if mountpoint -q "$mount"; then exit 1; fi
+    if mountpoint -q "$mount"; then fail "unexpected mount before service rehearsal: $mount"; fi
 done
 sudo install -Dm755 "$repo/packaging/arch/smoke-service.sh" "$root/ci-meow/smoke"
 if [[ ! -e "$root/dev/null" ]]; then sudo mknod -m666 "$root/dev/null" c 1 3; fi
@@ -119,7 +140,8 @@ isolated() {
         ' -- "$root" "$1"
 }
 if isolated --check-isolation; then
-    isolated --exercise
+    echo 'Running the isolated, opt-in service lifecycle rehearsal'
+    isolated --exercise || fail "isolated service lifecycle rehearsal failed"
     printf '%s\n' 'passed: isolated chroot + recorded service manager; not systemd or TUN' > "$out/LINUX_SERVICE_LIFECYCLE"
 else
     echo '::warning::CI runner could not establish the private service-test namespace; installer not invoked'
