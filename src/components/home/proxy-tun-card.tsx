@@ -1,15 +1,20 @@
-import { HelpOutlineRounded } from '@mui/icons-material'
+import {
+  ComputerRounded,
+  TroubleshootRounded,
+  HelpOutlineRounded,
+  SvgIconComponent,
+} from '@mui/icons-material'
 import {
   Box,
-  Tab,
-  Tabs,
   Typography,
+  Stack,
+  Paper,
   Tooltip,
   alpha,
   useTheme,
   Fade,
 } from '@mui/material'
-import { memo, useId, useState, FC } from 'react'
+import { type FC, memo, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import ProxyControlSwitches from '@/components/shared/proxy-control-switches'
@@ -18,6 +23,107 @@ import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useVerge } from '@/hooks/use-verge'
 import { showNotice } from '@/services/notice-service'
+
+const LOCAL_STORAGE_TAB_KEY = 'meow-verge-proxy-active-tab'
+
+type ProxyTab = 'system' | 'tun'
+
+interface TabButtonProps {
+  id: string
+  panel: string
+  buttonRef: React.Ref<HTMLButtonElement>
+  isActive: boolean
+  onKeyDown: React.KeyboardEventHandler<HTMLButtonElement>
+  onClick: () => void
+  icon: SvgIconComponent
+  label: string
+  hasIndicator?: boolean
+}
+
+// Tab组件
+const TabButton: FC<TabButtonProps> = memo(
+  ({
+    id,
+    panel,
+    buttonRef,
+    isActive,
+    onClick,
+    onKeyDown,
+    icon: Icon,
+    label,
+    hasIndicator = false,
+  }) => (
+    <Paper
+      component="button"
+      type="button"
+      role="tab"
+      id={id}
+      ref={buttonRef}
+      tabIndex={isActive ? 0 : -1}
+      aria-selected={isActive}
+      aria-controls={panel}
+      onKeyDown={onKeyDown}
+      elevation={isActive ? 2 : 0}
+      onClick={onClick}
+      sx={{
+        cursor: 'pointer',
+        font: 'inherit',
+        border: 0,
+        '&:focus-visible': {
+          outline: '2px solid',
+          outlineColor: 'primary.dark',
+        },
+        px: 2,
+        py: 1,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 1,
+        bgcolor: isActive ? 'primary.main' : 'background.paper',
+        color: isActive ? 'primary.contrastText' : 'text.primary',
+        borderRadius: 1.5,
+        flex: 1,
+        maxWidth: 160,
+        transition: 'all 0.2s ease-in-out',
+        position: 'relative',
+        '&:hover': {
+          transform: 'translateY(-1px)',
+          boxShadow: 1,
+        },
+        '&:after': isActive
+          ? {
+              content: '""',
+              position: 'absolute',
+              bottom: -9,
+              left: '50%',
+              width: 2,
+              height: 9,
+              bgcolor: 'primary.main',
+              transform: 'translateX(-50%)',
+            }
+          : {},
+      }}
+    >
+      <Icon fontSize="small" />
+      <Typography variant="body2" sx={{ fontWeight: isActive ? 600 : 400 }}>
+        {label}
+      </Typography>
+      {hasIndicator && (
+        <Box
+          sx={{
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            bgcolor: isActive ? '#fff' : 'success.main',
+            position: 'absolute',
+            top: 8,
+            right: 8,
+          }}
+        />
+      )}
+    </Paper>
+  ),
+)
 
 interface TabDescriptionProps {
   description: string
@@ -63,66 +169,125 @@ const TabDescription: FC<TabDescriptionProps> = memo(
 export const ProxyTunCard: FC = () => {
   const { t } = useTranslation()
   const theme = useTheme()
-  const { indicator: systemProxyIndicator } = useSystemProxyState()
-  const { availability, isTunModeAvailable } = useLinuxNativeService()
+  const [preferredTab, setPreferredTab] = useState<ProxyTab>(() =>
+    localStorage.getItem(LOCAL_STORAGE_TAB_KEY) === 'tun' ? 'tun' : 'system',
+  )
   const { verge } = useVerge()
-  const tabGroupId = useId()
-  const [selectedTab, setSelectedTab] = useState<'system' | 'tun'>('system')
-  const activeTab = availability.supported ? selectedTab : 'system'
+  const { availability, isTunModeAvailable } = useLinuxNativeService()
+  const { indicator: systemProxyIndicator } = useSystemProxyState()
+  const id = useId()
+  const systemButtonRef = useRef<HTMLButtonElement>(null)
+  const tunButtonRef = useRef<HTMLButtonElement>(null)
+  const activeTab = availability.supported ? preferredTab : 'system'
+  const tunEnabled = Boolean(verge?.enable_tun_mode && isTunModeAvailable)
+
+  const select = (tab: ProxyTab) => {
+    setPreferredTab(tab)
+    localStorage.setItem(LOCAL_STORAGE_TAB_KEY, tab)
+  }
+  const onTabKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    let next: ProxyTab
+    switch (event.key) {
+      case 'Home':
+        next = 'system'
+        break
+      case 'End':
+        next = 'tun'
+        break
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        next = activeTab === 'system' ? 'tun' : 'system'
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    select(next)
+    const button = next === 'system' ? systemButtonRef : tunButtonRef
+    button.current?.focus()
+  }
   const isTun = activeTab === 'tun'
-  const help = isTun
-    ? t('home.components.proxyTun.tooltips.tunMode')
-    : t('home.components.proxyTun.tooltips.systemProxy')
   const status = isTun
     ? !isTunModeAvailable
       ? t('settings.sections.proxyControl.tooltips.tunUnavailable')
-      : verge?.enable_tun_mode
+      : tunEnabled
         ? t('home.components.proxyTun.status.tunModeEnabled')
         : t('home.components.proxyTun.status.tunModeDisabled')
     : systemProxyIndicator
       ? t('home.components.proxyTun.status.systemProxyEnabled')
       : t('home.components.proxyTun.status.systemProxyDisabled')
+  const tooltip = isTun
+    ? t('home.components.proxyTun.tooltips.tunMode')
+    : t('home.components.proxyTun.tooltips.systemProxy')
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
       {availability.supported && (
-        <Tabs
-          value={activeTab}
-          onChange={(_, tab: 'system' | 'tun') => setSelectedTab(tab)}
-          variant="fullWidth"
+        <Stack
+          role="tablist"
           aria-label={t('settings.sections.system.title')}
+          direction="row"
+          spacing={1}
+          sx={{
+            display: 'flex',
+            justifyContent: 'center',
+            position: 'relative',
+            zIndex: 2,
+          }}
         >
-          <Tab
-            value="system"
-            id={tabGroupId + '-system'}
-            aria-controls={tabGroupId + '-panel'}
+          <TabButton
+            id={id + '-system'}
+            panel={id + '-panel'}
+            buttonRef={systemButtonRef}
+            isActive={!isTun}
+            onClick={() => select('system')}
+            onKeyDown={onTabKey}
+            icon={ComputerRounded}
             label={t('settings.sections.system.toggles.systemProxy')}
+            hasIndicator={systemProxyIndicator}
           />
-          <Tab
-            value="tun"
-            id={tabGroupId + '-tun'}
-            aria-controls={tabGroupId + '-panel'}
+          <TabButton
+            id={id + '-tun'}
+            panel={id + '-panel'}
+            buttonRef={tunButtonRef}
+            isActive={isTun}
+            onClick={() => select('tun')}
+            onKeyDown={onTabKey}
+            icon={TroubleshootRounded}
             label={t('settings.sections.system.toggles.tunMode')}
+            hasIndicator={tunEnabled}
           />
-        </Tabs>
+        </Stack>
       )}
-      <Box sx={{ display: 'flex', justifyContent: 'center', my: 1 }}>
-        <TabDescription description={status} tooltipTitle={help} />
+
+      <Box
+        sx={{
+          width: '100%',
+          my: 1,
+          position: 'relative',
+          display: 'flex',
+          justifyContent: 'center',
+          overflow: 'visible',
+        }}
+      >
+        <TabDescription description={status} tooltipTitle={tooltip} />
       </Box>
+
       <Box
         role={availability.supported ? 'tabpanel' : undefined}
-        id={availability.supported ? tabGroupId + '-panel' : undefined}
+        id={availability.supported ? id + '-panel' : undefined}
         aria-labelledby={
-          availability.supported ? tabGroupId + '-' + activeTab : undefined
+          availability.supported ? id + '-' + activeTab : undefined
         }
         sx={{
+          mt: 0,
           p: 1,
           bgcolor: alpha(theme.palette.primary.main, 0.04),
           borderRadius: 2,
         }}
       >
         {isTun ? (
-          <TunServiceControls />
+          <TunServiceControls noRightPadding />
         ) : (
           <ProxyControlSwitches
             onError={(err) => showNotice.error(err)}

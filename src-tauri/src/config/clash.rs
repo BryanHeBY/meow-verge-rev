@@ -145,7 +145,16 @@ impl IClashTemp {
 
     pub fn patch_config(&mut self, patch: &Mapping) {
         for (key, value) in patch.iter() {
-            self.0.insert(key.to_owned(), value.to_owned());
+            // The TUN editor only sends changed GUI fields. Merge them into
+            // the saved config, not the runtime projection of the profile.
+            if key.as_str() == Some("tun")
+                && let Some(Value::Mapping(saved)) = self.0.get_mut(key)
+                && let Value::Mapping(changes) = value
+            {
+                saved.extend(changes.clone());
+            } else {
+                self.0.insert(key.to_owned(), value.to_owned());
+            }
         }
     }
 
@@ -381,4 +390,28 @@ pub struct IClashFallbackFilter {
     pub geoip_code: Option<String>,
     pub ipcidr: Option<Vec<String>>,
     pub domain: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tun_editor_patch_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_tun_patch_preserves_saved_extensions_and_explicit_nulls() -> anyhow::Result<()> {
+        let mut clash = IClash(serde_yaml_ng::from_str(
+            "tun: {stack: system, mtu: 1500, auto-route: fake-ip, custom: [one, two]}",
+        )?);
+        let patch = serde_yaml_ng::from_str("tun: {mtu: 1400, device: null}")?;
+        clash.patch_config(&patch);
+        let expected: Mapping = serde_yaml_ng::from_str(
+            "tun: {stack: system, mtu: 1400, auto-route: fake-ip, custom: [one, two], device: null}",
+        )?;
+        assert_eq!(clash.0, expected);
+        clash.patch_config(&patch);
+        assert_eq!(clash.0, expected);
+
+        clash.patch_config(&serde_yaml_ng::from_str("tun: null")?);
+        assert_eq!(clash.0.get("tun"), Some(&Value::Null));
+        Ok(())
+    }
 }

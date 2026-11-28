@@ -1240,6 +1240,9 @@ export interface TranslationResources {
           messages: {
             applied: string
             invalidRouteExcludeAddress: string
+            meowDnsHijack: string
+            meowLimitedOptions: string
+            meowMtu: string
             routeExcludeAddressHint: string
           }
           title: string

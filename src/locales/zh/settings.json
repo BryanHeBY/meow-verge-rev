@@ -506,6 +506,9 @@
         "autoRedirect": "自动配置 nftables/iptables 的 TCP 重定向"
       },
       "messages": {
+        "meowLimitedOptions": "Meow 支持 System 和 lwIP，不支持 CVR 的排除网段和独立 DNS 模式。Meow 原生路由选项可在配置文件中修改。",
+        "meowDnsHijack": "请输入 UDP 53 的通配目标（any:53、*:53、0.0.0.0:53、[::]:53），留空则关闭 DNS 劫持。",
+        "meowMtu": "请输入 1280 到 65535 之间的整数。",
         "applied": "设置已应用",
         "invalidRouteExcludeAddress": "请输入有效的 CIDR 网段",
         "routeExcludeAddressHint": "仅支持 IPv4/IPv6 CIDR，例如 192.168.0.0/16 或 fd00::/8"

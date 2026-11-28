@@ -140,7 +140,11 @@ export async function updateProxyChainConfigInRuntime(
   return outcome
 }
 
-export async function patchClashConfig(payload: Partial<IConfigData>) {
+export type ClashConfigPatch = Omit<Partial<IConfigData>, 'tun'> & {
+  tun?: Partial<IConfigData['tun']>
+}
+
+export async function patchClashConfig(payload: ClashConfigPatch) {
   return commands.patchClashConfig(payload as Record<string, JsonValue>)
 }
 

@@ -26,10 +26,10 @@ const SettingSystem = ({ onError }: Props) => {
 
   return (
     <SettingList title={t('settings.sections.system.title')}>
+      <TunServiceControls onError={onError} />
       <Box data-setting-target="settings.sections.system.toggles.systemProxy">
         <ProxyControlSwitches onError={onError} />
       </Box>
-      <TunServiceControls onError={onError} />
 
       <SettingItem
         data-setting-target="settings.sections.system.fields.autoLaunch"

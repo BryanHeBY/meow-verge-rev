@@ -25,6 +25,7 @@ interface SwitchRowProps {
   disabled?: boolean
   infoTitle: string
   onInfoClick?: () => void
+  extraIcons?: React.ReactNode
   /** Return false to roll back without reporting an error. */
   onToggle: (value: boolean) => Promise<boolean | void>
   onError?: (err: Error) => void
@@ -41,6 +42,7 @@ export const SwitchRow = ({
   disabled,
   infoTitle,
   onInfoClick,
+  extraIcons,
   onToggle,
   onError,
   highlight,
@@ -105,6 +107,7 @@ export const SwitchRow = ({
           onClick={onInfoClick}
           sx={{ ml: 1 }}
         />
+        {extraIcons}
       </Box>
 
       <Switch

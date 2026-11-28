@@ -4,6 +4,7 @@ import { useCallback } from 'react'
 import { getVersion } from 'tauri-plugin-mihomo-api'
 
 import {
+  type ClashConfigPatch,
   getClashInfo,
   getClashMode,
   getRuntimeConfig,
@@ -111,7 +112,7 @@ export const useClash = () => {
     [],
   )
 
-  const patchClash = useLockFn(async (patch: Partial<IConfigData>) => {
+  const patchClash = useLockFn(async (patch: ClashConfigPatch) => {
     await mutate(() => patchClashConfig(patch), {
       id: 'patch-clash-config',
       revalidate: [['getRuntimeConfig']],

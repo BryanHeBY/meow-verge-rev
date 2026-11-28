@@ -44,6 +44,14 @@ const system = {
   path: 'settings.sections.system.title',
 } satisfies GroupDefaults
 
+const tunViewer = {
+  section: 'settings.sections.system.title',
+  path: 'settings.modals.tun.title',
+  dialog: 'tun-viewer',
+  fallback: 'settings.modals.tun.fields.stack',
+  aliases: 'TUN virtual NIC 虚拟网卡',
+} satisfies GroupDefaults
+
 const sysproxy = {
   section: 'settings.sections.system.title',
   path: 'settings.modals.sysproxy.title',
@@ -166,17 +174,30 @@ const settingsCatalog: readonly SettingEntry[] = [
     'settings.sections.proxyControl.actions.installService': {
       id: 'service-install',
       aliases: 'install native service',
+      target: 'settings.sections.system.toggles.tunMode',
       nativeService: 'install',
     },
     'layout.components.serviceMigration.reinstall': {
       id: 'service-reinstall',
       aliases: 'reinstall native service',
+      target: 'settings.sections.system.toggles.tunMode',
       nativeService: 'reinstall',
     },
     'settings.sections.proxyControl.actions.uninstallService': {
       id: 'service-remove',
       aliases: 'uninstall native service',
       nativeService: 'remove',
+    },
+  }),
+  ...group(tunViewer, {
+    'settings.modals.tun.fields.stack': { nativeService: 'supported' },
+    'settings.modals.tun.fields.device': { nativeService: 'supported' },
+    'settings.modals.tun.fields.autoRoute': { nativeService: 'supported' },
+    'settings.modals.tun.fields.dnsHijack': { nativeService: 'supported' },
+    'settings.modals.tun.fields.mtu': { nativeService: 'supported' },
+    'shared.actions.resetToDefault': {
+      id: 'tun-viewer-reset',
+      nativeService: 'supported',
     },
   }),
   ...group(sysproxy, {

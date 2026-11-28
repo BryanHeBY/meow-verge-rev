@@ -69,5 +69,8 @@ it.each([
     expect(ids).toContain(action)
     expect(ids.filter((id) => id.startsWith('service-'))).toEqual([action])
     expect(ids).toContain('settings.sections.system.toggles.tunMode')
+    expect(ids).toContain('tun-viewer-reset')
+    expect(ids).toContain('settings.modals.tun.fields.stack')
+    expect(ids).not.toContain('settings.modals.tun.fields.autoRedirect')
   },
 )
