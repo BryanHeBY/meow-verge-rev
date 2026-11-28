@@ -14,7 +14,7 @@ use clash_verge_logging::Type;
 use log::Level;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use tauri_plugin_mihomo::MihomoExt as _;
+use tauri_plugin_mihomo::{Mihomo, MihomoExt as _, models::Protocol};
 use tauri_plugin_shell::ShellExt as _;
 
 #[cfg(any(target_os = "windows", test))]
@@ -89,6 +89,30 @@ fn retire_sidecar_controller() {
     // Setting None would revert to the plugin's default 9090.
     client.update_external_port(Some(0));
     client.update_secret(None);
+}
+
+fn select_service_controller(client: &Mihomo, path: &Path) -> Result<()> {
+    // Stage the fixed owner socket before publishing LocalSocket. While still
+    // HTTP, the staged path is inert; protocol and client switch together.
+    client.update_socket_path(dirs::path_to_str(path)?.to_owned())?;
+    client.update_protocol(Protocol::LocalSocket)?;
+    Ok(())
+}
+
+fn select_idle_controller(client: &Mihomo) -> Result<()> {
+    // LocalSocket ignores HTTP credentials and port. Stage the inert endpoint
+    // before changing transports so no client can reach a stale sidecar port.
+    client.update_external_port(Some(0));
+    client.update_secret(None);
+    client.update_protocol(Protocol::Http)?;
+    Ok(())
+}
+
+fn publish_sidecar_controller(client: &Mihomo, port: u16, secret: &str) {
+    // The lifecycle already staged Http/0. Publish credentials before the
+    // nonzero port becomes usable by the shared GUI/controller consumers.
+    client.update_secret(Some(secret));
+    client.update_external_port(Some(port));
 }
 
 const SIDECAR_READINESS_ATTEMPTS: usize = 30;
@@ -214,6 +238,7 @@ impl CoreManager {
         let yaml = Config::sidecar_runtime_config_yaml().await?;
         let config_file = Config::write_runtime_file(&yaml).await?;
         let app_handle = handle::Handle::app_handle();
+        select_idle_controller(app_handle.mihomo())?;
         let clash_core = crate::config::IVerge::MEOW_CORE;
         let config_dir = dirs::app_home_dir()?;
         let control = SidecarControl::new(&config_dir)?;
@@ -265,8 +290,7 @@ impl CoreManager {
         };
 
         let client = app_handle.mihomo();
-        client.update_secret(Some(&control.secret));
-        client.update_external_port(Some(control.addr.port()));
+        publish_sidecar_controller(client, control.addr.port(), &control.secret);
 
         let pid = child.pid();
         tracing::Span::current().record("pid", pid);
@@ -374,7 +398,6 @@ impl CoreManager {
 
     pub(super) async fn start_core_by_service(&self) -> Result<()> {
         self.core_starting();
-        let service_ipc = dirs::ipc_path()?;
         let yaml = Config::runtime_config_yaml().await?;
         if Config::verge().await.latest_arc().enable_tun_mode == Some(true) {
             let validation = crate::core::validate::CoreConfigValidator::global()
@@ -385,10 +408,6 @@ impl CoreManager {
             }
         }
         let config_file = Config::write_runtime_file(&yaml).await?;
-        handle::Handle::app_handle()
-            .mihomo()
-            .update_socket_path(dirs::path_to_str(&service_ipc)?.to_owned())?;
-
         self.start_core_by_service_with_config(&config_file).await
     }
 
@@ -397,35 +416,53 @@ impl CoreManager {
         if Config::verge().await.latest_arc().enable_tun_mode == Some(true) && !Config::trusted_tun_service_ready() {
             anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
         }
-        // 交接时等待 sidecar 释放 ext-controller 通道。
+        let client = handle::Handle::mihomo();
+        select_service_controller(client, &dirs::ipc_path()?)?;
+        // The private controller must be selected for both startup and config
+        // replacement. Consumer readiness is published only after it answers.
         #[cfg(target_os = "windows")]
-        {
-            use crate::constants::timing;
-            retry_service_start(timing::SERVICE_START_RETRIES, timing::SERVICE_START_RETRY_DELAY, || {
-                service::run_core_by_service(config_file)
-            })
-            .await?;
-            self.mark_core_ready();
-            self.core_started(RunningMode::Service);
-            self.restore_selected_nodes().await;
-            service::request_runtime_provider_sync(timing::RUNTIME_PROVIDER_SYNC_DELAY);
-            Ok(())
-        }
-
+        let started = retry_service_start(
+            crate::constants::timing::SERVICE_START_RETRIES,
+            crate::constants::timing::SERVICE_START_RETRY_DELAY,
+            || service::run_core_by_service(config_file),
+        )
+        .await;
         #[cfg(not(target_os = "windows"))]
-        {
-            service::run_core_by_service(config_file).await?;
-            self.mark_core_ready();
-            self.core_started(RunningMode::Service);
-            self.restore_selected_nodes().await;
-            service::request_runtime_provider_sync(crate::constants::timing::RUNTIME_PROVIDER_SYNC_DELAY);
-            Ok(())
+        let started = service::run_core_by_service(config_file).await;
+        if let Err(error) = started {
+            select_idle_controller(client)?;
+            return Err(error);
         }
+        let readiness = poll_sidecar_readiness(SIDECAR_READINESS_ATTEMPTS, SIDECAR_READINESS_INTERVAL, || async {
+            tokio::time::timeout(SIDECAR_READINESS_PROBE_TIMEOUT, client.get_version())
+                .await
+                .context("private service controller probe timed out")??;
+            Ok(())
+        })
+        .await;
+        if let Err(error) = readiness {
+            let error = error.context("private service controller did not become ready");
+            // Start IPC may have succeeded even when controller readiness did
+            // not. Do not leave a managed service core behind for fallback.
+            if let Err(cleanup) = service::stop_core_by_service().await {
+                return Err(error.context(format!(
+                    "could not stop service core after failed readiness: {cleanup:#}"
+                )));
+            }
+            select_idle_controller(client)?;
+            return Err(error);
+        }
+        self.mark_core_ready();
+        self.core_started(RunningMode::Service);
+        self.restore_selected_nodes().await;
+        service::request_runtime_provider_sync(crate::constants::timing::RUNTIME_PROVIDER_SYNC_DELAY);
+        Ok(())
     }
 
     pub(super) async fn stop_core_by_service(&self) -> Result<()> {
         service::stop_core_by_service().await?;
         self.core_stopped();
+        select_idle_controller(handle::Handle::mihomo())?;
         Ok(())
     }
 
@@ -457,6 +494,138 @@ mod readiness_tests {
         },
         time::Duration,
     };
+
+    #[cfg(target_os = "linux")]
+    async fn expect_controller_request<S>(
+        stream: S,
+        request: &str,
+        body: &str,
+        expected_auth: Option<&str>,
+    ) -> anyhow::Result<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        assert!(line.starts_with(request), "{line}");
+        let mut auth = None;
+        let mut length = 0;
+        loop {
+            line.clear();
+            if stream.read_line(&mut line).await? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("authorization") {
+                    auth = Some(value.trim().to_owned());
+                }
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse::<usize>()?;
+                }
+            }
+        }
+        assert_eq!(auth.as_deref(), expected_auth);
+        anyhow::ensure!(length <= 4096, "unexpected fixture request body size");
+        let mut request_body = vec![0_u8; length];
+        stream.read_exact(&mut request_body).await?;
+        if request.starts_with("PUT /configs") {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&request_body)?["path"],
+                "/synthetic/config.yaml"
+            );
+        }
+        if request.starts_with("PUT /proxies") {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&request_body)?["name"],
+                "synthetic-node"
+            );
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        stream.get_mut().write_all(response.as_bytes()).await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn service_controller_uses_private_unix_socket_for_inventory_and_delay() -> anyhow::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        use tauri_plugin_mihomo::{Mihomo, MihomoContext, models::Protocol};
+
+        let mut suffix = [0_u8; 8];
+        getrandom::fill(&mut suffix)?;
+        let directory = std::env::temp_dir().join(format!("mvc-{:016x}", u64::from_ne_bytes(suffix)));
+        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let socket = directory.join("core.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        // This listener models only the existing Sidecar's reserved loopback
+        // controller. It never represents an externally enabled Service port.
+        let sidecar = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let sidecar_port = sidecar.local_addr()?.port();
+        let client = Mihomo::new(MihomoContext::new(
+            Protocol::Http,
+            Some("127.0.0.1".into()),
+            Some(0),
+            None,
+            None,
+            Duration::from_secs(2),
+            MihomoContext::build_client(&Protocol::Http, None)?,
+        ));
+        let fixture = async {
+            for (request, body) in [
+                ("GET /version ", r#"{"meta":true,"version":"service"}"#),
+                ("GET /proxies ", r#"{"proxies":{}}"#),
+                ("GET /providers/rules ", r#"{"providers":{}}"#),
+                ("GET /proxies/example/delay?", r#"{"delay":37}"#),
+                ("PUT /configs?force=true", "{}"),
+                ("PUT /proxies/group ", "{}"),
+            ] {
+                let (stream, _) = listener.accept().await?;
+                expect_controller_request(stream, request, body, None).await?;
+            }
+            let (stream, _) = sidecar.accept().await?;
+            expect_controller_request(
+                stream,
+                "GET /version ",
+                r#"{"meta":true,"version":"sidecar"}"#,
+                Some("Bearer fixture-secret"),
+            )
+            .await
+        };
+        let requests = async {
+            super::select_service_controller(&client, &socket)?;
+            assert_eq!(client.get_version().await?.version, "service");
+            assert!(client.get_proxies().await?.proxies.is_empty());
+            assert!(client.get_rule_providers().await?.providers.is_empty());
+            assert_eq!(
+                client
+                    .delay_proxy_by_name("example", "https://example.invalid", 200)
+                    .await?
+                    .delay,
+                37
+            );
+            client.reload_config(true, "/synthetic/config.yaml").await?;
+            client.select_node_for_group("group", "synthetic-node").await?;
+            super::select_idle_controller(&client)?;
+            assert!(client.get_version().await.is_err());
+            super::publish_sidecar_controller(&client, sidecar_port, "fixture-secret");
+            assert_eq!(client.get_version().await?.version, "sidecar");
+            super::select_idle_controller(&client)?;
+            assert!(client.get_version().await.is_err());
+            Ok::<_, anyhow::Error>(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(8), async { tokio::try_join!(fixture, requests) }).await;
+        std::fs::remove_file(&socket)?;
+        std::fs::remove_dir(&directory)?;
+        result??;
+        Ok(())
+    }
 
     #[test]
     fn core_occupancy_explanation_preserves_the_original_error() {
