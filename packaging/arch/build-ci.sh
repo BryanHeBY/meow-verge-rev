@@ -158,6 +158,13 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
         bash -euc '
             [[ $$ == 1 && $(readlink /proc/self/ns/mnt) != "$3" && $(readlink /proc/self/ns/net) != "$4" ]]
             [[ $(findmnt -rn --first-only --mountpoint / -o PROPAGATION) == private ]]
+            [[ -d $1 && $1 != / && $(realpath -- "$1") == "$1" && ! -L $1 ]]
+            ! mountpoint -q -- "$1"
+            # The build mounts were removed above. Recreate a root mount in
+            # this private namespace so pacman CheckSpace can identify /.
+            mount --bind "$1" "$1"
+            root_type=$(findmnt -rn --first-only --mountpoint "$1" -o FSTYPE)
+            [[ -n $root_type ]]
             mount -t proc -o nodev,noexec,nosuid proc "$1/proc"
             mount -t tmpfs -o mode=755,nodev,nosuid tmpfs "$1/run"
             mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs "$1/tmp"
@@ -166,6 +173,13 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
                 mount -t overlay overlay -o "lowerdir=$1/$tree,upperdir=$1/tmp/upper-$tree,workdir=$1/tmp/work-$tree" "$1/$tree"
                 [[ $(findmnt -rn --first-only --mountpoint "$1/$tree" -o FSTYPE,PROPAGATION) == "overlay private" ]]
             done
+            root_mount=$(chroot "$1" /usr/bin/env -i PATH=/usr/bin LC_ALL=C \
+                /usr/bin/findmnt -rn --first-only --mountpoint / -o TARGET,FSTYPE,PROPAGATION)
+            [[ $root_mount == "/ $root_type private" ]] || {
+                printf "Arch upgrade fixture: unexpected root mount: %s\\n" "$root_mount" >&2
+                exit 1
+            }
+            printf "Arch upgrade CheckSpace root: %s\\n" "$root_mount"
             : > "$1/run/mvr-upgrade-fixture"
             exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8 \
                 /usr/bin/bash /ci-meow/smoke-meow-package-upgrade.sh arch "$2" "$4" /ci-meow/systemd_service_unit.tmpl
