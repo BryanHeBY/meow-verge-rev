@@ -398,7 +398,7 @@ mod tun_editor_patch_tests {
 
     #[test]
     fn sparse_tun_patch_preserves_saved_extensions_and_explicit_nulls() -> anyhow::Result<()> {
-        let mut clash = IClash(serde_yaml_ng::from_str(
+        let mut clash = IClashTemp(serde_yaml_ng::from_str(
             "tun: {stack: system, mtu: 1500, auto-route: fake-ip, custom: [one, two]}",
         )?);
         let patch = serde_yaml_ng::from_str("tun: {mtu: 1400, device: null}")?;
