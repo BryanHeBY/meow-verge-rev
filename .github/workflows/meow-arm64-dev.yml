@@ -8,24 +8,29 @@ on:
       - 'scripts/smoke-meow-desktop.py'
       - 'scripts/smoke-meow-service-argv.rs'
       - 'scripts/smoke-meow-sidecar.py'
+      - 'scripts/smoke-meow-tun.py'
       - 'scripts/prebuild.mjs'
       - 'scripts/meow-sidecar.mjs'
       - 'vendor/meow-verge-service-ipc/**'
       - 'vendor/meow-rs'
+      - '.gitmodules'
+      - '.cargo/config.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
-      - 'src-tauri/src/cmd/service.rs'
-      - 'src-tauri/src/core/service.rs'
-      - 'src-tauri/tauri.linux.conf.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'crates/**'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/src/**'
       - 'scripts/generate-meow-brand-icons.py'
       - 'packaging/arch/**'
       - 'src/assets/image/logo.svg'
       - 'src/assets/image/meow-verge-*.svg'
       - 'src/components/layout/layout-sidebar.tsx'
       - 'src-tauri/icons/tray-icon*.ico'
-      - 'src-tauri/src/lib.rs'
-      - 'src-tauri/src/utils/startup.rs'
       - 'src-tauri/tauri.conf*.json'
   workflow_dispatch:
 
@@ -74,7 +79,27 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             build-essential clang cmake libclang-dev ninja-build pkg-config             binutils file patchelf libssl-dev libxdo-dev libxslt1.1             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev             xvfb xdotool dbus-daemon
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake libclang-dev ninja-build pkg-config \
+            binutils file patchelf libssl-dev libxdo-dev libxslt1.1 \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xdotool dbus-daemon iproute2 kmod util-linux
+
+      - name: Require a private network namespace and TUN device
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -c /dev/net/tun ]; then
+            sudo modprobe tun || echo '::warning::Could not load the TUN kernel module'
+          fi
+          if [ ! -c /dev/net/tun ]; then
+            echo '::error::The ARM64 runner does not expose /dev/net/tun'
+            exit 1
+          fi
+          if ! sudo unshare --net -- true; then
+            echo '::error::The ARM64 runner cannot create a private network namespace'
+            exit 1
+          fi
 
       - name: Install repository-pinned Rust toolchains
         shell: bash
@@ -124,6 +149,18 @@ jobs:
           pnpm tauri build --target "$TARGET" --bundles deb --config \
             '{"bundle":{"externalBin":["sidecar/verge-meow","sidecar/meow-verge-service","sidecar/meow-verge-service-install","sidecar/meow-verge-service-uninstall"],"linux":{"deb":{"depends":["openssl","libayatana-appindicator3-1","pkexec | sudo"]}}}}'
 
+      - name: Run the MVR private controller regression
+        shell: bash
+        env:
+          TAURI_ENV_TARGET_TRIPLE: aarch64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          test_name=core::manager::state::readiness_tests::service_controller_uses_private_unix_socket_for_inventory_and_delay
+          receipt="$RUNNER_TEMP/mvr-controller-test.log"
+          cargo test --release --locked --target "$TARGET" -p clash-verge --lib "$test_name" -- --exact | tee "$receipt"
+          # A zero-match libtest filter exits successfully.
+          grep -Fx "test $test_name ... ok" "$receipt"
+
       - name: Report build directories before cache pruning
         if: always()
         run: |
@@ -168,6 +205,7 @@ jobs:
           done
           "$core" --version
           python3 scripts/smoke-meow-sidecar.py "$core"
+          sudo python3 scripts/smoke-meow-tun.py --meow "$(realpath "$core")"
           rustc --edition 2024 --test scripts/smoke-meow-service-argv.rs -o "$unpack/service-argv-tests"
           "$unpack/service-argv-tests"
           rustc --edition 2024 scripts/smoke-meow-service-argv.rs -o "$unpack/service-argv-smoke"
