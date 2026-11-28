@@ -363,7 +363,12 @@ impl CoreManager {
 
     async fn validate_and_apply_draft(&self) -> Result<ValidationOutcome> {
         // One serialization feeds check and run files; the core never applies unvalidated bytes.
-        let yaml = Config::runtime_config_yaml().await?;
+        let apply_in_service = matches!(*self.get_running_mode(), RunningMode::Service);
+        let yaml = if apply_in_service {
+            Config::runtime_config_yaml().await?
+        } else {
+            Config::sidecar_runtime_config_yaml().await?
+        };
         let outcome = CoreConfigValidator::global()
             .validate_config_outcome_with(&yaml)
             .await?;
@@ -373,7 +378,7 @@ impl CoreManager {
 
         let run_path = Config::write_runtime_file(&yaml).await?;
         let previous = self.current_core_readiness_generation();
-        let result = self.apply_config(run_path).await;
+        let result = self.apply_config(run_path, apply_in_service).await;
         self.retain_applied_runtime(&Config::runtime().await, previous, &result);
         result?;
         // Under the lifecycle lock, so a stop for exit waits for this write instead of outrunning it.
@@ -401,15 +406,22 @@ impl CoreManager {
     }
 
     /// Applies a generated configuration through the active core owner.
-    async fn apply_config(&self, path: PathBuf) -> Result<()> {
-        if matches!(*self.get_running_mode(), RunningMode::Service) {
+    async fn apply_config(&self, path: PathBuf, exported_for_service: bool) -> Result<()> {
+        if exported_for_service {
             let _lifecycle = self.lifecycle_lock.lock().await;
             if !matches!(*self.get_running_mode(), RunningMode::Service) {
                 return Err(anyhow!("core mode changed while applying service configuration"));
             }
+            if Config::verge().await.latest_arc().enable_tun_mode == Some(true) && !Config::trusted_tun_service_ready()
+            {
+                anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
+            }
             return self.apply_config_by_service(&path).await;
         }
 
+        if matches!(*self.get_running_mode(), RunningMode::Service) {
+            anyhow::bail!("core mode changed while applying sidecar configuration");
+        }
         let path = dirs::path_to_str(&path)?;
         self.reload_or_restart(path).await
     }

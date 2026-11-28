@@ -38,7 +38,7 @@ pub(super) async fn apply_verge_patch_locked(
     patch: &IVerge,
     not_save_file: bool,
 ) -> Result<()> {
-    validate_verge_patch_capabilities(patch)?;
+    validate_verge_patch_capabilities(patch, Config::trusted_tun_service_ready())?;
     super::executor::apply(
         _config_write,
         super::executor::Patch::Verge {
@@ -50,12 +50,12 @@ pub(super) async fn apply_verge_patch_locked(
     .await
 }
 
-fn validate_verge_patch_capabilities(patch: &IVerge) -> Result<()> {
+fn validate_verge_patch_capabilities(patch: &IVerge, trusted_service_ready: bool) -> Result<()> {
     if patch.verge_tproxy_enabled == Some(true) {
-        anyhow::bail!("Managed TProxy requires a privileged service, which Meow Verge Rev does not include");
+        anyhow::bail!("Managed TProxy is not supported by Meow Verge Rev");
     }
-    if patch.enable_tun_mode == Some(true) && !crate::core::service::privileged_service_supported() {
-        anyhow::bail!(crate::core::service::PRIVILEGED_SERVICE_UNAVAILABLE);
+    if patch.enable_tun_mode == Some(true) && !trusted_service_ready {
+        anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
     }
     Ok(())
 }
@@ -73,18 +73,41 @@ mod tests {
     #[test]
     fn generic_verge_patch_rejects_only_enabling_managed_tproxy() -> anyhow::Result<()> {
         for flag in [None, Some(false)] {
-            validate_verge_patch_capabilities(&IVerge {
-                verge_tproxy_enabled: flag,
-                ..IVerge::default()
-            })?;
+            validate_verge_patch_capabilities(
+                &IVerge {
+                    verge_tproxy_enabled: flag,
+                    ..IVerge::default()
+                },
+                false,
+            )?;
         }
-        let error = validate_verge_patch_capabilities(&IVerge {
-            verge_tproxy_enabled: Some(true),
-            ..IVerge::default()
-        })
+        let error = validate_verge_patch_capabilities(
+            &IVerge {
+                verge_tproxy_enabled: Some(true),
+                ..IVerge::default()
+            },
+            true,
+        )
         .err()
         .ok_or_else(|| anyhow::anyhow!("the unsupported enable request was accepted"))?;
         assert!(error.to_string().contains("Managed TProxy"));
         Ok(())
+    }
+    #[test]
+    fn actual_verge_patch_gate_requires_ready_service_only_when_enabling_tun() {
+        let mut patch = IVerge {
+            enable_tun_mode: Some(true),
+            ..IVerge::default()
+        };
+        assert!(validate_verge_patch_capabilities(&patch, false).is_err());
+        assert!(validate_verge_patch_capabilities(&patch, true).is_ok());
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            super::super::effects::verge_effects(&patch).into_iter().next(),
+            Some(super::super::effects::Effect::RestartCore),
+            "pick Ready Service before applying a draft to the previous runtime owner"
+        );
+        patch.enable_tun_mode = Some(false);
+        assert!(validate_verge_patch_capabilities(&patch, false).is_ok());
     }
 }

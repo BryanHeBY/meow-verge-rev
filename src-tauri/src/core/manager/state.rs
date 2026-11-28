@@ -211,7 +211,8 @@ impl CoreManager {
         self.wait_for_sidecar_exit().await?;
         self.core_stopped();
 
-        let config_file = Config::generate_file().await?;
+        let yaml = Config::sidecar_runtime_config_yaml().await?;
+        let config_file = Config::write_runtime_file(&yaml).await?;
         let app_handle = handle::Handle::app_handle();
         let clash_core = crate::config::IVerge::MEOW_CORE;
         let config_dir = dirs::app_home_dir()?;
@@ -374,7 +375,16 @@ impl CoreManager {
     pub(super) async fn start_core_by_service(&self) -> Result<()> {
         self.core_starting();
         let service_ipc = dirs::ipc_path()?;
-        let config_file = Config::generate_file().await?;
+        let yaml = Config::runtime_config_yaml().await?;
+        if Config::verge().await.latest_arc().enable_tun_mode == Some(true) {
+            let validation = crate::core::validate::CoreConfigValidator::global()
+                .validate_config_outcome_with(&yaml)
+                .await?;
+            if !validation.is_valid() {
+                anyhow::bail!("TUN runtime configuration is invalid: {validation}");
+            }
+        }
+        let config_file = Config::write_runtime_file(&yaml).await?;
         handle::Handle::app_handle()
             .mihomo()
             .update_socket_path(dirs::path_to_str(&service_ipc)?.to_owned())?;
@@ -384,6 +394,9 @@ impl CoreManager {
 
     #[tracing::instrument(skip_all, level = "info", fields(config_file = %config_file.display()))]
     pub(super) async fn start_core_by_service_with_config(&self, config_file: &Path) -> Result<()> {
+        if Config::verge().await.latest_arc().enable_tun_mode == Some(true) && !Config::trusted_tun_service_ready() {
+            anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
+        }
         // 交接时等待 sidecar 释放 ext-controller 通道。
         #[cfg(target_os = "windows")]
         {

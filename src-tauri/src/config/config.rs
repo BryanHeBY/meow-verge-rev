@@ -34,12 +34,34 @@ pub(crate) struct Config {
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
-static RUNTIME_YAML_CACHE: parking_lot::Mutex<Option<(u64, std::sync::Arc<std::string::String>)>> =
-    parking_lot::Mutex::new(None);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeExport {
+    Sidecar,
+    TrustedServiceTun,
+}
+
+type RuntimeYamlCache = Option<((u64, RuntimeExport), std::sync::Arc<std::string::String>)>;
+static RUNTIME_YAML_CACHE: parking_lot::Mutex<RuntimeYamlCache> = parking_lot::Mutex::new(None);
+
+const TUN_SERVICE_REQUIRED: &str = "TUN requires the trusted Meow Verge service to be ready";
+
+fn runtime_export(gui_tun: bool, service_ready: bool, sidecar: bool) -> Result<RuntimeExport> {
+    if !gui_tun {
+        return Ok(RuntimeExport::Sidecar);
+    }
+    if service_ready && !sidecar {
+        return Ok(RuntimeExport::TrustedServiceTun);
+    }
+    anyhow::bail!(TUN_SERVICE_REQUIRED);
+}
 
 /// The GUI owns the authenticated loopback controller. Imported profiles and
 /// overrides cannot open another control transport or request privileged TUN.
 fn meow_sidecar_config(config: &Mapping) -> Result<Mapping> {
+    meow_runtime_mapping(config, RuntimeExport::Sidecar)
+}
+
+fn meow_runtime_mapping(config: &Mapping, export: RuntimeExport) -> Result<Mapping> {
     let mut result = config.clone();
     for key in [
         "external-controller",
@@ -62,9 +84,15 @@ fn meow_sidecar_config(config: &Mapping) -> Result<Mapping> {
         .and_then(Value::as_bool)
         == Some(true)
     {
-        anyhow::bail!("TUN requires a privileged service, which Meow Verge Rev does not include");
+        if export != RuntimeExport::TrustedServiceTun {
+            anyhow::bail!(TUN_SERVICE_REQUIRED);
+        }
+    } else {
+        if export == RuntimeExport::TrustedServiceTun {
+            anyhow::bail!("Trusted TUN setting was not present in the generated configuration");
+        }
+        result.remove("tun");
     }
-    result.remove("tun");
     if let Some(listeners) = result.get("listeners").and_then(Value::as_sequence) {
         for listener in listeners {
             match listener.get("type").and_then(Value::as_str) {
@@ -82,9 +110,32 @@ fn meow_sidecar_config(config: &Mapping) -> Result<Mapping> {
         .get("tproxy-port")
         .is_some_and(|port| !port.is_null() && port.as_u64() != Some(0) && port.as_str() != Some("0"))
     {
-        anyhow::bail!("Managed TProxy requires a privileged service, which Meow Verge Rev does not include");
+        anyhow::bail!("Managed TProxy is not supported by Meow Verge Rev");
     }
     Ok(result)
+}
+
+fn runtime_yaml_from_cache(
+    config: &Mapping,
+    gui_tun: bool,
+    service_ready: bool,
+    sidecar: bool,
+    cache: &parking_lot::Mutex<RuntimeYamlCache>,
+) -> Result<std::sync::Arc<std::string::String>> {
+    // Recompute authority even when the merged mapping is identical to the
+    // previous export: successful service bytes are not permission.
+    let export = runtime_export(gui_tun, service_ready, sidecar)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(config, &mut hasher);
+    let key = (std::hash::Hasher::finish(&hasher), export);
+    if let Some((cached_key, cached)) = cache.lock().as_ref()
+        && *cached_key == key
+    {
+        return Ok(std::sync::Arc::clone(cached));
+    }
+    let yaml = std::sync::Arc::new(serde_yaml_ng::to_string(&meow_runtime_mapping(config, export)?)?);
+    *cache.lock() = Some((key, std::sync::Arc::clone(&yaml)));
+    Ok(yaml)
 }
 
 impl Config {
@@ -264,7 +315,25 @@ impl Config {
         Ok(serde_yaml_ng::to_string(&Self::sanitize_sidecar_mapping(config)?)?)
     }
 
+    pub(crate) fn trusted_tun_service_ready() -> bool {
+        let state = crate::core::runstate::RUN_STATE.state();
+        crate::core::service::privileged_service_supported()
+            && state.service_usable()
+            && state.pending.is_none()
+            && !state.sidecar_allowed
+    }
+
     pub(crate) async fn runtime_config_yaml() -> Result<std::sync::Arc<std::string::String>> {
+        Self::runtime_config_yaml_for(false).await
+    }
+
+    pub(crate) async fn sidecar_runtime_config_yaml() -> Result<std::sync::Arc<std::string::String>> {
+        Self::runtime_config_yaml_for(true).await
+    }
+
+    async fn runtime_config_yaml_for(sidecar: bool) -> Result<std::sync::Arc<std::string::String>> {
+        let gui_tun = Self::verge().await.latest_arc().enable_tun_mode == Some(true);
+        let service_ready = Self::trusted_tun_service_ready();
         let runtime = Self::runtime().await;
         AsyncHandler::spawn_blocking(move || {
             let runtime_lastest = runtime.latest_arc();
@@ -274,17 +343,7 @@ impl Config {
                 .as_ref()
                 .or_else(|| runtime_data.config.as_ref())
                 .ok_or_else(|| anyhow!("failed to generate runtime config, might need to restart application"))?;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(config, &mut hasher);
-            let key = std::hash::Hasher::finish(&hasher);
-            if let Some((cached_key, cached)) = RUNTIME_YAML_CACHE.lock().as_ref()
-                && *cached_key == key
-            {
-                return Ok(std::sync::Arc::clone(cached));
-            }
-            let yaml_str = std::sync::Arc::new(Self::serialize_sidecar_mapping(config)?);
-            *RUNTIME_YAML_CACHE.lock() = Some((key, std::sync::Arc::clone(&yaml_str)));
-            Ok(yaml_str)
+            runtime_yaml_from_cache(config, gui_tun, service_ready, sidecar, &RUNTIME_YAML_CACHE)
         })
         .await
         .map_err(|join| anyhow!("runtime serialization task failed: {join}"))?
@@ -439,7 +498,10 @@ fn collect_names(config: &Mapping, list_key: &str, out: &mut HashSet<String>) {
 
 #[cfg(test)]
 mod meow_sidecar_tests {
-    use super::{Mapping, Value, meow_sidecar_config};
+    use super::{
+        Mapping, RuntimeExport, Value, meow_runtime_mapping, meow_sidecar_config, runtime_export,
+        runtime_yaml_from_cache,
+    };
 
     #[test]
     fn removes_other_control_transports_and_keeps_proxy_config() -> anyhow::Result<()> {
@@ -480,6 +542,52 @@ tun: { enable: false }
         ] {
             let input: Mapping = serde_yaml_ng::from_str(yaml)?;
             assert!(meow_sidecar_config(&input).is_err(), "{yaml}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn trusted_toggle_service_loss_and_retry_keep_distinct_export_authority() -> anyhow::Result<()> {
+        let input: Mapping = serde_yaml_ng::from_str(
+            "tun: {enable: true, stack: system, device: fixture-tun}\nsecret: private\nexternal-controller: 0.0.0.0:9191\n",
+        )?;
+        let cache = parking_lot::Mutex::new(None);
+        // Both orderings must cross the actual cache helper with the same input.
+        assert!(runtime_yaml_from_cache(&input, true, false, false, &cache).is_err());
+        let cached = runtime_yaml_from_cache(&input, true, true, false, &cache)?;
+        assert!(runtime_yaml_from_cache(&input, true, false, false, &cache).is_err());
+        assert!(runtime_yaml_from_cache(&input, true, true, true, &cache).is_err());
+        assert!(runtime_yaml_from_cache(&input, false, true, false, &cache).is_err());
+        assert_eq!(cached, runtime_yaml_from_cache(&input, true, true, false, &cache)?);
+        let trusted = runtime_export(true, true, false)?;
+        assert_eq!(trusted, RuntimeExport::TrustedServiceTun);
+        let output = meow_runtime_mapping(&input, trusted)?;
+        assert_eq!(output.get("tun"), input.get("tun"));
+        assert!(!output.contains_key("secret") && !output.contains_key("external-controller"));
+
+        // Installed/unsupported/unreachable is not equivalent to Ready, and
+        // prior successful bytes cannot authorize an unprivileged fallback.
+        assert!(runtime_export(true, false, false).is_err());
+        assert!(runtime_export(true, true, true).is_err());
+        let disabled = runtime_export(false, true, false)?;
+        assert_eq!(disabled, RuntimeExport::Sidecar);
+        assert_ne!((0, disabled), (0, trusted), "same YAML hash, separate cache policies");
+        assert!(
+            meow_runtime_mapping(&input, disabled).is_err(),
+            "profile alone cannot enable TUN"
+        );
+        let off: Mapping = serde_yaml_ng::from_str("tun: {enable: false}\nmode: direct\n")?;
+        assert!(!meow_runtime_mapping(&off, disabled)?.contains_key("tun"));
+        assert_eq!(
+            meow_runtime_mapping(&input, runtime_export(true, true, false)?)?,
+            output
+        );
+        for nested in [
+            "listeners: [{type: TUN}]",
+            "listeners: [{type: tproxy}]",
+            "tproxy-port: 7895",
+        ] {
+            let forbidden: Mapping = serde_yaml_ng::from_str(&format!("tun: {{enable: true}}\n{nested}"))?;
+            assert!(meow_runtime_mapping(&forbidden, trusted).is_err(), "{nested}");
         }
         Ok(())
     }
