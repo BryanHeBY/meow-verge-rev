@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
+      - 'scripts/smoke-meow-service-argv.rs'
       - 'scripts/smoke-meow-sidecar.py'
       - 'scripts/prebuild.mjs'
       - 'scripts/meow-sidecar.mjs'
@@ -167,12 +168,18 @@ jobs:
           done
           "$core" --version
           python3 scripts/smoke-meow-sidecar.py "$core"
+          rustc --edition 2024 --test scripts/smoke-meow-service-argv.rs -o "$unpack/service-argv-tests"
+          "$unpack/service-argv-tests"
+          rustc --edition 2024 scripts/smoke-meow-service-argv.rs -o "$unpack/service-argv-smoke"
           # Use a private X11 socket directory, D-Bus session, and loopback-only network.
           sudo unshare --mount --ipc --net -- bash -euc '
             mount -t tmpfs -o mode=1777,size=512m tmpfs /tmp
             ip link set lo up
+            fixture=$(mktemp -d /tmp/mvr-service-argv.XXXXXX)
+            chown "$1" "$fixture"
+            runuser -u "$1" -- "$5" "$4" "$fixture"
             exec runuser -u "$1" -- env TMPDIR=/tmp dbus-run-session -- python3 "$2" "$3" "$4"
-          ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "$app" "$core"
+          ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "$app" "$core" "$unpack/service-argv-smoke"
           cp -- "$package" submodules.txt arm64-dev-artifact/
           git rev-parse HEAD > arm64-dev-artifact/APP_COMMIT
           git rev-parse HEAD:vendor/meow-verge-service-ipc > arm64-dev-artifact/LINUX_SERVICE_SOURCE

@@ -238,19 +238,15 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
     base.min(max)
 }
 
+mod launch_args;
+
 fn core_args(config: &ClashConfig) -> Vec<String> {
-    vec![
-        "-d".to_string(),
-        config.core_config.config_dir.clone(),
-        "-f".to_string(),
-        config.core_config.config_path.clone(),
-        if cfg!(windows) {
-            "-ext-ctl-pipe".to_string()
-        } else {
-            "-ext-ctl-unix".to_string()
-        },
-        config.core_config.core_ipc_path.clone(),
-    ]
+    launch_args::core_argv(
+        &config.core_config.config_dir,
+        &config.core_config.config_path,
+        &config.core_config.core_ipc_path,
+        cfg!(windows),
+    )
 }
 
 fn log_core_exit(status: &std::process::ExitStatus, uptime: Duration) -> String {

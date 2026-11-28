@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let ipc_path = args
         .windows(2)
-        .find(|args| args[0] == "-ext-ctl-unix" || args[0] == "-ext-ctl-pipe")
+        .find(|args| args[0] == "--ext-ctl-unix" || args[0] == "--ext-ctl-pipe")
         .map(|args| args[1].clone());
 
     #[cfg(unix)]
