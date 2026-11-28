@@ -2,7 +2,7 @@ name: Linux ARM64 development validation
 
 on:
   push:
-    branches: [dev]
+    branches: [dev, 'ci/mvr-tun-dns-397dee3f']
     paths:
       - '.github/workflows/meow-arm64-dev.yml'
       - 'scripts/smoke-meow-desktop.py'
@@ -92,7 +92,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke }}
+        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         run: sudo apt-get install -y --no-install-recommends openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
@@ -243,7 +243,7 @@ jobs:
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
       - name: Verify packaged GUI and service TUN off/on/off
-        if: ${{ inputs.native_gui_smoke }}
+        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         shell: bash
         run: |
           set -euo pipefail
