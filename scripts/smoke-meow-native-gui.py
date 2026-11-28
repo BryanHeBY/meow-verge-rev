@@ -104,6 +104,9 @@ class Proxy(socketserver.StreamRequestHandler):
             return
         if not self.read_headers():
             return
+        # The core reports integer milliseconds; even on a fast runner a
+        # successful probe must not be truncated to the UI's zero sentinel.
+        time.sleep(0.020)
         self.wfile.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         self.wfile.flush()
         print("CONNECT", flush=True)
