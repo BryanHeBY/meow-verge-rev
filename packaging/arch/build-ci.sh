@@ -8,6 +8,7 @@ fail() { printf 'Arch package validation: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -m) == aarch64 ]]
 repo=$(git rev-parse --show-toplevel)
 [[ $(git -C "$repo" rev-parse HEAD) == "$GITHUB_SHA" ]]
+PYTHONDONTWRITEBYTECODE=1 python3 "$repo/packaging/arch/test_install_hooks.py"
 input=$(realpath -- "${1:?expected Actions artifact directory}")
 core=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-rs")
 [[ $(cat "$input/APP_COMMIT") == "$GITHUB_SHA" ]]
@@ -86,6 +87,7 @@ archrun useradd --create-home --shell /bin/bash builder
 sudo install -d "$root/build"
 sudo install -m644 "$deb" "$root/build/source.deb"
 sudo install -m644 "$repo/packaging/arch/repack.py" "$root/build/repack.py"
+sudo install -m644 "$repo/src-tauri/packages/linux/meow-postinst.sh" "$root/build/meow-postinst.sh"
 archrun install -d -o builder -g builder /build/output
 archrun runuser -u builder -- env LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$epoch" \
     python /build/repack.py /build/source.deb "$expected" "$GITHUB_SHA" "$core" /build/output \

@@ -67,19 +67,36 @@ def validate_payload_entries(tar, out=None):
             raise ValueError(f"missing or duplicate license {license}")
     return seen
 
+def package_postinst():
+    local = Path(__file__).resolve().with_name("meow-postinst.sh")
+    if local.is_file():  # Same reviewed script supplied inside the Arch chroot.
+        return local.read_bytes()
+    return (Path(__file__).resolve().parents[2] / "src-tauri/packages/linux/meow-postinst.sh").read_bytes()
+
+def arch_install(postinst):
+    body, marker, _ = postinst.partition(b"\n# Debian maintainer-script entry point\n")
+    if not marker:
+        raise ValueError("missing Debian postinst dispatch boundary")
+    return body + b"\n\npost_upgrade() {\n    meow_stage_installed_core\n}\n"
+
 def verify_control_entries(tar):
-    allowed = {"control", "md5sums"}
+    allowed = {"control", "md5sums", "postinst"}
     seen = set()
     for entry in tar:
         path = PurePosixPath(entry.name)
         if entry.isdir() and not path.parts:
             continue
         if (not entry.isfile() or len(path.parts) != 1 or path.name not in allowed
-            or path.name in seen or entry.mode & 0o7133):
+            or path.name in seen or entry.uid != 0 or entry.gid != 0
+            or (entry.mode != 0o755 if path.name == "postinst" else entry.mode & 0o7133)):
             raise ValueError(f"unexpected control payload or package install hook: {entry.name}")
+        if path.name == "postinst":
+            expected = package_postinst()
+            if entry.size != len(expected) or tar.extractfile(entry).read() != expected:
+                raise ValueError("unexpected Debian postinst contents")
         seen.add(path.name)
-    if "control" not in seen:
-        raise ValueError("missing Debian control metadata")
+    if not {"control", "postinst"} <= seen:
+        raise ValueError("missing Debian control metadata or reviewed postinst")
 
 def verify_deb(deb):
     for option, validate in (("--ctrl-tarfile", verify_control_entries),
@@ -161,6 +178,7 @@ def build(deb, receipt, app, meow, destination, revision=None):
         member(archive, "data", data)
         with tarfile.open(control, "r:*") as tf:
             verify_control_entries(tf)
+        with tarfile.open(control, "r:*") as tf:
             fields = [ent for ent in tf if PurePosixPath(ent.name) == PurePosixPath("control") and ent.isfile()]
             if len(fields) != 1 or fields[0].size > 65536:
                 raise ValueError("missing or invalid Debian control metadata")
@@ -199,9 +217,12 @@ def build(deb, receipt, app, meow, destination, revision=None):
         doc.write_text(f"deb_sha256={receipt}\napp_commit={app}\nmeow_commit={meow}\n"
                        + "needed=" + " ".join(sorted(needed)) + "\n", encoding="ascii")
         dependency_list = " ".join("'" + p + "'" for p in sorted(deps))
+        install_hook = arch_install(package_postinst())
+        (work / "meow-verge-rev.install").write_bytes(install_hook)
         (work / "PKGBUILD").write_text(f"""pkgname=meow-verge-rev-bin
 pkgver={version}.r{revision + '.' if revision else ''}{app[:8]}
 pkgrel=1
+install=meow-verge-rev.install
 pkgdesc='Meow Verge Rev desktop client with its pinned Meow sidecar and opt-in service'
 arch=('aarch64')
 url='https://github.com/BryanHeBY/meow-verge-rev'
@@ -226,8 +247,12 @@ package() {{
             if "arch = aarch64\n" not in pkginfo or "pkgname = meow-verge-rev-bin\n" not in pkginfo:
                 raise ValueError("unexpected package identity")
             packaged = {PurePosixPath(e.name): e for e in tf}
-            if not files <= packaged.keys() or any(PurePosixPath(n) in packaged for n in (".INSTALL", ".CHANGELOG")):
-                raise ValueError("payload unexpectedly changed or install script appeared")
+            install = packaged.get(PurePosixPath(".INSTALL"))
+            if (not files <= packaged.keys() or PurePosixPath(".CHANGELOG") in packaged
+                or install is None or not install.isfile() or install.uid != 0 or install.gid != 0
+                or install.mode != 0o644 or install.size != len(install_hook)
+                or tf.extractfile(install).read() != install_hook):
+                raise ValueError("payload or reviewed Arch install script unexpectedly changed")
             for rel in files:
                 original = payload.joinpath(*rel.parts)
                 item = packaged[rel]

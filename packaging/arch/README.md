@@ -18,6 +18,12 @@ The Debian and Arch packages include the Linux service and its on-demand
 installer/uninstaller beside the app. The package manager does not register
 or start the service, install PolicyKit rules, or grant file capabilities.
 Service setup is a separate opt-in action requiring administrator approval.
+On upgrade, Debian's postinst and Arch's post_upgrade only refresh the
+approved copy of the packaged Meow core if this product's service has
+already been registered. They never enable, start, stop, or restart the
+service or a running core, and they leave other proxy installations alone.
+If core staging fails, the upgrade warns without uninstalling or restarting
+anything; repair via the app before the next explicit activation.
 Regular builds omit the helpers unless explicitly built and bundled.
 
 CI checks package ownership, permissions, and helper digests. Its Arch

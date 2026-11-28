@@ -5,7 +5,8 @@
     "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
-        "depends": ["openssl", "libayatana-appindicator3-1"]
+        "depends": ["openssl", "libayatana-appindicator3-1"],
+        "postInstallScript": "./packages/linux/meow-postinst.sh"
       },
       "rpm": {
         "depends": ["openssl", "libayatana-appindicator-gtk3"],
