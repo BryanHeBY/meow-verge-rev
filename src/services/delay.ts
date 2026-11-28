@@ -1,10 +1,4 @@
 import {
-  delayProxyByName,
-  healthcheckNodeInProvider,
-  type ProxyDelay,
-} from 'tauri-plugin-mihomo-api'
-
-import {
   memberDetails,
   providerNameOf,
   type InteractableProxyMember,
@@ -13,6 +7,8 @@ import {
 import { debugLog } from '@/utils/debug'
 import { classifyDelay, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 import { isValidUrl } from '@/utils/network'
+
+import { measureProxyDelay } from './cmds'
 
 export type DelaySnapshot = {
   of: (member: ResolvedProxyMember) => number
@@ -268,9 +264,7 @@ class DelayManager {
     timeout: number,
     providerName?: string,
   ) {
-    if (providerName)
-      return healthcheckNodeInProvider(providerName, name, url, timeout)
-    return delayProxyByName(name, url, timeout)
+    return measureProxyDelay(name, url, timeout, providerName ?? null)
   }
 
   /** A single test may notify immediately; a batch defers notification until it settles. */
@@ -309,19 +303,25 @@ class DelayManager {
       const url = this.getUrl(group)
       debugLog(`[DelayManager] 调用API测试延迟，代理: ${name}, URL: ${url}`)
 
-      const attempt = () =>
-        Promise.race([
-          this.unifiedDelayCheck(apiName, url, timeout, providerName),
-          new Promise<ProxyDelay>((resolve) => {
-            setTimeout(() => resolve({ delay: 0 }), timeout)
-          }),
-        ])
+      const attempt = async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([
+            this.unifiedDelayCheck(apiName, url, timeout, providerName),
+            new Promise<number>((resolve) => {
+              timer = setTimeout(() => resolve(0), timeout)
+            }),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      }
 
-      let result = await attempt()
-      // Retried once before anything is published, so a transient failure never surfaces.
-      if (classifyDelay(result.delay, timeout) === 'timeout') {
+      let delay = await attempt()
+      // Only an actual timeout is retried; non-timeout failures stay errors.
+      if (classifyDelay(delay, timeout) === 'timeout') {
         onRetry?.()
-        result = await attempt()
+        delay = await attempt()
       }
 
       const elapsedTime = Date.now() - startTime
@@ -329,14 +329,13 @@ class DelayManager {
         await new Promise((resolve) => setTimeout(resolve, 500 - elapsedTime))
       }
 
-      const delay = result.delay
       const elapsed = elapsedTime
       debugLog(`[DelayManager] 延迟测试完成，代理: ${name}, 结果: ${delay}ms`)
 
       return this.setDelay(name, group, delay, { elapsed })
-    } catch (error) {
+    } catch {
       await new Promise((resolve) => setTimeout(resolve, 500))
-      console.error(`[DelayManager] 延迟测试出错，代理: ${name}`, error)
+      debugLog('[DelayManager] Proxy latency test failed')
       const delay = 1e6 // error
       const elapsed = Date.now() - startTime
 

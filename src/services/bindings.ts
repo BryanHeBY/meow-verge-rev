@@ -57,6 +57,23 @@ export const commands = {
   getRuntimeConfig: () =>
     __TAURI_INVOKE<YamlMapping | null>('get_runtime_config'),
   getProxyView: () => __TAURI_INVOKE<ProxyViewV1_Serialize>('get_proxy_view'),
+  /**
+   *  The shared plugin's delay methods flatten any JSON HTTP failure to zero.
+   *  Preserve status at the app boundary while keeping its current Unix or
+   *  authenticated loopback controller context and the original time budget.
+   */
+  measureProxyDelay: (
+    proxyName: string,
+    testUrl: string,
+    timeout: number,
+    providerName: string | null,
+  ) =>
+    __TAURI_INVOKE<number>('measure_proxy_delay', {
+      proxyName,
+      testUrl,
+      timeout,
+      providerName,
+    }),
   getRuntimeYaml: () => __TAURI_INVOKE<string>('get_runtime_yaml'),
   getRuntimeLogs: () => __TAURI_INVOKE<RuntimeLogs>('get_runtime_logs'),
   getRuntimeProxyChainConfig: (proxyChainExitNode: string) =>
