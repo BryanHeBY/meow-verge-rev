@@ -22,10 +22,13 @@ timeout --kill-after=8s 100s unshare --mount --propagation private --net --ipc \
     "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$package" "$driver" "${binaries[@]}" <<'BASH'
 parent_mount=$1 parent_net=$2 package=$3 driver=$4
 shift 4
-set -euo pipefail
-test "$(readlink /proc/self/ns/mnt)" != "$parent_mount"
-test "$(readlink /proc/self/ns/net)" != "$parent_net"
-test "$(findmnt -n -o PROPAGATION /)" = private
+set -Eeuo pipefail
+trap 'printf "Native MVR GUI namespace setup failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+die() { printf "Native MVR GUI namespace setup: %s\n" "$*" >&2; exit 1; }
+[[ $(readlink /proc/self/ns/mnt) != "$parent_mount" ]] || die "mount namespace was not isolated"
+[[ $(readlink /proc/self/ns/net) != "$parent_net" ]] || die "network namespace was not isolated"
+root_propagation=$(findmnt -rn --first-only --mountpoint / -o PROPAGATION)
+[[ $root_propagation == private ]] || die "root propagation is '$root_propagation', expected private"
 
 # Keep all native install/runtime locations disposable. Do not use systemctl,
 # reach the host service, or run the service registration/uninstall branches.
@@ -38,7 +41,10 @@ mount -t overlay overlay -o lowerdir=/usr/bin,upperdir=/tmp/bin,workdir=/tmp/bin
 mount -t overlay overlay -o lowerdir=/etc,upperdir=/tmp/etc,workdir=/tmp/etc-work /etc
 for state in /run /var/lib /var/log; do
     mount -t tmpfs -o mode=755,nosuid,nodev tmpfs "$state"
-    test "$(findmnt -n --first-only -T "$state" -o FSTYPE,PROPAGATION)" = "tmpfs private"
+    state_type=$(findmnt -rn --first-only --mountpoint "$state" -o FSTYPE)
+    state_propagation=$(findmnt -rn --first-only --mountpoint "$state" -o PROPAGATION)
+    [[ $state_type == tmpfs && $state_propagation == private ]] ||
+        die "$state is '$state_type $state_propagation', expected private tmpfs"
 done
 for binary in "$@"; do
     install -m755 "$package/usr/bin/$binary" "/usr/bin/$binary"
