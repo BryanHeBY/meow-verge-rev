@@ -585,18 +585,13 @@ fn wait_for_service_ready() -> Result<(), Error> {
         let result = loop {
             if let Ok(response) = clash_verge_service_ipc::get_version().await
                 && response.code == 0
-                && response.data.is_some_and(|info| {
-                    info.supports_client(
-                        clash_verge_service_ipc::ProtocolVersion::current(),
-                        clash_verge_service_ipc::MIN_REQUIRED_SERVICE_REVISION,
-                    )
-                })
+                && response.data.is_some_and(|info| info.matches_bundled_helper())
             {
                 break Ok(());
             }
             if Instant::now() >= deadline {
                 break Err(anyhow::anyhow!(
-                    "service IPC did not become protocol-ready within {READY_TIMEOUT:?}"
+                    "the bundled service build did not become protocol-ready within {READY_TIMEOUT:?}"
                 ));
             }
             tokio::time::sleep(READY_INTERVAL).await;

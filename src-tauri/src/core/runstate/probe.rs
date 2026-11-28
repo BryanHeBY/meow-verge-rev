@@ -43,9 +43,10 @@ pub enum CurrentServiceProbe {
 pub fn classify_service_version_reply(reply: &ServiceVersionReply) -> ServiceVersionCheck {
     let client = ProtocolVersion::current();
     if reply.code == 0
-        && reply.protocol.as_ref().is_some_and(|info| {
-            info.build_version == SERVICE_VERSION && info.supports_client(client, MIN_REQUIRED_SERVICE_REVISION)
-        })
+        && reply
+            .protocol
+            .as_ref()
+            .is_some_and(ProtocolInfo::matches_bundled_helper)
     {
         return match &reply.core {
             Some(clash_verge_service_ipc::CoreAvailability::Ready) => ServiceVersionCheck::Ready,
@@ -131,6 +132,26 @@ mod tests {
             ServiceVersionCheck::Ready
         );
         assert_eq!(probe_outcome(&ready_reply()), CurrentServiceProbe::Ready);
+    }
+
+    #[test]
+    fn legacy_installed_helper_requires_explicit_reinstall_even_with_ready_core() {
+        assert_ne!(SERVICE_VERSION, "2.8.2");
+        let mut reply = ready_reply();
+        reply.protocol.as_mut().unwrap().build_version = "2.8.2".to_owned();
+        assert!(
+            reply
+                .protocol
+                .as_ref()
+                .unwrap()
+                .supports_client(ProtocolVersion::current(), MIN_REQUIRED_SERVICE_REVISION,)
+        );
+        let ServiceVersionCheck::NeedsReinstall(detail) = classify_service_version_reply(&reply) else {
+            panic!("legacy helper must not be accepted");
+        };
+        assert!(detail.contains("build 2.8.2") && detail.contains(SERVICE_VERSION));
+        assert!(detail.contains("Choose Reinstall"));
+        assert_eq!(probe_outcome(&reply), CurrentServiceProbe::VersionMismatch);
     }
 
     #[test]

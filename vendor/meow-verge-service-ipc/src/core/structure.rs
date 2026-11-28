@@ -56,6 +56,12 @@ impl ProtocolInfo {
             && client.revision >= self.min_client_revision
     }
 
+    /// Installed helper identity is independent of wire protocol revisions.
+    pub fn matches_bundled_helper(&self) -> bool {
+        self.build_version == crate::VERSION
+            && self.supports_client(ProtocolVersion::current(), crate::MIN_REQUIRED_SERVICE_REVISION)
+    }
+
     /// Whether this service supports in-place runtime staging.
     /// Unlike `supports_client`, this is a capability gate rather than a compatibility gate.
     pub const fn supports_runtime_staging(&self) -> bool {
@@ -504,10 +510,7 @@ pub struct InstallationStatus {
 
 impl InstallationStatus {
     pub fn satisfies(&self, requirements: &[CoreRequirement]) -> bool {
-        self.protocol.build_version == crate::VERSION
-            && self
-                .protocol
-                .supports_client(ProtocolVersion::current(), crate::MIN_REQUIRED_SERVICE_REVISION)
+        self.protocol.matches_bundled_helper()
             && !requirements.is_empty()
             && requirements.iter().all(|required| {
                 self.cores

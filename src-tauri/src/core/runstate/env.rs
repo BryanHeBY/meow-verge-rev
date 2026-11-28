@@ -49,12 +49,11 @@ impl RunStateEnv for RealEnv {
         }
         let response = clash_verge_service_ipc::get_version().await?;
         let core = if response.code == 0
-            && response.data.as_ref().is_some_and(|info| {
-                info.supports_client(
-                    clash_verge_service_ipc::ProtocolVersion::current(),
-                    clash_verge_service_ipc::MIN_REQUIRED_SERVICE_REVISION,
-                )
-            }) {
+            && response
+                .data
+                .as_ref()
+                .is_some_and(clash_verge_service_ipc::ProtocolInfo::matches_bundled_helper)
+        {
             let name = format!(
                 "{}{}",
                 crate::config::Config::verge().await.latest_arc().get_valid_clash_core(),
