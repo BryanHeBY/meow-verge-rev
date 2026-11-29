@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import resource
+import shlex
 import signal
 import socket
 import socketserver
@@ -179,6 +180,94 @@ def gui_fault_receipt(env):
         print("Arch GUI debugger: SIGSEGV families=" + ",".join(frames), file=sys.stderr)
 
 
+# Native Arch WebKitGTK control, with no Tauri code, service requests, network
+# navigation or app configuration. Keep the same display, sandbox and uid.
+_WEBKIT_CONTROL = r"""
+#include <gtk/gtk.h>
+#include <webkit2/webkit2.h>
+
+static int outcome = 22;
+
+static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+    (void)view;
+    (void)data;
+    if (event == WEBKIT_LOAD_FINISHED) {
+        outcome = 0;
+        gtk_main_quit();
+    }
+}
+
+static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason,
+                       gpointer data) {
+    (void)view;
+    (void)reason;
+    (void)data;
+    outcome = 21;
+    gtk_main_quit();
+}
+
+static gboolean expired(gpointer data) {
+    (void)data;
+    gtk_main_quit();
+    return G_SOURCE_REMOVE;
+}
+
+int main(int argc, char **argv) {
+    if (!gtk_init_check(&argc, &argv))
+        return 20;
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *view = webkit_web_view_new();
+    g_signal_connect(view, "load-changed", G_CALLBACK(loaded), NULL);
+    g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
+    gtk_container_add(GTK_CONTAINER(window), view);
+    gtk_widget_show_all(window);
+    g_timeout_add_seconds(5, expired, NULL);
+    webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), "<p>offline fixture</p>", NULL);
+    gtk_main();
+    return outcome;
+}
+"""
+
+
+def webkit_control_receipt(env):
+    if env.get("MVR_ARCH_FAULT_DIAGNOSTIC") != "1":
+        return
+    with tempfile.TemporaryDirectory(prefix="mvr-webkit-control-", dir=env["XDG_RUNTIME_DIR"]) as tmp:
+        source = Path(tmp) / "control.c"
+        binary = Path(tmp) / "control"
+        source.write_text(_WEBKIT_CONTROL)
+        try:
+            flags = subprocess.check_output(
+                ["/usr/bin/pkg-config", "--cflags", "--libs", "webkit2gtk-4.1"],
+                env=env, stderr=subprocess.DEVNULL, text=True, timeout=4)
+            built = subprocess.run(
+                ["/usr/bin/cc", str(source), "-o", str(binary), *shlex.split(flags)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            if built.returncode != 0:
+                print("Arch native WebKitGTK control: compile unavailable", file=sys.stderr)
+                return
+        except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            print("Arch native WebKitGTK control: prerequisites unavailable", file=sys.stderr)
+            return
+        try:
+            control = subprocess.Popen([str(binary)], env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=True)
+            try:
+                status = control.wait(timeout=9)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(control.pid, signal.SIGKILL)
+                control.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            print("Arch native WebKitGTK control: execution unavailable or timed out", file=sys.stderr)
+            return
+        outcome = {0: "offline-page-loaded", 20: "gtk-display-unavailable",
+                   21: "web-process-terminated", 22: "web-load-timeout",
+                   -signal.SIGSEGV: "sigsegv"}.get(status, "other-exit")
+        print(f"Arch native WebKitGTK control: outcome={outcome}; uid={os.geteuid()}", file=sys.stderr)
+
+
 @contextlib.contextmanager
 def diagnostic_gui_app(env):
     # Drain the pipe even if the application emits more than the sample limit.
@@ -208,6 +297,7 @@ def diagnostic_gui_app(env):
             print(f"Arch direct GUI diagnostic: exit={code}; sampled={bool(sample)}; "
                   f"categories={','.join(labels) or 'unclassified'}", file=sys.stderr)
             if status == -signal.SIGSEGV:
+                webkit_control_receipt(env)
                 gui_fault_receipt(env)
             raise
 
