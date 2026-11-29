@@ -2,7 +2,7 @@ import {
   ComputerRounded,
   TroubleshootRounded,
   HelpOutlineRounded,
-  SvgIconComponent,
+  type SvgIconComponent,
 } from '@mui/icons-material'
 import {
   Box,

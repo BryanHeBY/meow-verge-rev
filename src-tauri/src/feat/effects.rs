@@ -28,7 +28,7 @@ macro_rules! select_field {
     };
     ($effects:ident, $field:ident, Tun) => {
         select_field!($effects, $field, [ClashConfig, TrayMenu, TrayTooltip, TrayIcon]);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if *$field == Some(true) { $effects.insert(Effect::RestartCore); }
     };
 }
@@ -222,7 +222,7 @@ mod tests {
         }
 
         let tun = verge_patch(|p| p.enable_tun_mode = Some(true));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         assert_eq!(
             verge_effects(&tun),
             [
@@ -235,7 +235,7 @@ mod tests {
             .into_iter()
             .collect::<Effects>()
         );
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         assert_eq!(
             verge_effects(&tun),
             [

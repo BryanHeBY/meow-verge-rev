@@ -107,6 +107,13 @@ export const TunServiceControls = ({
   })
 
   if (!availability.visible) return null
+  if (platform === 'windows' && !isLoading && runState?.service === 'unavailable') {
+    return (
+      <Alert severity="info">
+        {t('settings.sections.proxyControl.tooltips.windowsTunPackageRequired')}
+      </Alert>
+    )
+  }
 
   const presentation = nativeTunPresentation(
     platform,

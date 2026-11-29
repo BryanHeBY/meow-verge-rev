@@ -462,6 +462,7 @@ export const translationKeys = [
   'settings.sections.proxyControl.bootCore.recovering',
   'settings.sections.proxyControl.bootCore.recoveredUnmanaged',
   'settings.sections.proxyControl.bootCore.unavailable',
+  'settings.sections.proxyControl.tooltips.windowsTunPackageRequired',
   'settings.sections.proxyControl.tooltips.systemProxy',
   'settings.sections.proxyControl.tooltips.tunMode',
   'settings.sections.proxyControl.tooltips.tunUnavailable',

@@ -38,6 +38,7 @@
         "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
       },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "Enable to modify the operating system's proxy settings. If enabling fails, modify the operating system's proxy settings manually",
         "tunMode": "Tun (Virtual NIC) mode: Captures all system traffic, when enabled, there is no need to enable system proxy.",
         "tunUnavailable": "TUN requires Service Mode or Admin Mode"
