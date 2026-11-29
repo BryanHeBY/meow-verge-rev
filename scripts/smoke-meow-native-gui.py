@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pwd
 import queue
+import re
 import resource
 import shlex
 import shutil
@@ -209,12 +210,15 @@ static void phase(const char *label) {
 _WEBKIT_DLOPEN = _NATIVE_PHASE + r"""
 #include <dlfcn.h>
 #include <gtk/gtk.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
     phase("main");
     if (!gtk_init_check(&argc, &argv))
         return 20;
     phase("gtk-ready");
+    if (argc == 2 && strcmp(argv[1], "--gtk-only") == 0)
+        return 0;
     void *handle = dlopen("libwebkit2gtk-4.1.so.0", RTLD_NOW | RTLD_LOCAL);
     if (handle == NULL)
         return 25;
@@ -341,9 +345,28 @@ int main(int argc, char **argv) {
 """
 
 
+def native_arch_versions(env):
+    packages = ("gtk3", "webkit2gtk-4.1", "glibc")
+    try:
+        raw = subprocess.check_output(["/usr/bin/pacman", "-Q", *packages],
+                                      env=env, stderr=subprocess.DEVNULL, timeout=4).decode("ascii")
+        versions = dict(line.split() for line in raw.splitlines())
+        if set(versions) != set(packages) or not all(
+                re.fullmatch(r"[A-Za-z0-9.+:_-]{1,64}", value) for value in versions.values()):
+            raise ValueError("unexpected version receipt")
+    except (OSError, ValueError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        print("Arch native WebKit versions: unavailable", file=sys.stderr)
+        return
+    if os.uname().machine == "aarch64":
+        version_line = " ".join(f"{name}={versions[name]}" for name in packages)
+        print(f"Arch native WebKit versions: arch=aarch64 page-size={os.sysconf('SC_PAGE_SIZE')} "
+              f"{version_line}", file=sys.stderr)
+
+
 def webkit_control_receipt(env):
     if env.get("MVR_ARCH_FAULT_DIAGNOSTIC") != "1":
         return
+    native_arch_versions(env)
     with tempfile.TemporaryDirectory(prefix="mvr-webkit-control-", dir="/tmp") as tmp:
         source = Path(tmp) / "control.c"
         binary = Path(tmp) / "control"
@@ -372,11 +395,12 @@ def webkit_control_receipt(env):
                 ["/usr/bin/cc", str(loader_source), "-o", str(loader_binary),
                  *shlex.split(gtk), "-ldl"], env=env, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, timeout=10, check=True)
-            status, phase = run_webkit_control(loader_binary, env, None, False)
-            result = {0: "loaded", 20: "gtk-unavailable", 25: "dlopen-rejected",
-                      -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
-            print(f"Arch GTK-only WebKit dlopen control: outcome={result}; phase={phase}",
-                  file=sys.stderr)
+            for variant, args in (("gtk-only", ("--gtk-only",)), ("webkit-dlopen", ())):
+                status, phase = run_webkit_control(loader_binary, env, None, False, *args)
+                result = {0: "passed", 20: "gtk-unavailable", 25: "dlopen-rejected",
+                          -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
+                print(f"Arch loader control: variant={variant}; outcome={result}; phase={phase}",
+                      file=sys.stderr)
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             print("Arch GTK-only WebKit dlopen control: prerequisites unavailable", file=sys.stderr)
         try:
@@ -440,14 +464,14 @@ def diagnostic_session(args):
         process.wait(timeout=3)
 
 
-def run_webkit_control(binary, env, identity, session_bus):
+def run_webkit_control(binary, env, identity, session_bus, *args):
     with private_desktop_case(env, identity, session_bus) as (root, launch, desktop, local_binary):
         shutil.copy2(binary, local_binary)
         if identity:
             os.chown(local_binary, identity.pw_uid, identity.pw_gid)
             os.chown(root, identity.pw_uid, identity.pw_gid)
         try:
-            with diagnostic_session([*launch, str(local_binary)]) as process:
+            with diagnostic_session([*launch, str(local_binary), *args]) as process:
                 status = process.wait(timeout=9)
                 # runuser/dbus-run-session return shell-form status for some
                 # inferior signals; preserve the comparator's fixed receipt.
