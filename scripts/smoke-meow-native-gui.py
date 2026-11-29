@@ -186,15 +186,55 @@ _WEBKIT_CONTROL = r"""
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
-static int outcome = 22;
+enum load_event { COMMITTED, FINISHED, FAILED, TERMINATED };
+struct load_state { gboolean committed; int outcome; };
+static struct load_state state = { FALSE, 22 };
+
+static void advance(struct load_state *current, enum load_event event) {
+    if (current->outcome != 22)
+        return;
+    switch (event) {
+    case COMMITTED: current->committed = TRUE; break;
+    case FINISHED: if (current->committed) current->outcome = 0; break;
+    case FAILED: current->outcome = 23; break;
+    case TERMINATED: current->outcome = 21; break;
+    }
+}
+
+static gboolean check_transitions(void) {
+    struct load_state good = { FALSE, 22 }, failed = { FALSE, 22 };
+    struct load_state uncommitted = { FALSE, 22 };
+    advance(&good, COMMITTED);
+    advance(&good, FINISHED);
+    advance(&failed, COMMITTED);
+    advance(&failed, FAILED);
+    advance(&failed, FINISHED);
+    advance(&uncommitted, FINISHED);
+    return good.outcome == 0 && failed.outcome == 23 && uncommitted.outcome == 22;
+}
 
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)view;
     (void)data;
+    if (event == WEBKIT_LOAD_COMMITTED)
+        advance(&state, COMMITTED);
     if (event == WEBKIT_LOAD_FINISHED) {
-        outcome = 0;
-        gtk_main_quit();
+        advance(&state, FINISHED);
+        if (state.outcome == 0)
+            gtk_main_quit();
     }
+}
+
+static gboolean failed(WebKitWebView *view, WebKitLoadEvent event,
+                       const char *uri, GError *error, gpointer data) {
+    (void)view;
+    (void)event;
+    (void)uri;
+    (void)error;
+    (void)data;
+    advance(&state, FAILED);
+    gtk_main_quit();
+    return TRUE;
 }
 
 static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason,
@@ -202,7 +242,7 @@ static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason re
     (void)view;
     (void)reason;
     (void)data;
-    outcome = 21;
+    advance(&state, TERMINATED);
     gtk_main_quit();
 }
 
@@ -213,18 +253,21 @@ static gboolean expired(gpointer data) {
 }
 
 int main(int argc, char **argv) {
+    if (!check_transitions())
+        return 24;
     if (!gtk_init_check(&argc, &argv))
         return 20;
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     GtkWidget *view = webkit_web_view_new();
     g_signal_connect(view, "load-changed", G_CALLBACK(loaded), NULL);
+    g_signal_connect(view, "load-failed", G_CALLBACK(failed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);
     gtk_widget_show_all(window);
     g_timeout_add_seconds(5, expired, NULL);
     webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), "<p>offline fixture</p>", NULL);
     gtk_main();
-    return outcome;
+    return state.outcome;
 }
 """
 
@@ -264,6 +307,7 @@ def webkit_control_receipt(env):
             return
         outcome = {0: "offline-page-loaded", 20: "gtk-display-unavailable",
                    21: "web-process-terminated", 22: "web-load-timeout",
+                   23: "web-load-failed", 24: "invalid-control-transitions",
                    -signal.SIGSEGV: "sigsegv"}.get(status, "other-exit")
         print(f"Arch native WebKitGTK control: outcome={outcome}; uid={os.geteuid()}", file=sys.stderr)
 
