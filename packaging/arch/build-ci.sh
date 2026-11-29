@@ -168,6 +168,20 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
             mount -t proc -o nodev,noexec,nosuid proc "$1/proc"
             mount -t tmpfs -o mode=755,nodev,nosuid tmpfs "$1/run"
             mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs "$1/tmp"
+            # WebKit needs a minimal desktop device tree. Provide only
+            # private kernel pseudo-devices and shared memory, never host /dev.
+            [[ -d $1/dev && ! -L $1/dev ]]
+            ! mountpoint -q -- "$1/dev"
+            mount -t tmpfs -o mode=755,nosuid,noexec,size=8m tmpfs "$1/dev"
+            mknod -m666 "$1/dev/null" c 1 3
+            mknod -m666 "$1/dev/zero" c 1 5
+            mknod -m666 "$1/dev/random" c 1 8
+            mknod -m666 "$1/dev/urandom" c 1 9
+            mkdir -m1777 "$1/dev/shm"
+            mount -t tmpfs -o mode=1777,nosuid,nodev,size=128m tmpfs "$1/dev/shm"
+            [[ $(findmnt -rn --first-only --mountpoint "$1/dev" -o FSTYPE,PROPAGATION) == "tmpfs private" ]]
+            [[ $(findmnt -rn --first-only --mountpoint "$1/dev/shm" -o FSTYPE,PROPAGATION) == "tmpfs private" ]]
+            [[ $(stat -c "%a" "$1/dev/shm") == 1777 && ! -e $1/dev/net && ! -e $1/dev/dri ]]
             for tree in usr etc var; do
                 mkdir "$1/tmp/upper-$tree" "$1/tmp/work-$tree"
                 mount -t overlay overlay -o "lowerdir=$1/$tree,upperdir=$1/tmp/upper-$tree,workdir=$1/tmp/work-$tree" "$1/$tree"
