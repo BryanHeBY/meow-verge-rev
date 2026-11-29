@@ -170,6 +170,7 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
     done
     sudo install -m644 "$repo/vendor/meow-verge-service-ipc/resources/systemd_service_unit.tmpl" \
         "$root/ci-meow/systemd_service_unit.tmpl"
+    upgrade_namespace() {
     sudo timeout --kill-after=8s 150s unshare --mount --propagation private \
         --pid --ipc --net --fork --kill-child -- \
         bash -euc '
@@ -217,8 +218,22 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
             : > "$1/run/mvr-upgrade-fixture"
             exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8 MVR_ARCH_FAULT_DIAGNOSTIC="$5" \
                 /usr/bin/bash /ci-meow/smoke-meow-package-upgrade.sh arch "$2" "$4" /ci-meow/systemd_service_unit.tmpl
-        ' -- "$root" "$inside" "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$arch_fault_diagnostic" \
-        | tee "$out/ARCH_UPGRADE_RECEIPT"
+        ' -- "$root" "$inside" "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$1"
+    }
+    if [[ $arch_fault_diagnostic == 1 ]]; then
+        # Reuse the same prepared root/package/runtime, not a rolling mirror
+        # from an older run. Each half gets clean overlays and namespaces.
+        baseline="$out/ARCH_UPGRADE_BASELINE"
+        if upgrade_namespace 0 2>&1 | tee "$baseline"; then
+            echo "Arch diagnostic sparse-device baseline: GUI passed"
+        else
+            grep -Eq '^package_upgrade=arch .* old_process_retained=yes$' "$baseline" &&
+            grep -Fq 'Arch direct GUI diagnostic: exit=-11;' "$baseline" ||
+                fail "baseline fell outside the known upgrade-success/GUI-crash condition"
+            echo "Arch diagnostic sparse-device baseline: known GUI SIGSEGV"
+        fi
+    fi
+    upgrade_namespace "$arch_fault_diagnostic" | tee "$out/ARCH_UPGRADE_RECEIPT"
 fi
 if isolated --check-isolation; then
     echo 'Running the isolated, opt-in service lifecycle rehearsal'
