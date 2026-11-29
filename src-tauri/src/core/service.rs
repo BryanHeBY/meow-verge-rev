@@ -377,7 +377,7 @@ pub(crate) fn privileged_service_supported() -> bool {
         use clash_verge_service_ipc::linux_package;
         current_exe().is_ok_and(|path| path == Path::new(linux_package::APP)) && linux_package::binaries_are_trusted()
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "windows-native-tun"))]
     {
         windows_service_package_is_trusted()
     }
@@ -387,7 +387,7 @@ pub(crate) fn privileged_service_supported() -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "windows-native-tun"))]
 fn windows_service_package_is_trusted() -> bool {
     let (Ok(app), Ok(service)) = (current_exe(), dirs::service_path()) else {
         return false;
@@ -406,7 +406,7 @@ fn windows_service_package_is_trusted() -> bool {
     .all(|path| trusted_windows_package_file(&path))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "windows-native-tun"))]
 fn trusted_windows_package_file(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt as _;
 
@@ -426,7 +426,7 @@ fn trusted_windows_package_file(path: &Path) -> bool {
     clash_verge_service_ipc::require_trusted_core_source(path).is_ok()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "windows-native-tun"))]
 #[test]
 fn windows_native_service_rejects_untrusted_files_before_elevation() {
     assert!(!trusted_windows_package_file(Path::new(
@@ -436,6 +436,12 @@ fn windows_native_service_rejects_untrusted_files_before_elevation() {
         &std::env::temp_dir().join("nonexistent-meow-verge-helper.exe")
     ));
     assert!(!trusted_windows_package_file(&std::env::temp_dir()));
+}
+
+#[cfg(all(windows, not(feature = "windows-native-tun")))]
+#[test]
+fn standard_windows_edition_never_exposes_the_privileged_service() {
+    assert!(!privileged_service_supported());
 }
 
 pub struct ServiceManager;
