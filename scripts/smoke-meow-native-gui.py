@@ -61,6 +61,55 @@ def child(*args, **kwargs):
                 process.wait(timeout=4)
 
 
+# Output classification only: never emit raw output, environment, local paths,
+# the test configuration, or arbitrary dynamic text from any child process.
+_GUI_DIAGNOSTIC_TOKENS = {
+    "loader-library": (b"error while loading shared libraries", b"cannot open shared object file"),
+    "sandbox-userns": (b"bwrap", b"failed to unshare", b"creating new namespace failed",
+                       b"no permissions to create a new namespace"),
+    "webkit-initialization": (b"webkitwebprocess", b"web process crashed", b"webkitwebview"),
+    "display-initialization": (b"cannot open display", b"failed to open display", b"failed to initialize gtk"),
+    "graphics-initialization": (b"egl_bad", b"failed to load driver", b"failed to create gbm"),
+    "dbus-unavailable": (b"d-bus", b"dbus"),
+    "app-panic": (b"panicked at", b"fatal runtime error"),
+}
+
+
+def gui_diagnostic_labels(output):
+    output = output.lower()
+    return [label for label, tokens in _GUI_DIAGNOSTIC_TOKENS.items()
+            if any(token in output for token in tokens)]
+
+
+@contextlib.contextmanager
+def diagnostic_gui_app(env):
+    # Drain the pipe even if the application emits more than the sample limit.
+    # Keep only the first 16 KiB; report categories (not snippets) on failure.
+    sample = bytearray()
+    with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.PIPE,
+               stderr=subprocess.STDOUT) as app:
+        def drain():
+            while chunk := app.stdout.read1(4096):
+                remaining = 16384 - len(sample)
+                if remaining > 0:
+                    sample.extend(chunk[:remaining])
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            yield app
+        except (AssertionError, OSError, subprocess.TimeoutExpired):
+            # Process exit normally closes its pipe. A descendant retaining the
+            # writer never keeps the fixture waiting for diagnostics.
+            reader.join(timeout=0.25)
+            labels = gui_diagnostic_labels(bytes(sample))
+            status = app.poll()
+            code = "running" if status is None else str(status)
+            print(f"Arch direct GUI diagnostic: exit={code}; sampled={bool(sample)}; "
+                  f"categories={','.join(labels) or 'unclassified'}", file=sys.stderr)
+            raise
+
+
 class DNS(socketserver.BaseRequestHandler):
     def handle(self):
         packet, sock = self.request
@@ -239,8 +288,7 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                 child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as service:
             eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
             if direct_window:
-                with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL) as app:
+                with diagnostic_gui_app(env) as app:
                     def visible_app():
                         if app.poll() is not None:
                             raise AssertionError("packaged app exited before mapping a window")
