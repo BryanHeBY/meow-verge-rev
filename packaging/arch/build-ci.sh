@@ -10,10 +10,24 @@ repo=$(git rev-parse --show-toplevel)
 [[ $(git -C "$repo" rev-parse HEAD) == "$GITHUB_SHA" ]]
 PYTHONDONTWRITEBYTECODE=1 python3 "$repo/packaging/arch/test_install_hooks.py"
 input=$(realpath -- "${1:?expected Actions artifact directory}")
-core=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-rs")
-[[ $(cat "$input/APP_COMMIT") == "$GITHUB_SHA" ]]
+producer_ref=$GITHUB_SHA
+if [[ $# == 2 && $2 == --diagnostic-producer ]]; then
+    [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REPOSITORY" == BryanHeBY/meow-verge-rev &&
+       "$GITHUB_REF" == refs/heads/ci/mvr-arch-gui-diagnostic ]] ||
+        fail "prior package allowed only on the owner's diagnostic ref"
+    producer_ref=c9f6e63b4f1929a0f2df5f27a9eea467fcb9bc63
+    git merge-base --is-ancestor "$producer_ref" "$GITHUB_SHA"
+    git diff --quiet "$producer_ref" "$GITHUB_SHA" -- . \
+        ':(exclude).github/workflows/meow-arch-gui-diagnostic.yml' \
+        ':(exclude)packaging/arch/build-ci.sh' ':(exclude)scripts/smoke-meow-native-gui.py' ||
+        fail "diagnostic ref changed package producer sources"
+elif [[ $# != 1 ]]; then
+    fail "unexpected artifact arguments"
+fi
+core=$(git -C "$repo" rev-parse "$producer_ref:vendor/meow-rs")
+[[ $(cat "$input/APP_COMMIT") == "$producer_ref" ]]
 [[ $(cat "$input/MEOW_COMMIT") == "$core" ]]
-service_source=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-verge-service-ipc")
+service_source=$(git -C "$repo" rev-parse "$producer_ref:vendor/meow-verge-service-ipc")
 [[ $(cat "$input/LINUX_SERVICE_SOURCE") == "$service_source" ]]
 shopt -s nullglob
 packages=("$input"/*.deb)
@@ -94,7 +108,7 @@ sudo install -m644 "$repo/packaging/arch/repack.py" "$root/build/repack.py"
 sudo install -m644 "$repo/src-tauri/packages/linux/meow-postinst.sh" "$root/build/meow-postinst.sh"
 archrun install -d -o builder -g builder /build/output
 archrun runuser -u builder -- env LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$epoch" \
-    python /build/repack.py /build/source.deb "$expected" "$GITHUB_SHA" "$core" /build/output \
+    python /build/repack.py /build/source.deb "$expected" "$producer_ref" "$core" /build/output \
     --revision "$revision"
 
 built=("$root"/build/output/meow-verge-rev-bin-*-aarch64.pkg.tar.zst)
@@ -198,5 +212,8 @@ cp -- "$input/LINUX_SERVICE_SHA256SUMS" "$out/"
 
 sudo install -m644 -o "$(id -u)" -g "$(id -g)" "${built[0]}" "$out/$package"
 printf 'app_commit=%s\nmeow_commit=%s\nservice_source_tree=%s\ndeb_sha256=%s\narch_rootfs_sha256=%s\n' \
-    "$GITHUB_SHA" "$core" "$service_source" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
+    "$producer_ref" "$core" "$service_source" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
+if [[ $producer_ref != "$GITHUB_SHA" ]]; then
+    printf 'diagnostic_recipe_commit=%s\n' "$GITHUB_SHA" >> "$out/BUILD-INFO.txt"
+fi
 (cd "$out" && sha256sum "$package" >SHA256SUMS)

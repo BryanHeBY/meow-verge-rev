@@ -1,0 +1,97 @@
+name: Arch GUI fixture diagnostic (pinned previous producer)
+
+on:
+  push:
+    branches: ['ci/mvr-arch-gui-diagnostic']
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: mvr-arch-gui-diagnostic
+  cancel-in-progress: true
+
+jobs:
+  arch-diagnostic:
+    if: github.repository == 'BryanHeBY/meow-verge-rev'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify fixed producer and recover its diagnostic input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=BryanHeBY/meow-verge-rev
+          producer=c9f6e63b4f1929a0f2df5f27a9eea467fcb9bc63
+          run=46202490442
+          artifact=15286328607
+          digest=bc488f5bc41f1c2ed2c9b6263e9f766d1a49ea24b3cf956136012269dd0fc443
+          gh api "/repos/$repo/actions/runs/$run" | jq -e \
+            --arg sha "$producer" --arg repo "$repo" \
+            '.head_sha == $sha and .repository.full_name == $repo and .status == "completed" and .path == ".github/workflows/meow-arm64-dev.yml"'
+          gh api "/repos/$repo/actions/runs/$run/jobs" | jq -e \
+            'any(.jobs[]; .id == 141157621862 and .name == "arm64" and .conclusion == "success")'
+          gh api "/repos/$repo/actions/artifacts/$artifact" | jq -e \
+            --arg sha "$producer" --arg digest "sha256:$digest" --argjson run "$run" \
+            '.name == "meow-verge-rev-linux-arm64-dev" and .expired == false
+             and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha'
+          archive=$(mktemp "$RUNNER_TEMP/mvr-verified.XXXXXXXX")
+          trap 'rm -f -- "$archive"' EXIT
+          gh api "/repos/$repo/actions/artifacts/$artifact/zip" > "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+          python3 - "$archive" "$RUNNER_TEMP/mvr-arm64-diagnostic-input" <<'PY'
+          import re
+          import shutil
+          import stat
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          required = {"APP_COMMIT", "MEOW_COMMIT", "LINUX_SERVICE_SOURCE",
+                      "LINUX_SERVICE_SHA256SUMS", "SHA256SUMS"}
+          output = Path(sys.argv[2])
+          output.mkdir(mode=0o700)
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.infolist()
+              names = {entry.filename for entry in entries}
+              if len(entries) > 16 or len(entries) != len(names):
+                  raise SystemExit("unexpected diagnostic ZIP entry count or duplicate")
+              if not all(re.fullmatch(r"[A-Za-z0-9_.+%-]+", name) and name not in {".", ".."}
+                         for name in names):
+                  raise SystemExit("unsafe diagnostic ZIP entry")
+              packages = {name for name in names if name.endswith(".deb")}
+              if not required <= names or len(packages) != 1:
+                  raise SystemExit("missing fixed producer receipts or package")
+              for entry in entries:
+                  if entry.filename not in required | packages:
+                      continue
+                  mode = stat.S_IFMT(entry.external_attr >> 16)
+                  maximum = 200 * 1024 * 1024 if entry.filename in packages else 16 * 1024
+                  if entry.is_dir() or mode not in {0, stat.S_IFREG} or not 0 < entry.file_size <= maximum:
+                      raise SystemExit("invalid diagnostic ZIP payload")
+                  with archive.open(entry) as source, (output / entry.filename).open("xb") as dest:
+                      shutil.copyfileobj(source, dest, length=64 * 1024)
+          PY
+
+      # No token is passed to the package build or private chroot/GUI.
+      - name: Rehearse the exact old payload using the current diagnostic recipe
+        env:
+          MVR_UPGRADE_SMOKE: '1'
+        run: bash packaging/arch/build-ci.sh "$RUNNER_TEMP/mvr-arm64-diagnostic-input" --diagnostic-producer
+
+      - name: Require native Arch upgrade receipt (diagnostics only, not release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/mvr-arch-artifact/ARCH_UPGRADE_RECEIPT"
+          grep -Eq '^package_upgrade=arch .* old_process_retained=yes$' "$receipt"
+          grep -Eq '^launched_sha256=[a-f0-9]{64} service_mode=yes private_version=yes$' "$receipt"
+          grep -Fx "diagnostic_recipe_commit=$GITHUB_SHA" "$RUNNER_TEMP/mvr-arch-artifact/BUILD-INFO.txt"
