@@ -50,12 +50,19 @@ def generate(resvg, *, tray_only=False):
             run("magick", *(str(p) for p in scaled(base, sizes, "app")), str(ICONS / "icon.ico"))
 
         paths = ET.parse(SOURCE).getroot().find("svg:g", NS).findall("svg:path", NS)
-        outline, ears, face = (paths[i].attrib["d"] for i in (1, 2, 3))
+        outline, face = (paths[i].attrib["d"] for i in (1, 3))
         geometry = f"{outline} {face}"
+        ear = ("M2.2 10.3 C2.03 8.23 2.48 5.29 3.45 3.65 C4.10 2.60 5.30 3.10 "
+               "6.45 4.15 L8.75 6.23 C6.34 7.20 4.03 8.64 2.2 10.3 Z")
+        stripes = (
+            'M8.50 5.15 L10.50 5.12 C10.58 6.49 11.02 9.76 10.52 10.15 C10.05 10.45 9.01 7.35 8.50 5.15 Z'
+            'M11.09 5.0 L12.91 5.0 C12.77 6.87 12.52 10.38 12.02 10.64 C11.49 10.87 11.24 6.89 11.09 5.0 Z'
+            'M13.50 5.12 L15.50 5.15 C14.99 7.35 13.95 10.45 13.48 10.15 C12.98 9.76 13.42 6.49 13.50 5.12 Z'
+        )
         cat_colors = {
-            "tray-icon": ("#9BDEFF", "#419FE9", "#2669C7", "#0E3772"),
-            "tray-icon-sys": ("#FFF3A6", "#FFD143", "#E3A21B", "#795015"),
-            "tray-icon-tun": ("#E3F9A4", "#9BE345", "#40C85A", "#246038"),
+            "tray-icon": ("#9BDEFF", "#419FE9", "#2669C7", "#0E3772", "#14518E", "#D1F3FF", "#5AB2F4"),
+            "tray-icon-sys": ("#FFF3A6", "#FFD143", "#E3A21B", "#795015", "#9A5A05", "#FFFAC7", "#FFC842"),
+            "tray-icon-tun": ("#E3F9A4", "#9BE345", "#40C85A", "#246038", "#347229", "#F1FFD1", "#9AE44A"),
         }
         round_colors = {
             "tray-icon-round": ("#50B9FB", "#236BC9"),
@@ -79,13 +86,27 @@ def generate(resvg, *, tray_only=False):
         cat_icons = {
             name: ('<defs><radialGradient id="coat" cx=".31" cy=".14" r=".94">'
                    f'<stop stop-color="{high}"/><stop offset=".54" stop-color="{mid}"/>'
-                   f'<stop offset="1" stop-color="{dark}"/></radialGradient></defs>'
+                   f'<stop offset="1" stop-color="{dark}"/></radialGradient>'
+                   f'<clipPath id="head"><path d="{outline}"/></clipPath>'
+                   '<linearGradient id="rim" x1="0" y1="0" x2=".62" y2="1">'
+                   f'<stop stop-color="{rim_hi}"/><stop offset=".48" stop-color="{rim_mid}"/>'
+                   f'<stop offset="1" stop-color="{rim_mid}" stop-opacity=".16"/></linearGradient>'
+                   '<linearGradient id="inset" x2="0" y2="1">'
+                   f'<stop stop-color="{shadow}" stop-opacity=".86"/>'
+                   f'<stop offset="1" stop-color="{shadow}" stop-opacity=".66"/></linearGradient>'
+                   '<linearGradient id="tabby" x2="0" y2="1">'
+                   f'<stop stop-color="{mark}" stop-opacity=".50"/>'
+                   f'<stop offset="1" stop-color="{mark}" stop-opacity=".28"/></linearGradient></defs>'
                    '<g transform="translate(-.60 -.8) scale(1.05)">'
                    f'<path d="{outline}" fill="url(#coat)" stroke="{dark}" '
                    'stroke-width=".22" stroke-linejoin="round"/>'
-                   f'<path d="{ears}" fill="{shadow}" opacity=".46"/>'
+                    '<g clip-path="url(#head)"><g id="inner-ear">'
+                   f'<path d="{ear}" transform="translate(.24 .32) scale(.96)" fill="url(#rim)"/>'
+                   f'<path d="{ear}" transform="translate(1.83 2.11) scale(.62)" fill="url(#inset)"/>'
+                   '</g><use href="#inner-ear" transform="translate(24 0) scale(-1 1)"/>'
+                   f'<path d="{stripes}" fill="url(#tabby)"/></g>'
                    f'<path d="{face}" fill="#000000"/></g>')
-            for name, (high, mid, dark, shadow) in cat_colors.items()
+            for name, (high, mid, dark, shadow, mark, rim_hi, rim_mid) in cat_colors.items()
         }
         variants = cat_icons | round_icons
         if not tray_only:
