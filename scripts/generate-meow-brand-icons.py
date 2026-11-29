@@ -18,6 +18,33 @@ def run(*command):
     subprocess.run(command, check=True)
 
 
+def generate_windows_tray_icons():
+    """Fit transparent cat artwork to the small Windows notification slot."""
+    # Take the most detailed original ICO frame; keep the exact same colors
+    # and proportions. Center the cropped silhouette instead of carrying the
+    # shared menu-bar padding through Explorer's icon resampling.
+    names = ("tray-icon", "tray-icon-sys", "tray-icon-tun")
+    with tempfile.TemporaryDirectory(prefix="verge-windows-tray-") as temporary:
+        work = Path(temporary)
+        for name in names:
+            source = ICONS / f"{name}.ico"
+            data = source.read_bytes()
+            count = struct.unpack_from("<H", data, 4)[0]
+            frame = max(range(count), key=lambda i: (data[6 + i * 16] or 256))
+            cropped = work / f"{name}.png"
+            run("magick", f"{source}[{frame}]", "-trim", "+repage", "-strip",
+                f"PNG32:{cropped}")
+            frames = []
+            for size in (16, 20, 24, 32, 40, 48, 64):
+                target = work / f"{name}-{size}.png"
+                run("magick", str(cropped), "-filter", "Lanczos", "-resize",
+                    f"{size}x{size}", "-background", "none", "-gravity", "center",
+                    "-extent", f"{size}x{size}", "-strip", f"PNG32:{target}")
+                frames.append(target)
+            run("magick", *(str(frame) for frame in frames),
+                str(ICONS / f"{name}-windows.ico"))
+
+
 def generate(resvg, *, tray_only=False):
     with tempfile.TemporaryDirectory(prefix="verge-icons-") as temporary:
         work = Path(temporary)
@@ -129,10 +156,16 @@ def generate(resvg, *, tray_only=False):
             frames = scaled(png, sizes, name)
             run("magick", *(str(p) for p in frames), str(ICONS / f"{name}.ico"))
 
+    generate_windows_tray_icons()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resvg", default="resvg", help="path to resvg CLI")
     parser.add_argument("--tray-only", action="store_true", help="regenerate only the colored tray ICOs")
+    parser.add_argument("--windows-tray-only", action="store_true",
+                        help="regenerate Windows tray ICOs from the standard colored tray ICOs")
     args = parser.parse_args()
-    generate(args.resvg, tray_only=args.tray_only)
+    if args.windows_tray_only:
+        generate_windows_tray_icons()
+    else:
+        generate(args.resvg, tray_only=args.tray_only)

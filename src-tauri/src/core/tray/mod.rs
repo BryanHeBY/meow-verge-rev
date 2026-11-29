@@ -126,6 +126,19 @@ impl TrayState {
         #[cfg(not(target_os = "macos"))]
         let _ = verge;
 
+        #[cfg(target_os = "windows")]
+        {
+            (
+                false,
+                match kind {
+                    IconKind::Common => Cow::Borrowed(include_bytes!("../../../icons/tray-icon-windows.ico")),
+                    IconKind::SysProxy => Cow::Borrowed(include_bytes!("../../../icons/tray-icon-sys-windows.ico")),
+                    IconKind::Tun => Cow::Borrowed(include_bytes!("../../../icons/tray-icon-tun-windows.ico")),
+                },
+            )
+        }
+
+        #[cfg(not(target_os = "windows"))]
         (
             false,
             match kind {
