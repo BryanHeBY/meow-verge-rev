@@ -11,10 +11,12 @@ repo=$(git rev-parse --show-toplevel)
 PYTHONDONTWRITEBYTECODE=1 python3 "$repo/packaging/arch/test_install_hooks.py"
 input=$(realpath -- "${1:?expected Actions artifact directory}")
 producer_ref=$GITHUB_SHA
+arch_fault_diagnostic=0
 if [[ $# == 2 && $2 == --diagnostic-producer ]]; then
     [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REPOSITORY" == BryanHeBY/meow-verge-rev &&
        "$GITHUB_REF" == refs/heads/ci/mvr-arch-gui-diagnostic ]] ||
         fail "prior package allowed only on the owner's diagnostic ref"
+    arch_fault_diagnostic=1
     producer_ref=c9f6e63b4f1929a0f2df5f27a9eea467fcb9bc63
     git merge-base --is-ancestor "$producer_ref" "$GITHUB_SHA"
     git diff --quiet "$producer_ref" "$GITHUB_SHA" -- . \
@@ -99,6 +101,7 @@ archrun pacman-key --populate archlinuxarm
 upgrade_deps=()
 if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
     upgrade_deps=(curl iproute2 openbox xdotool xorg-server-xvfb)
+    if [[ $arch_fault_diagnostic == 1 ]]; then upgrade_deps+=(gdb); fi
 fi
 archrun pacman -Syu --needed --noconfirm --ignore linux-aarch64 base-devel binutils python "${upgrade_deps[@]}"
 archrun useradd --create-home --shell /bin/bash builder
@@ -195,9 +198,9 @@ if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
             }
             printf "Arch upgrade CheckSpace root: %s\\n" "$root_mount"
             : > "$1/run/mvr-upgrade-fixture"
-            exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8 \
+            exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8 MVR_ARCH_FAULT_DIAGNOSTIC="$5" \
                 /usr/bin/bash /ci-meow/smoke-meow-package-upgrade.sh arch "$2" "$4" /ci-meow/systemd_service_unit.tmpl
-        ' -- "$root" "$inside" "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" \
+        ' -- "$root" "$inside" "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$arch_fault_diagnostic" \
         | tee "$out/ARCH_UPGRADE_RECEIPT"
 fi
 if isolated --check-isolation; then

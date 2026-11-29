@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import queue
+import resource
+import signal
 import socket
 import socketserver
 import struct
@@ -81,11 +83,109 @@ def gui_diagnostic_labels(output):
             if any(token in output for token in tokens)]
 
 
+# Execute inside GDB, emitting no addresses, paths, symbols, source, or locals.
+# Keep debugger subprocess output discarded and report only internal enum values.
+_GDB_FAULT_SCRIPT = r"""
+import gdb
+import os
+
+families = (
+    ("webkit", ("libwebkit", "libjavascriptcore", "libwpe")),
+    ("display", ("libgtk", "libgdk", "libx11", "libxcb")),
+    ("graphics", ("libegl", "libgl", "libgbm", "libdrm", "_dri.so", "libswrast")),
+    ("desktop-runtime", ("libgio", "libglib", "libgobject", "libdbus")),
+    ("libc-loader", ("libc.so", "ld-linux", "libpthread")),
+)
+
+def family(frame):
+    pc = frame.pc()
+    module = os.path.basename(gdb.solib_name(pc) or "").lower()
+    if module:
+        return next((label for label, prefixes in families
+                     if any(prefix in module for prefix in prefixes)), "other-library")
+    symbol = gdb.block_for_pc(pc)
+    while symbol is not None and symbol.function is None:
+        symbol = symbol.superblock
+    if symbol is not None:
+        symtab = symbol.function.symtab
+        if symtab and os.path.basename(symtab.objfile.filename) == "meow-verge-rev":
+            return "app"
+    return "unknown-module"
+
+def stopped(event):
+    if not isinstance(event, gdb.SignalEvent) or event.stop_signal != "SIGSEGV":
+        return
+    frames = []
+    frame = gdb.newest_frame()
+    while frame is not None and len(frames) < 10:
+        try:
+            frames.append(family(frame))
+            frame = frame.older()
+        except (gdb.error, RuntimeError):
+            frames.append("unknown-module")
+            break
+    with open(os.environ["MVR_GDB_RECEIPT"], "x", encoding="ascii") as output:
+        output.write(",".join(frames))
+
+gdb.events.stop.connect(stopped)
+gdb.execute("run")
+"""
+_GUI_FAULT_FAMILIES = {
+    "webkit", "display", "graphics", "desktop-runtime", "libc-loader",
+    "other-library", "app", "unknown-module",
+}
+
+
+def gui_fault_receipt(env):
+    if env.get("MVR_ARCH_FAULT_DIAGNOSTIC") != "1":
+        return
+    # Reattempt only after the direct launch independently observed SIGSEGV.
+    # Preserve ASLR, namespace and GX variables; opt out of debugger scripts,
+    # remote symbol retrieval, shell startup and crash dumps.
+    with tempfile.TemporaryDirectory(prefix="mvr-gdb-", dir=env["XDG_RUNTIME_DIR"]) as tmp:
+        script = Path(tmp) / "fault.py"
+        receipt = Path(tmp) / "receipt"
+        script.write_text(_GDB_FAULT_SCRIPT)
+        local = dict(env, MVR_GDB_RECEIPT=str(receipt), DEBUGINFOD_URLS="")
+        args = ["/usr/bin/gdb", "-nx", "-nh", "-batch",
+                "-iex", "set auto-load off", "-iex", "set debuginfod enabled off",
+                "-ex", "set startup-with-shell off", "-ex", "set disable-randomization off",
+                "-x", str(script), "--args", "/usr/bin/meow-verge-rev"]
+        try:
+            app = subprocess.Popen(args, env=local, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+            try:
+                app.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                print("Arch GUI debugger: time budget exceeded", file=sys.stderr)
+            finally:
+                # Also reap any hanging inferior descendants in the fresh group.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(app.pid, signal.SIGKILL)
+                app.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            print("Arch GUI debugger: unavailable", file=sys.stderr)
+            return
+        if not receipt.is_file():
+            print("Arch GUI debugger: no SIGSEGV receipt", file=sys.stderr)
+            return
+        with receipt.open("rb") as content:
+            raw = content.read(200).decode("ascii", errors="replace")
+        frames = raw.split(",")
+        if not (0 < len(frames) <= 10 and set(frames) <= _GUI_FAULT_FAMILIES):
+            print("Arch GUI debugger: invalid receipt", file=sys.stderr)
+            return
+        print("Arch GUI debugger: SIGSEGV families=" + ",".join(frames), file=sys.stderr)
+
+
 @contextlib.contextmanager
 def diagnostic_gui_app(env):
     # Drain the pipe even if the application emits more than the sample limit.
     # Keep only the first 16 KiB; report categories (not snippets) on failure.
     sample = bytearray()
+    if env.get("MVR_ARCH_FAULT_DIAGNOSTIC") == "1":
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.PIPE,
                stderr=subprocess.STDOUT) as app:
         def drain():
@@ -107,6 +207,8 @@ def diagnostic_gui_app(env):
             code = "running" if status is None else str(status)
             print(f"Arch direct GUI diagnostic: exit={code}; sampled={bool(sample)}; "
                   f"categories={','.join(labels) or 'unclassified'}", file=sys.stderr)
+            if status == -signal.SIGSEGV:
+                gui_fault_receipt(env)
             raise
 
 
