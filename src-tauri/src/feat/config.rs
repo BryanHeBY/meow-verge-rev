@@ -51,6 +51,7 @@ pub(super) async fn apply_verge_patch_locked(
 }
 
 fn validate_verge_patch_capabilities(patch: &IVerge, trusted_service_ready: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
     if patch.verge_tproxy_enabled == Some(true) {
         anyhow::bail!("Managed TProxy is not supported by Meow Verge Rev");
     }
@@ -70,6 +71,7 @@ pub async fn fetch_verge_config() -> Result<SharedDraft<IVerge>> {
 mod tests {
     use super::{IVerge, validate_verge_patch_capabilities};
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn generic_verge_patch_rejects_only_enabling_managed_tproxy() -> anyhow::Result<()> {
         for flag in [None, Some(false)] {
