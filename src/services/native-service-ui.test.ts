@@ -87,7 +87,7 @@ describe('native Linux Service controls', () => {
     })
   })
 
-  const commands = (current: RunState) => ({
+  const commands = (current: RunState | null) => ({
     read: vi.fn(async () => current),
     install: vi.fn(async () => ({ status: 'installed' }) as const),
     reinstall: vi.fn(async () => ({ status: 'installed' }) as const),
@@ -115,6 +115,7 @@ describe('native Linux Service controls', () => {
       runNativeServiceAction('linux', 'install', install),
     ).resolves.toBe('installed')
     expect(install.install).toHaveBeenCalledOnce()
+    expect(install.restart).toHaveBeenCalledOnce()
     expect(install.install).toHaveBeenCalledBefore(install.restart)
     expect(install.remove).not.toHaveBeenCalled()
 
@@ -134,6 +135,113 @@ describe('native Linux Service controls', () => {
       runNativeServiceAction('linux', 'reinstall', { ...ops, reinstall }),
     ).resolves.toEqual(fallback)
     expect(reinstall).toHaveBeenCalledOnce()
+    expect(ops.restart).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['install', 'notInstalled'],
+    ['reinstall', 'versionMismatch'],
+  ] as const)(
+    'uses only the TUN patch after %s and fresh service readiness',
+    async (action, status) => {
+      const ops = commands(state(status))
+      ops.read
+        .mockResolvedValueOnce(state(status))
+        .mockResolvedValueOnce(
+          state('ready', { serviceUsable: true, tunCapable: true }),
+        )
+      const enableTun = vi.fn(async () => {})
+
+      await expect(
+        runNativeServiceAction('linux', action, ops, {
+          kind: 'enable-tun',
+          enableTun,
+        }),
+      ).resolves.toBe('installed')
+      expect(ops[action]).toHaveBeenCalledOnce()
+      expect(ops.read).toHaveBeenCalledTimes(2)
+      const [beforeInstall, afterInstall] = ops.read.mock.invocationCallOrder
+      const [installCall] = ops[action].mock.invocationCallOrder
+      const [patchCall] = enableTun.mock.invocationCallOrder
+      const ordering = [beforeInstall, installCall, afterInstall, patchCall]
+      expect(ordering).toEqual([...ordering].sort((a = 0, b = 0) => a - b))
+      expect(enableTun).toHaveBeenCalledOnce()
+      expect(ops.restart).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    null,
+    state('unavailable'),
+    state('notInstalled', { isAdmin: true, tunCapable: true }),
+    state('ready', { isAdmin: true, tunCapable: true }),
+    state('ready', { serviceUsable: true, tunCapable: true, opInFlight: true }),
+    state('ready', {
+      serviceUsable: true,
+      tunCapable: true,
+      pendingAction: 'reinstall',
+    }),
+  ])(
+    'does not activate after install without a fresh available service (%j)',
+    async (fresh) => {
+      const ops = commands(state('notInstalled'))
+      ops.read
+        .mockResolvedValueOnce(state('notInstalled'))
+        .mockResolvedValueOnce(fresh)
+      const enableTun = vi.fn(async () => {})
+
+      await expect(
+        runNativeServiceAction('linux', 'install', ops, {
+          kind: 'enable-tun',
+          enableTun,
+        }),
+      ).resolves.toBe('unavailable')
+      expect(ops.install).toHaveBeenCalledOnce()
+      expect(enableTun).not.toHaveBeenCalled()
+      expect(ops.restart).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not activate on refused elevation or explicit Sidecar fallback', async () => {
+    const ops = commands(state('notInstalled'))
+    const enableTun = vi.fn(async () => {})
+    const intent = { kind: 'enable-tun', enableTun } as const
+    const refused = new Error('permission refused')
+    ops.install.mockRejectedValueOnce(refused)
+    await expect(
+      runNativeServiceAction('linux', 'install', ops, intent),
+    ).rejects.toBe(refused)
+
+    const fallback = { status: 'sidecar', reason: 'refused fixture' } as const
+    await expect(
+      runNativeServiceAction(
+        'linux',
+        'install',
+        { ...ops, install: vi.fn(async () => fallback) },
+        intent,
+      ),
+    ).resolves.toEqual(fallback)
+    expect(ops.read).toHaveBeenCalledTimes(2)
+    expect(enableTun).not.toHaveBeenCalled()
+    expect(ops.restart).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed TUN patch rather than restarting a second time', async () => {
+    const ops = commands(state('notInstalled'))
+    ops.read
+      .mockResolvedValueOnce(state('notInstalled'))
+      .mockResolvedValueOnce(
+        state('ready', { serviceUsable: true, tunCapable: true }),
+      )
+    const failure = new Error('TUN patch failed')
+    const enableTun = vi.fn().mockRejectedValueOnce(failure)
+
+    await expect(
+      runNativeServiceAction('linux', 'install', ops, {
+        kind: 'enable-tun',
+        enableTun,
+      }),
+    ).rejects.toBe(failure)
+    expect(enableTun).toHaveBeenCalledOnce()
     expect(ops.restart).not.toHaveBeenCalled()
   })
 })

@@ -40,10 +40,15 @@ interface NativeServiceCommands {
   restart: () => Promise<unknown>
 }
 
+type NativeServiceIntent =
+  | { kind: 'service-only' }
+  | { kind: 'enable-tun'; enableTun: () => Promise<void> }
+
 export async function runNativeServiceAction(
   platform: string,
   action: NativeServiceAction,
   ops: NativeServiceCommands,
+  intent: NativeServiceIntent = { kind: 'service-only' },
 ) {
   // The OS can lose helpers or the service between rendering and clicking.
   // Re-read before elevation, and never substitute a different action.
@@ -56,6 +61,20 @@ export async function runNativeServiceAction(
   }
   const outcome = await ops[action]()
   if (outcome.status === 'sidecar') return outcome
-  await ops.restart()
+  if (intent.kind === 'enable-tun') {
+    // Installation waits for service IPC, so an ordinary core restart is not
+    // needed before the TUN patch. Recheck before the patch that owns activation.
+    const fresh = await ops.read()
+    if (
+      fresh?.service !== 'ready' ||
+      !fresh.serviceUsable ||
+      !nativeServiceAvailability(platform, fresh).canToggleTun
+    ) {
+      return 'unavailable'
+    }
+    await intent.enableTun()
+  } else {
+    await ops.restart()
+  }
   return 'installed'
 }

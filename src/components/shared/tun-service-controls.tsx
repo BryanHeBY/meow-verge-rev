@@ -16,7 +16,6 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import {
-  nativeServiceAvailability,
   type NativeServiceAction,
   runNativeServiceAction,
 } from '@/services/native-service-ui'
@@ -51,31 +50,30 @@ export const TunServiceControls = ({
     try {
       const result = await mutate(
         () =>
-          runNativeServiceAction(platform, action, {
-            read: mutateSystemState,
-            install: installService,
-            reinstall: reinstallService,
-            remove: uninstallService,
-            restart: restartCore,
-          }),
+          runNativeServiceAction(
+            platform,
+            action,
+            {
+              read: mutateSystemState,
+              install: installService,
+              reinstall: reinstallService,
+              remove: uninstallService,
+              restart: restartCore,
+            },
+            action === 'remove'
+              ? { kind: 'service-only' }
+              : {
+                  kind: 'enable-tun',
+                  enableTun: () => patchVerge({ enable_tun_mode: true }),
+                },
+          ),
         { id: 'native-service-action', errorNotice: false },
       )
       if (!result.ok) return
       if (result.value === 'installed') {
-        const fresh = nativeServiceAvailability(
-          platform,
-          await mutateSystemState(),
+        showNotice.success(
+          'settings.feedback.notifications.clashService.installSuccess',
         )
-        if (fresh.canToggleTun) {
-          await patchVerge({ enable_tun_mode: true })
-          showNotice.success(
-            'settings.feedback.notifications.clashService.installSuccess',
-          )
-        } else {
-          showNotice.warning(
-            'settings.sections.proxyControl.tooltips.tunUnavailable',
-          )
-        }
       } else if (result.value === 'removed') {
         showNotice.success(
           'settings.feedback.notifications.clashService.uninstallSuccess',
