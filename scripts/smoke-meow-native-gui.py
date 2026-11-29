@@ -184,7 +184,65 @@ def gui_fault_receipt(env):
 
 # Native Arch WebKitGTK control, with no Tauri code, service requests, network
 # navigation or app configuration. Keep the same display, sandbox and uid.
-_WEBKIT_CONTROL = r"""
+_NATIVE_PHASE = r"""
+#include <stdio.h>
+#include <stdlib.h>
+
+static void phase(const char *label) {
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    char path[4096];
+    if (runtime == NULL)
+        return;
+    int n = snprintf(path, sizeof path, "%s/mvr-native-phase", runtime);
+    if (n < 0 || (size_t)n >= sizeof path)
+        return;
+    FILE *out = fopen(path, "a");
+    if (out != NULL) {
+        fprintf(out, "%s\n", label);
+        fclose(out);
+    }
+}
+"""
+
+# Only GTK is a link-time dependency. This distinguishes WebKit shared library
+# load/initialization from GUI object construction in a separate child.
+_WEBKIT_DLOPEN = _NATIVE_PHASE + r"""
+#include <dlfcn.h>
+#include <gtk/gtk.h>
+
+int main(int argc, char **argv) {
+    phase("main");
+    if (!gtk_init_check(&argc, &argv))
+        return 20;
+    phase("gtk-ready");
+    void *handle = dlopen("libwebkit2gtk-4.1.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL)
+        return 25;
+    phase("dlopen-returned");
+    return 0;
+}
+"""
+
+_NATIVE_PHASES = {
+    "main", "gtk-ready", "dlopen-returned", "window-created", "view-created",
+    "show-returned", "load-returned", "committed", "finished",
+}
+
+
+def last_webkit_phase(desktop):
+    path = Path(desktop["XDG_RUNTIME_DIR"]) / "mvr-native-phase"
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(257)
+    except FileNotFoundError:
+        return "no-main-marker"
+    labels = raw.decode("ascii", errors="replace").splitlines()
+    if len(raw) > 256 or not labels or not set(labels) <= _NATIVE_PHASES:
+        return "invalid-marker"
+    return labels[-1]
+
+
+_WEBKIT_CONTROL = _NATIVE_PHASE + r"""
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
@@ -218,9 +276,12 @@ static gboolean check_transitions(void) {
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)view;
     (void)data;
-    if (event == WEBKIT_LOAD_COMMITTED)
+    if (event == WEBKIT_LOAD_COMMITTED) {
+        phase("committed");
         advance(&state, COMMITTED);
+    }
     if (event == WEBKIT_LOAD_FINISHED) {
+        phase("finished");
         advance(&state, FINISHED);
         if (state.outcome == 0)
             gtk_main_quit();
@@ -255,19 +316,25 @@ static gboolean expired(gpointer data) {
 }
 
 int main(int argc, char **argv) {
+    phase("main");
     if (!check_transitions())
         return 24;
     if (!gtk_init_check(&argc, &argv))
         return 20;
+    phase("gtk-ready");
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    phase("window-created");
     GtkWidget *view = webkit_web_view_new();
+    phase("view-created");
     g_signal_connect(view, "load-changed", G_CALLBACK(loaded), NULL);
     g_signal_connect(view, "load-failed", G_CALLBACK(failed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);
     gtk_widget_show_all(window);
+    phase("show-returned");
     g_timeout_add_seconds(5, expired, NULL);
     webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), "<p>offline fixture</p>", NULL);
+    phase("load-returned");
     gtk_main();
     return state.outcome;
 }
@@ -294,6 +361,24 @@ def webkit_control_receipt(env):
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             print("Arch native WebKitGTK control: prerequisites unavailable", file=sys.stderr)
             return
+        loader_source = Path(tmp) / "loader.c"
+        loader_binary = Path(tmp) / "loader"
+        loader_source.write_text(_WEBKIT_DLOPEN)
+        try:
+            gtk = subprocess.check_output(
+                ["/usr/bin/pkg-config", "--cflags", "--libs", "gtk+-3.0"],
+                env=env, stderr=subprocess.DEVNULL, text=True, timeout=4)
+            subprocess.run(
+                ["/usr/bin/cc", str(loader_source), "-o", str(loader_binary),
+                 *shlex.split(gtk), "-ldl"], env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=10, check=True)
+            status, phase = run_webkit_control(loader_binary, env, None, False)
+            result = {0: "loaded", 20: "gtk-unavailable", 25: "dlopen-rejected",
+                      -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
+            print(f"Arch GTK-only WebKit dlopen control: outcome={result}; phase={phase}",
+                  file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            print("Arch GTK-only WebKit dlopen control: prerequisites unavailable", file=sys.stderr)
         try:
             account = pwd.getpwnam("builder")
         except KeyError:
@@ -304,13 +389,13 @@ def webkit_control_receipt(env):
             return
         for user, session_bus in ((False, False), (False, True), (True, False), (True, True)):
             identity = account if user else None
-            status = run_webkit_control(binary, env, identity, session_bus)
+            status, phase = run_webkit_control(binary, env, identity, session_bus)
             mode = f"uid={'builder' if user else 'root'}; session={'private' if session_bus else 'absent'}"
             outcome = {0: "offline-page-loaded", 20: "gtk-display-unavailable",
                        21: "web-process-terminated", 22: "web-load-timeout",
                        23: "web-load-failed", 24: "invalid-control-transitions",
                        -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
-            print(f"Arch native WebKitGTK control: {mode}; outcome={outcome}", file=sys.stderr)
+            print(f"Arch native WebKitGTK control: {mode}; outcome={outcome}; phase={phase}", file=sys.stderr)
             if user and session_bus and status == 0:
                 package_window_control(env, account)
 
@@ -356,7 +441,7 @@ def diagnostic_session(args):
 
 
 def run_webkit_control(binary, env, identity, session_bus):
-    with private_desktop_case(env, identity, session_bus) as (root, launch, _, local_binary):
+    with private_desktop_case(env, identity, session_bus) as (root, launch, desktop, local_binary):
         shutil.copy2(binary, local_binary)
         if identity:
             os.chown(local_binary, identity.pw_uid, identity.pw_gid)
@@ -366,9 +451,11 @@ def run_webkit_control(binary, env, identity, session_bus):
                 status = process.wait(timeout=9)
                 # runuser/dbus-run-session return shell-form status for some
                 # inferior signals; preserve the comparator's fixed receipt.
-                return -signal.SIGSEGV if status == 128 + signal.SIGSEGV else status
+                if status == 128 + signal.SIGSEGV:
+                    status = -signal.SIGSEGV
         except (OSError, subprocess.TimeoutExpired):
-            return None
+            status = None
+        return status, last_webkit_phase(desktop)
 
 
 def package_window_control(env, account):
