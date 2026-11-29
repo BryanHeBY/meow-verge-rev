@@ -29,9 +29,10 @@ const PLATFORM_MAP = {
   'riscv64gc-unknown-linux-gnu': 'linux',
   'loongarch64-unknown-linux-gnu': 'linux',
 }
-const arg1 = process.argv.slice(2)[0]
-const arg2 = process.argv.slice(2)[1]
-const target = arg1 === '--force' || arg1 === '-f' ? arg2 : arg1
+const windowsNativeTun = process.argv.includes('--windows-native-tun')
+const target = process.argv
+  .slice(2)
+  .find((arg) => !['--windows-native-tun', '--force', '-f'].includes(arg))
 if (process.env.CI && !target) {
   throw new Error('prebuild requires an explicit target triple in CI')
 }
@@ -219,9 +220,15 @@ const NATIVE_SERVICE_BINS = [
 
 async function prepareNativeService() {
   const windows = platform === 'win32'
-  if (windows && process.platform !== 'win32') {
-    throw new Error('Windows service packages require a native Windows build')
+  if (
+    windowsNativeTun &&
+    (SIDECAR_HOST !== 'x86_64-pc-windows-msvc' || process.platform !== 'win32')
+  ) {
+    throw new Error(
+      'Native TUN packages require Windows and the x64 MSVC target',
+    )
   }
+  if (windows && !windowsNativeTun) return
   if (!windows && process.env.MEOW_BUILD_LINUX_SERVICE !== '1') return
   if (!windows && (platform !== 'linux' || SIDECAR_HOST !== host)) {
     throw new Error('Linux service packages require a native Linux build')
@@ -248,8 +255,9 @@ async function prepareNativeService() {
   )
   // Preserve the Linux sidecar layout; Windows service helpers go together
   // in the data files, including the sibling server used by the installer.
+  const windowsResources = path.join(cwd, 'target', 'windows-native-tun')
   const serviceDir = windows
-    ? RESOURCES_DIR
+    ? windowsResources
     : path.join(cwd, 'src-tauri', 'sidecar')
   await fsp.mkdir(serviceDir, { recursive: true })
   for (const name of NATIVE_SERVICE_BINS) {
@@ -268,10 +276,11 @@ async function prepareNativeService() {
       await fsp.rm(temporary, { force: true })
     }
   }
-  await fsp.mkdir(RESOURCES_DIR, { recursive: true })
+  const noticeDir = windows ? windowsResources : RESOURCES_DIR
+  await fsp.mkdir(noticeDir, { recursive: true })
   await fsp.copyFile(
     path.join(path.dirname(manifest), 'LICENSE'),
-    path.join(RESOURCES_DIR, 'meow-verge-service-LICENSE.txt'),
+    path.join(noticeDir, 'meow-verge-service-LICENSE.txt'),
   )
 }
 

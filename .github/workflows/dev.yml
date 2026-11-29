@@ -137,19 +137,6 @@ jobs:
           pnpm i
           pnpm run prebuild ${{ matrix.target }}
 
-      - name: Verify owned Windows helper staging
-        if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
-        shell: pwsh
-        run: |
-          $names = 'meow-verge-service.exe', 'meow-verge-service-install.exe', 'meow-verge-service-uninstall.exe'
-          foreach ($name in $names) {
-            $staged = Get-Item -LiteralPath "src-tauri/resources/$name" -ErrorAction Stop
-            $compiled = Get-Item -LiteralPath "target/${{ matrix.target }}/release/$name" -ErrorAction Stop
-            if ((Get-FileHash $staged.FullName).Hash -ne (Get-FileHash $compiled.FullName).Hash) {
-              throw "Packaged $name does not match the compiled Meow helper"
-            }
-          }
-
       - name: Release ${{ env.TAG_CHANNEL }} Version
         if: github.event.inputs[matrix.input] == 'true'
         run: pnpm release-version ${{ env.TAG_NAME }}
@@ -179,6 +166,14 @@ jobs:
           archive: false
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+      - name: Inspect contents of the final Windows NSIS installer
+        if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
+        shell: pwsh
+        env:
+          NATIVE_TUN_EDITION: ${{ matrix.id == 'windows' && inputs.windows_native_tun }}
+          MVR_TARGET: ${{ matrix.target }}
+        run: ./scripts/verify-windows-native-tun-package.ps1
 
       - name: Label the opt-in Windows x64 installer
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun

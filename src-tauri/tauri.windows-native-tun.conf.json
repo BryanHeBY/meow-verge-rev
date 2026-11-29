@@ -1,9 +1,14 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "build": {
-    "beforeBuildCommand": "pnpm run prebuild && pnpm run web:build"
+    "beforeBuildCommand": "pnpm run prebuild x86_64-pc-windows-msvc --windows-native-tun && pnpm run web:build",
+    "features": ["windows-native-tun"]
   },
   "bundle": {
+    "resources": {
+      "resources/": "resources/",
+      "../target/windows-native-tun/": "resources/"
+    },
     "windows": {
       "nsis": { "installMode": "perMachine" }
     }
