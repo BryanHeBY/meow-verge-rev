@@ -109,7 +109,9 @@ test('all bundle configurations inherit a single core from the base configuratio
     assert.equal(config.bundle.windows?.nsis?.template, undefined)
     assert.equal(
       config.bundle.linux?.deb?.postInstallScript,
-      filename === 'tauri.linux.conf.json' ? './packages/linux/meow-postinst.sh' : undefined,
+      filename === 'tauri.linux.conf.json'
+        ? './packages/linux/meow-postinst.sh'
+        : undefined,
     )
     assert.equal(config.bundle.linux?.rpm?.preRemoveScript, undefined)
   }
