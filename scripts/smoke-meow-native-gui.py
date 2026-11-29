@@ -270,7 +270,7 @@ _WEBKIT_CONTROL = _NATIVE_PHASE + r"""
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
-enum load_event { COMMITTED, FINISHED, FIXTURE_TITLE, FAILED, TERMINATED };
+enum load_event { STARTED, COMMITTED, FINISHED, FIXTURE_TITLE, FAILED, TERMINATED };
 struct load_state { gboolean committed, finished, fixture_title; int outcome; };
 static struct load_state state = { .outcome = 22 };
 
@@ -278,8 +278,11 @@ static void advance(struct load_state *current, enum load_event event) {
     if (current->outcome != 22)
         return;
     switch (event) {
+    case STARTED:
+        current->committed = current->finished = current->fixture_title = FALSE;
+        break;
     case COMMITTED: current->committed = TRUE; break;
-    case FINISHED: current->finished = TRUE; break;
+    case FINISHED: if (current->committed) current->finished = TRUE; break;
     case FIXTURE_TITLE: current->fixture_title = TRUE; break;
     case FAILED: current->outcome = 23; break;
     case TERMINATED: current->outcome = 21; break;
@@ -296,19 +299,30 @@ static gboolean check_transitions(void) {
     advance(&good, FIXTURE_TITLE);
     advance(&failed, COMMITTED);
     advance(&failed, FAILED);
+    advance(&failed, STARTED);
+    advance(&failed, COMMITTED);
     advance(&failed, FIXTURE_TITLE);
     advance(&failed, FINISHED);
     advance(&no_title, COMMITTED);
     advance(&no_title, FINISHED);
     advance(&no_commit, FIXTURE_TITLE);
     advance(&no_commit, FINISHED);
+    advance(&no_commit, COMMITTED);
+    if (no_commit.outcome != 22)
+        return FALSE;
+    advance(&no_commit, FINISHED);
+    advance(&no_title, STARTED);
+    advance(&no_title, FIXTURE_TITLE);
+    advance(&no_title, FINISHED);
     return good.outcome == 0 && failed.outcome == 23 &&
-           no_title.outcome == 22 && no_commit.outcome == 22;
+           no_title.outcome == 22 && no_commit.outcome == 0;
 }
 
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)view;
     (void)data;
+    if (event == WEBKIT_LOAD_STARTED)
+        advance(&state, STARTED);
     if (event == WEBKIT_LOAD_COMMITTED) {
         phase("committed");
         advance(&state, COMMITTED);
