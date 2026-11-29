@@ -55,9 +55,9 @@ def generate(resvg, *, tray_only=False):
         outline, face = cat.findall("svg:path", NS)[1::2]
         geometry = outline.attrib["d"] + " " + face.attrib["d"]
         colored = {
-            "tray-icon": ("#3A96DC", "#2378B8"),
-            "tray-icon-sys": ("#D17C22", "#B66513"),
-            "tray-icon-tun": ("#299E78", "#1C815E"),
+            "tray-icon": ("#FA7FC7", "#9083FF"),
+            "tray-icon-sys": ("#FF9B2D", "#FF5A73"),
+            "tray-icon-tun": ("#ADE226", "#18BB53"),
         }
         templates = {
             "tray-icon-mono": "",
