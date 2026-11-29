@@ -227,9 +227,29 @@ int main(int argc, char **argv) {
 }
 """
 
+_JSC_CONTROL = _NATIVE_PHASE + r"""
+#include <jsc/jsc.h>
+
+int main(void) {
+    phase("main");
+    JSCContext *context = jsc_context_new();
+    if (context == NULL)
+        return 26;
+    phase("jsc-context-created");
+    JSCValue *result = jsc_context_evaluate(context, "6 * 7", -1);
+    if (result == NULL || !jsc_value_is_number(result) || jsc_value_to_int32(result) != 42)
+        return 27;
+    phase("jsc-value-matched");
+    g_object_unref(result);
+    g_object_unref(context);
+    return 0;
+}
+"""
+
 _NATIVE_PHASES = {
     "main", "gtk-ready", "dlopen-returned", "window-created", "view-created",
-    "show-returned", "load-returned", "committed", "finished",
+    "show-returned", "load-returned", "committed", "finished", "fixture-title",
+    "webkit-context-created", "jsc-context-created", "jsc-value-matched",
 }
 
 
@@ -250,31 +270,40 @@ _WEBKIT_CONTROL = _NATIVE_PHASE + r"""
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
-enum load_event { COMMITTED, FINISHED, FAILED, TERMINATED };
-struct load_state { gboolean committed; int outcome; };
-static struct load_state state = { FALSE, 22 };
+enum load_event { COMMITTED, FINISHED, FIXTURE_TITLE, FAILED, TERMINATED };
+struct load_state { gboolean committed, finished, fixture_title; int outcome; };
+static struct load_state state = { .outcome = 22 };
 
 static void advance(struct load_state *current, enum load_event event) {
     if (current->outcome != 22)
         return;
     switch (event) {
     case COMMITTED: current->committed = TRUE; break;
-    case FINISHED: if (current->committed) current->outcome = 0; break;
+    case FINISHED: current->finished = TRUE; break;
+    case FIXTURE_TITLE: current->fixture_title = TRUE; break;
     case FAILED: current->outcome = 23; break;
     case TERMINATED: current->outcome = 21; break;
     }
+    if (current->outcome == 22 && current->committed && current->finished && current->fixture_title)
+        current->outcome = 0;
 }
 
 static gboolean check_transitions(void) {
-    struct load_state good = { FALSE, 22 }, failed = { FALSE, 22 };
-    struct load_state uncommitted = { FALSE, 22 };
+    struct load_state good = { .outcome = 22 }, failed = { .outcome = 22 };
+    struct load_state no_title = { .outcome = 22 }, no_commit = { .outcome = 22 };
     advance(&good, COMMITTED);
     advance(&good, FINISHED);
+    advance(&good, FIXTURE_TITLE);
     advance(&failed, COMMITTED);
     advance(&failed, FAILED);
+    advance(&failed, FIXTURE_TITLE);
     advance(&failed, FINISHED);
-    advance(&uncommitted, FINISHED);
-    return good.outcome == 0 && failed.outcome == 23 && uncommitted.outcome == 22;
+    advance(&no_title, COMMITTED);
+    advance(&no_title, FINISHED);
+    advance(&no_commit, FIXTURE_TITLE);
+    advance(&no_commit, FINISHED);
+    return good.outcome == 0 && failed.outcome == 23 &&
+           no_title.outcome == 22 && no_commit.outcome == 22;
 }
 
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
@@ -287,6 +316,17 @@ static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     if (event == WEBKIT_LOAD_FINISHED) {
         phase("finished");
         advance(&state, FINISHED);
+        if (state.outcome == 0)
+            gtk_main_quit();
+    }
+}
+
+static void title_changed(WebKitWebView *view, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    (void)data;
+    if (g_strcmp0(webkit_web_view_get_title(view), "mvr-offline-control") == 0) {
+        phase("fixture-title");
+        advance(&state, FIXTURE_TITLE);
         if (state.outcome == 0)
             gtk_main_quit();
     }
@@ -323,21 +363,30 @@ int main(int argc, char **argv) {
     phase("main");
     if (!check_transitions())
         return 24;
-    if (!gtk_init_check(&argc, &argv))
+    gboolean context_only = argc == 2 && g_strcmp0(argv[1], "--context-only") == 0;
+    if (!gtk_init_check(NULL, NULL))
         return 20;
     phase("gtk-ready");
+    if (context_only) {
+        WebKitWebContext *context = webkit_web_context_get_default();
+        if (context == NULL)
+            return 28;
+        phase("webkit-context-created");
+        return 0;
+    }
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     phase("window-created");
     GtkWidget *view = webkit_web_view_new();
     phase("view-created");
     g_signal_connect(view, "load-changed", G_CALLBACK(loaded), NULL);
+    g_signal_connect(view, "notify::title", G_CALLBACK(title_changed), NULL);
     g_signal_connect(view, "load-failed", G_CALLBACK(failed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);
     gtk_widget_show_all(window);
     phase("show-returned");
     g_timeout_add_seconds(5, expired, NULL);
-    webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), "<p>offline fixture</p>", NULL);
+    webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), "<title>mvr-offline-control</title><p>offline fixture</p>", NULL);
     phase("load-returned");
     gtk_main();
     return state.outcome;
@@ -403,6 +452,27 @@ def webkit_control_receipt(env):
                       file=sys.stderr)
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             print("Arch GTK-only WebKit dlopen control: prerequisites unavailable", file=sys.stderr)
+        status, phase = run_webkit_control(binary, env, None, False, "--context-only")
+        outcome = {0: "passed", 20: "gtk-unavailable", 28: "no-context",
+                   -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
+        print(f"Arch WebKit context control: outcome={outcome}; phase={phase}", file=sys.stderr)
+        jsc_source = Path(tmp) / "jsc.c"
+        jsc_binary = Path(tmp) / "jsc"
+        jsc_source.write_text(_JSC_CONTROL)
+        try:
+            jsc = subprocess.check_output(
+                ["/usr/bin/pkg-config", "--cflags", "--libs", "javascriptcoregtk-4.1"],
+                env=env, stderr=subprocess.DEVNULL, text=True, timeout=4)
+            subprocess.run(
+                ["/usr/bin/cc", str(jsc_source), "-o", str(jsc_binary), *shlex.split(jsc)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
+            status, phase = run_webkit_control(jsc_binary, env, None, False)
+            outcome = {0: "passed", 26: "no-context", 27: "wrong-value",
+                       -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
+            print(f"Arch standalone JavaScriptCore control: outcome={outcome}; phase={phase}",
+                  file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            print("Arch standalone JavaScriptCore control: prerequisites unavailable", file=sys.stderr)
         try:
             account = pwd.getpwnam("builder")
         except KeyError:
