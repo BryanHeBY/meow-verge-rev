@@ -105,7 +105,13 @@ export const TunServiceControls = ({
     }
   })
 
-  if (!availability.supported) return null
+  if (!availability.supported) {
+    return platform === 'windows' ? (
+      <Alert severity="info">
+        {t('settings.sections.proxyControl.tooltips.windowsTunPackageRequired')}
+      </Alert>
+    ) : null
+  }
 
   const active = Boolean(verge?.enable_tun_mode && isTunModeAvailable)
   const requestAction = availability.install

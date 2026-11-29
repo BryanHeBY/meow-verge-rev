@@ -24,7 +24,7 @@ const state = (
   ...patch,
 })
 
-describe('native Linux Service controls', () => {
+describe('native Linux and Windows Service controls', () => {
   it.each([
     null,
     state('unknown'),
@@ -37,6 +37,33 @@ describe('native Linux Service controls', () => {
       reinstall: false,
       remove: false,
     })
+  })
+
+  it('offers Windows install only for a trusted package reported by the backend', () => {
+    const portable = state('unavailable', {
+      isAdmin: true,
+      tunCapable: true,
+    })
+    expect(nativeServiceAvailability('windows', portable)).toMatchObject({
+      supported: false,
+      canToggleTun: false,
+      install: false,
+      reinstall: false,
+      remove: false,
+    })
+    expect(
+      nativeServiceAvailability('windows', state('notInstalled')),
+    ).toMatchObject({
+      supported: true,
+      canToggleTun: false,
+      install: true,
+    })
+    expect(
+      nativeServiceAvailability(
+        'windows',
+        state('ready', { serviceUsable: true, tunCapable: true }),
+      ),
+    ).toMatchObject({ supported: true, canToggleTun: true, remove: true })
   })
 
   it('offers only the matching explicit action and trusts backend TUN capability', () => {
@@ -77,10 +104,7 @@ describe('native Linux Service controls', () => {
       ),
     ).toMatchObject({ supported: true, remove: false, canToggleTun: false })
     expect(
-      nativeServiceAvailability(
-        'windows',
-        state('ready', { tunCapable: true }),
-      ),
+      nativeServiceAvailability('macos', state('ready', { tunCapable: true })),
     ).toMatchObject({
       supported: false,
       canToggleTun: false,

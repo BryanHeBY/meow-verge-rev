@@ -2,7 +2,7 @@ import {
   ComputerRounded,
   TroubleshootRounded,
   HelpOutlineRounded,
-  SvgIconComponent,
+  type SvgIconComponent,
 } from '@mui/icons-material'
 import {
   Box,
@@ -173,12 +173,13 @@ export const ProxyTunCard: FC = () => {
     localStorage.getItem(LOCAL_STORAGE_TAB_KEY) === 'tun' ? 'tun' : 'system',
   )
   const { verge } = useVerge()
-  const { availability, isTunModeAvailable } = useLinuxNativeService()
+  const { platform, availability, isTunModeAvailable } = useLinuxNativeService()
   const { indicator: systemProxyIndicator } = useSystemProxyState()
   const id = useId()
   const systemButtonRef = useRef<HTMLButtonElement>(null)
   const tunButtonRef = useRef<HTMLButtonElement>(null)
-  const activeTab = availability.supported ? preferredTab : 'system'
+  const showTunTab = platform === 'windows' || availability.supported
+  const activeTab = showTunTab ? preferredTab : 'system'
   const tunEnabled = Boolean(verge?.enable_tun_mode && isTunModeAvailable)
 
   const select = (tab: ProxyTab) => {
@@ -222,7 +223,7 @@ export const ProxyTunCard: FC = () => {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-      {availability.supported && (
+      {showTunTab && (
         <Stack
           role="tablist"
           aria-label={t('settings.sections.system.title')}
@@ -274,11 +275,9 @@ export const ProxyTunCard: FC = () => {
       </Box>
 
       <Box
-        role={availability.supported ? 'tabpanel' : undefined}
-        id={availability.supported ? id + '-panel' : undefined}
-        aria-labelledby={
-          availability.supported ? id + '-' + activeTab : undefined
-        }
+        role={showTunTab ? 'tabpanel' : undefined}
+        id={showTunTab ? id + '-panel' : undefined}
+        aria-labelledby={showTunTab ? id + '-' + activeTab : undefined}
         sx={{
           mt: 0,
           p: 1,

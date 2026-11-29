@@ -211,15 +211,19 @@ const resolveUnSetDnsScript = () =>
     localPath: path.join(cwd, 'scripts/unset_dns.sh'),
   })
 
-const LINUX_SERVICE_BINS = [
+const NATIVE_SERVICE_BINS = [
   'meow-verge-service',
   'meow-verge-service-install',
   'meow-verge-service-uninstall',
 ]
 
-async function prepareLinuxService() {
-  if (process.env.MEOW_BUILD_LINUX_SERVICE !== '1') return
-  if (platform !== 'linux' || SIDECAR_HOST !== host) {
+async function prepareNativeService() {
+  const windows = platform === 'win32'
+  if (windows && process.platform !== 'win32') {
+    throw new Error('Windows service packages require a native Windows build')
+  }
+  if (!windows && process.env.MEOW_BUILD_LINUX_SERVICE !== '1') return
+  if (!windows && (platform !== 'linux' || SIDECAR_HOST !== host)) {
     throw new Error('Linux service packages require a native Linux build')
   }
   const manifest = path.join(cwd, 'vendor/meow-verge-service-ipc/Cargo.toml')
@@ -238,19 +242,27 @@ async function prepareLinuxService() {
       targetDir,
       '--features',
       'standalone,client',
-      ...LINUX_SERVICE_BINS.flatMap((name) => ['--bin', name]),
+      ...NATIVE_SERVICE_BINS.flatMap((name) => ['--bin', name]),
     ],
     { cwd, stdio: 'inherit' },
   )
-  const sidecars = path.join(cwd, 'src-tauri', 'sidecar')
-  await fsp.mkdir(sidecars, { recursive: true })
-  for (const name of LINUX_SERVICE_BINS) {
-    const source = path.join(targetDir, SIDECAR_HOST, 'release', name)
-    const destination = path.join(sidecars, `${name}-${SIDECAR_HOST}`)
+  // Preserve the Linux sidecar layout; Windows service helpers go together
+  // in the data files, including the sibling server used by the installer.
+  const serviceDir = windows
+    ? RESOURCES_DIR
+    : path.join(cwd, 'src-tauri', 'sidecar')
+  await fsp.mkdir(serviceDir, { recursive: true })
+  for (const name of NATIVE_SERVICE_BINS) {
+    const filename = windows ? `${name}.exe` : name
+    const source = path.join(targetDir, SIDECAR_HOST, 'release', filename)
+    const destination = path.join(
+      serviceDir,
+      windows ? filename : `${name}-${SIDECAR_HOST}`,
+    )
     const temporary = `${destination}.${process.pid}.tmp`
     try {
       await fsp.copyFile(source, temporary)
-      await fsp.chmod(temporary, 0o755)
+      if (!windows) await fsp.chmod(temporary, 0o755)
       await fsp.rename(temporary, destination)
     } finally {
       await fsp.rm(temporary, { force: true })
@@ -269,7 +281,7 @@ const tasks = [
     func: () => prepareMeowSidecar({ target: SIDECAR_HOST, host }),
     retry: 1,
   },
-  { name: 'linux-service', func: prepareLinuxService, retry: 1 },
+  { name: 'native-service', func: prepareNativeService, retry: 1 },
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
   { name: 'asn_mmdb', func: resolveASNMmdb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },

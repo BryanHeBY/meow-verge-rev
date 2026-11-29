@@ -123,7 +123,7 @@ pub fn service_path() -> Result<PathBuf> {
 #[cfg(windows)]
 pub fn service_path() -> Result<PathBuf> {
     let res_dir = app_resources_dir()?;
-    Ok(res_dir.join("clash-verge-service.exe"))
+    Ok(res_dir.join("meow-verge-service.exe"))
 }
 
 pub fn sidecar_log_dir() -> Result<PathBuf> {

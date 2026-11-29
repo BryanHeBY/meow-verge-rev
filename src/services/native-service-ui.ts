@@ -7,7 +7,7 @@ export function nativeServiceAvailability(
   state?: RunState | null,
 ) {
   const supported =
-    platform === 'linux' &&
+    (platform === 'linux' || platform === 'windows') &&
     (state?.service === 'notInstalled' ||
       state?.service === 'versionMismatch' ||
       state?.service === 'ready')

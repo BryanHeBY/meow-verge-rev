@@ -367,20 +367,75 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
 }
 
 pub(crate) const PRIVILEGED_SERVICE_UNAVAILABLE: &str =
-    "Meow Verge service helpers are unavailable; use the native Linux package or the Meow sidecar";
+    "Meow Verge service helpers are unavailable; use a trusted system-wide package or the Meow sidecar";
 
-/// Only native Linux packages provide the opt-in privileged service. Portable
-/// copies and user-writable binaries must never be handed to a privilege broker.
+/// Portable copies and user-writable binaries must never be handed to a
+/// privilege broker. The Windows installer also revalidates core source bytes.
 pub(crate) fn privileged_service_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
         use clash_verge_service_ipc::linux_package;
         current_exe().is_ok_and(|path| path == Path::new(linux_package::APP)) && linux_package::binaries_are_trusted()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows_service_package_is_trusted()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         false
     }
+}
+
+#[cfg(windows)]
+fn windows_service_package_is_trusted() -> bool {
+    let (Ok(app), Ok(service)) = (current_exe(), dirs::service_path()) else {
+        return false;
+    };
+    // The installer invokes a sibling service binary as an administrator.
+    // Validate every executable and its directory chain, not a path prefix or
+    // the presence of a service with the expected display name.
+    [
+        app.clone(),
+        app.with_file_name("verge-meow.exe"),
+        service.clone(),
+        service.with_file_name("meow-verge-service-install.exe"),
+        service.with_file_name("meow-verge-service-uninstall.exe"),
+    ]
+    .into_iter()
+    .all(|path| trusted_windows_package_file(&path))
+}
+
+#[cfg(windows)]
+fn trusted_windows_package_file(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+
+    // The helper launch and its sibling lookup use original locations. Reject
+    // retargetable reparse points before auditing the resolved ACL chain.
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if !path.is_absolute()
+        || !path.ancestors().enumerate().all(|(i, part)| {
+            std::fs::symlink_metadata(part).is_ok_and(|metadata| {
+                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && if i == 0 { metadata.is_file() } else { metadata.is_dir() }
+            })
+        })
+    {
+        return false;
+    }
+    clash_verge_service_ipc::require_trusted_core_source(path).is_ok()
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_native_service_rejects_untrusted_files_before_elevation() {
+    assert!(!trusted_windows_package_file(Path::new(
+        "meow-verge-service-install.exe"
+    )));
+    assert!(!trusted_windows_package_file(
+        &std::env::temp_dir().join("nonexistent-meow-verge-helper.exe")
+    ));
+    assert!(!trusted_windows_package_file(&std::env::temp_dir()));
 }
 
 pub struct ServiceManager;
@@ -458,7 +513,7 @@ fn uninstall_service() -> Result<()> {
     logging!(info, Type::Service, "uninstall service");
 
     let uninstall_path =
-        uninstaller_tool_path(|| Ok(dirs::service_path()?.with_file_name("clash-verge-service-uninstall.exe")))?;
+        uninstaller_tool_path(|| Ok(dirs::service_path()?.with_file_name("meow-verge-service-uninstall.exe")))?;
 
     let status = run_maybe_elevated(&uninstall_path, true)?;
     ensure_uninstall_success(&status)

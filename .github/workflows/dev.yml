@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: true
+      windows_native_tun:
+        description: 'Build the opt-in x64 system-wide Windows installer'
+        required: false
+        type: boolean
+        default: false
       run_macos_aarch64:
         description: '运行 macOS aarch64'
         required: false
@@ -109,16 +114,6 @@ jobs:
           node-version: '26.13.1'
           cache: 'pnpm'
 
-      - name: Pnpm install and check
-        if: github.event.inputs[matrix.input] == 'true'
-        run: |
-          pnpm i
-          pnpm run prebuild ${{ matrix.target }}
-
-      - name: Release ${{ env.TAG_CHANNEL }} Version
-        if: github.event.inputs[matrix.input] == 'true'
-        run: pnpm release-version ${{ env.TAG_NAME }}
-
       - name: Add Rust Target
         if: github.event.inputs[matrix.input] == 'true'
         run: |
@@ -126,6 +121,29 @@ jobs:
           rustup target add ${{ matrix.target }} --toolchain 1.100.0 || rustup target add ${{ matrix.target }}
           rustup target list --installed
           echo "Rust target ${{ matrix.target }} installed."
+
+      - name: Pnpm install and check
+        if: github.event.inputs[matrix.input] == 'true'
+        run: |
+          pnpm i
+          pnpm run prebuild ${{ matrix.target }}
+
+      - name: Verify owned Windows helper staging
+        if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
+        shell: pwsh
+        run: |
+          $names = 'meow-verge-service.exe', 'meow-verge-service-install.exe', 'meow-verge-service-uninstall.exe'
+          foreach ($name in $names) {
+            $staged = Get-Item -LiteralPath "src-tauri/resources/$name" -ErrorAction Stop
+            $compiled = Get-Item -LiteralPath "target/${{ matrix.target }}/release/$name" -ErrorAction Stop
+            if ((Get-FileHash $staged.FullName).Hash -ne (Get-FileHash $compiled.FullName).Hash) {
+              throw "Packaged $name does not match the compiled Meow helper"
+            }
+          }
+
+      - name: Release ${{ env.TAG_CHANNEL }} Version
+        if: github.event.inputs[matrix.input] == 'true'
+        run: pnpm release-version ${{ env.TAG_NAME }}
 
       - name: Tauri build
         if: github.event.inputs[matrix.input] == 'true'
@@ -143,7 +161,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tauriScript: pnpm
-          args: --target ${{ matrix.target }} -b ${{ matrix.bundle }}
+          args: --target ${{ matrix.target }} -b ${{ matrix.bundle }} ${{ matrix.id == 'windows' && inputs.windows_native_tun && '--config src-tauri/tauri.windows-native-tun.conf.json' || '' }}
 
       - name: Upload Artifacts (macOS)
         if: matrix.os == 'macos-latest' && github.event.inputs[matrix.input] == 'true'
@@ -158,6 +176,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           archive: false
+          name: ${{ matrix.id == 'windows' && inputs.windows_native_tun && 'meow-verge-windows-x64-native-tun' || matrix.id }}
           path: target/${{ matrix.target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
 

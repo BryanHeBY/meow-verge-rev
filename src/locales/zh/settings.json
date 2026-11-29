@@ -31,6 +31,7 @@
     },
     "proxyControl": {
       "tooltips": {
+        "windowsTunPackageRequired": "虚拟网卡需要使用受信任的系统级 Meow Verge 安装包和服务，当前用户安装或便携版不能启用。",
         "systemProxy": "修改操作系统的代理设置，如果开启失败，可手动修改操作系统的代理设置",
         "tunMode": "TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理",
         "tunUnavailable": "TUN 模式需要安装服务模式或管理员模式"

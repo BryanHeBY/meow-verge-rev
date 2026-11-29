@@ -1428,6 +1428,7 @@ export interface TranslationResources {
             systemProxy: string
             tunMode: string
             tunUnavailable: string
+            windowsTunPackageRequired: string
           }
         }
         system: {

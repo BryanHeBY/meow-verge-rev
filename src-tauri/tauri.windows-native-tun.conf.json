@@ -1,0 +1,11 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBuildCommand": "pnpm run prebuild && pnpm run web:build"
+  },
+  "bundle": {
+    "windows": {
+      "nsis": { "installMode": "perMachine" }
+    }
+  }
+}
