@@ -40,6 +40,10 @@
         "updateFailed": "更新订阅失败"
       },
       "notifications": {
+        "importApplying": "订阅已保存，正在应用配置…",
+        "importApplyFailed": "订阅已保存，但代理节点尚未就绪。",
+        "importApplyRetry": "重试应用",
+        "importNodesReady": "订阅已应用，代理节点已就绪。",
         "importRetry": "订阅导入失败，尝试使用 Meow 代理导入",
         "importFail": "使用 Meow 代理导入订阅失败",
         "importNeedsRefresh": "订阅已导入，但可能需要手动刷新",

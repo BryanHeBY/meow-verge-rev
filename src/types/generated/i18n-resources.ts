@@ -502,8 +502,12 @@ export interface TranslationResources {
           }
           notifications: {
             batchDeleted: string
+            importApplyFailed: string
+            importApplying: string
+            importApplyRetry: string
             importFail: string
             importNeedsRefresh: string
+            importNodesReady: string
             importRetry: string
             importSuccess: string
             profileReactivated: string

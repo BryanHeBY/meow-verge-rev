@@ -40,6 +40,10 @@
         "updateFailed": "به‌روزرسانی پروفایل ناموفق بود"
       },
       "notifications": {
+        "importApplying": "اشتراک ذخیره شد. در حال اعمال پیکربندی…",
+        "importApplyFailed": "اشتراک ذخیره شد، اما گره‌های پراکسی هنوز آماده نیستند.",
+        "importApplyRetry": "تلاش دوباره برای اعمال",
+        "importNodesReady": "اشتراک اعمال شد. گره‌های پراکسی آماده‌اند.",
         "importRetry": "Import failed, retrying with Meow proxy...",
         "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

@@ -40,6 +40,10 @@
         "updateFailed": "تعذّر تحديث الملف الشخصي"
       },
       "notifications": {
+        "importApplying": "تم حفظ الاشتراك. جارٍ تطبيق الإعدادات…",
+        "importApplyFailed": "تم حفظ الاشتراك، لكن عقد الوكيل غير جاهزة بعد.",
+        "importApplyRetry": "إعادة محاولة التطبيق",
+        "importNodesReady": "تم تطبيق الاشتراك. عقد الوكيل جاهزة.",
         "importRetry": "Import failed, retrying with Meow proxy...",
         "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

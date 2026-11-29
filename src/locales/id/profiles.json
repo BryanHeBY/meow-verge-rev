@@ -40,6 +40,10 @@
         "updateFailed": "Gagal memperbarui profil"
       },
       "notifications": {
+        "importApplying": "Langganan disimpan. Menerapkan konfigurasi…",
+        "importApplyFailed": "Langganan disimpan, tetapi node proksi belum siap.",
+        "importApplyRetry": "Coba terapkan lagi",
+        "importNodesReady": "Langganan diterapkan. Node proksi siap.",
         "importRetry": "Import failed, retrying with Meow proxy...",
         "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

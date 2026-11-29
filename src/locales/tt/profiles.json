@@ -40,6 +40,10 @@
         "updateFailed": "Профильне яңартып булмады"
       },
       "notifications": {
+        "importApplying": "Язылу сакланды. Көйләүләр кулланыла…",
+        "importApplyFailed": "Язылу сакланды, ләкин прокси төеннәре әле әзер түгел.",
+        "importApplyRetry": "Кабат кулланып карау",
+        "importNodesReady": "Язылу кулланылды. Прокси төеннәре әзер.",
         "importRetry": "Import failed, retrying with Meow proxy...",
         "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

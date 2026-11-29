@@ -32,6 +32,7 @@ import {
   BaseStyledTextField,
   type DialogRef,
 } from '@/components/base'
+import { waitForImportedNodes } from '@/components/profile/import-readiness'
 import { ProfileItem } from '@/components/profile/profile-item'
 import { ProfileMore } from '@/components/profile/profile-more'
 import {
@@ -44,6 +45,7 @@ import {
   createProfile,
   deleteProfile,
   enhanceProfiles,
+  getProxyView,
   getRuntimeLogs,
   importProfile,
   reorderProfile,
@@ -51,7 +53,11 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { errorDetail, showNotice } from '@/services/notice-service'
-import { revalidateQuery, useQuery } from '@/services/query-client'
+import {
+  revalidateQuery,
+  setCacheData,
+  useQuery,
+} from '@/services/query-client'
 import { useThemeMode } from '@/services/states'
 import {
   useProfileLoadingCache,
@@ -90,6 +96,12 @@ const ProfilePage = () => {
     string | null
   >(null)
   const [loading, setLoading] = useState(false)
+  const [importApply, setImportApply] = useState<'applying' | 'failed' | null>(
+    null,
+  )
+  const pendingImportRef = useRef<
+    { previous?: string | null; target?: string } | undefined
+  >(undefined)
 
   const [batchMode, setBatchMode] = useState(false)
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(
@@ -203,110 +215,107 @@ const ProfilePage = () => {
     return [...new Set([profiles.current ?? ''])].filter(Boolean)
   }
 
-  const onImport = async () => {
-    if (!url) return
+  const applyImportedProfile = useLockFn(async (noticeKey: string) => {
+    const pending = pendingImportRef.current
+    if (!pending) return
+    setImportApply('applying')
+    try {
+      const fresh = await fetchProfilesIntoCache()
+      const target = fresh.current
+      if (
+        !target ||
+        target === pending.previous ||
+        (pending.target && pending.target !== target)
+      ) {
+        pendingImportRef.current = undefined
+        setImportApply(null)
+        showNotice.success(noticeKey)
+        return
+      }
+      if (!pending.target) {
+        showNotice.info('profiles.page.feedback.notifications.importApplying')
+      }
+      pending.target = target
+      if (switchRunnerRef.current) throw new Error('Profile switch in progress')
+
+      const applied = await mutate(() => enhanceProfiles(), {
+        id: 'enhance-profiles',
+        errorNotice: false,
+      })
+      if (!applied.ok || !applied.value)
+        throw new Error('Configuration not applied')
+
+      const view = await waitForImportedNodes(getProxyView)
+      if (!view) throw new Error('Proxy nodes not ready')
+      const current = await fetchProfilesIntoCache()
+      if (current.current === target && !switchRunnerRef.current) {
+        await setCacheData(['getProxyView'], view)
+        showNotice.success(
+          'profiles.page.feedback.notifications.importNodesReady',
+        )
+      }
+      pendingImportRef.current = undefined
+      setImportApply(null)
+    } catch (error) {
+      setImportApply('failed')
+      showNotice.error('profiles.page.feedback.notifications.importApplyFailed')
+      debugLog('[Profile] Imported configuration is not ready', error)
+    }
+  })
+
+  const onImport = useLockFn(async () => {
+    if (!url || importApply === 'applying') return
     if (!isValidUrl(url)) {
       showNotice.error('profiles.page.feedback.errors.invalidUrl')
       return
     }
+
     setLoading(true)
-
-    const prevCurrent = profiles.current
-
-    const handleImportSuccess = async (noticeKey: string) => {
-      showNotice.success(noticeKey)
-      setUrl('')
-      await performRobustRefresh(prevCurrent)
-    }
     try {
-      await mutate(() => importProfile(url), {
-        id: 'import-profile',
-        errorNotice: false,
-      })
-      await handleImportSuccess('shared.feedback.notifications.importSuccess')
-    } catch (initialErr) {
-      console.warn('[订阅导入] 首次导入失败:', initialErr)
-
-      const initialDetail = errorDetail(initialErr)
-      if (initialDetail.toLowerCase().includes('legacy tls')) {
-        showNotice.error(initialErr)
-        return
-      }
-
-      showNotice.info('profiles.page.feedback.notifications.importRetry')
+      // The cache can still hold the previous selection when the command emits
+      // its profile event. Compare persisted state before and after the import.
+      const previous = (await fetchProfilesIntoCache()).current
+      let noticeKey = 'shared.feedback.notifications.importSuccess'
       try {
-        await mutate(
-          () =>
-            importProfile(url, {
-              with_proxy: false,
-              self_proxy: true,
-            }),
-          {
-            id: 'import-profile',
-            errorNotice: false,
-          },
-        )
-        await handleImportSuccess(
-          'shared.feedback.notifications.importWithClashProxy',
-        )
-      } catch (retryErr) {
-        showNotice.error(
-          'profiles.page.feedback.notifications.importFail',
-          retryErr,
-        )
+        await mutate(() => importProfile(url), {
+          id: 'import-profile',
+          errorNotice: false,
+        })
+      } catch (initialErr) {
+        if (errorDetail(initialErr).toLowerCase().includes('legacy tls')) {
+          throw initialErr
+        }
+        showNotice.info('profiles.page.feedback.notifications.importRetry')
+        try {
+          await mutate(
+            () => importProfile(url, { with_proxy: false, self_proxy: true }),
+            {
+              id: 'import-profile',
+              errorNotice: false,
+            },
+          )
+          noticeKey = 'shared.feedback.notifications.importWithClashProxy'
+        } catch (retryErr) {
+          showNotice.error(
+            'profiles.page.feedback.notifications.importFail',
+            retryErr,
+          )
+          return
+        }
       }
+      setUrl('')
+      pendingImportRef.current = { previous }
+      await applyImportedProfile(noticeKey)
+    } catch (error) {
+      showNotice.error(error)
     } finally {
       setLoading(false)
     }
-  }
+  })
 
-  // `useProfiles` already retries three times; add only one business-level retry.
-  const performRobustRefresh = async (prevCurrent?: string | null) => {
-    let retryCount = 0
-    const maxRetries = 1
-    const baseDelay = 200
-
-    while (retryCount < maxRetries) {
-      try {
-        debugLog(`[导入刷新] 第${retryCount + 1}次尝试刷新配置数据`)
-
-        const fresh = await fetchProfilesIntoCache()
-
-        await new Promise((resolve) =>
-          setTimeout(resolve, baseDelay * (retryCount + 1)),
-        )
-
-        if (fresh?.current !== prevCurrent) {
-          await onEnhance(false)
-        }
-        return
-      } catch (error) {
-        console.error(`[导入刷新] 第${retryCount + 1}次刷新失败:`, error)
-        retryCount++
-        await new Promise((resolve) =>
-          setTimeout(resolve, baseDelay * retryCount),
-        )
-      }
-    }
-
-    console.warn(`[导入刷新] 常规刷新失败，尝试清除缓存重新获取`)
-    try {
-      const fresh = await fetchProfilesIntoCache()
-      if (fresh?.current !== prevCurrent) {
-        await onEnhance(false)
-      }
-      showNotice.error(
-        'profiles.page.feedback.notifications.importNeedsRefresh',
-        3000,
-      )
-    } catch (finalError) {
-      console.error(`[导入刷新] 最终刷新尝试失败:`, finalError)
-      showNotice.error(
-        'profiles.page.feedback.notifications.importSuccess',
-        5000,
-      )
-    }
-  }
+  const retryImportedProfile = useLockFn(async () => {
+    await applyImportedProfile('shared.feedback.notifications.importSuccess')
+  })
 
   const onDragEnd = async (event: DragEndEvent) => {
     const { operation, canceled } = event
@@ -851,7 +860,7 @@ const ProfilePage = () => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) {
               return
             }
-            if (!url || loading) {
+            if (!url || loading || importApply === 'applying') {
               return
             }
             event.preventDefault()
@@ -884,7 +893,7 @@ const ProfilePage = () => {
           }}
         />
         <Button
-          disabled={!url}
+          disabled={!url || importApply === 'applying'}
           loading={loading}
           variant="contained"
           size="small"
@@ -903,11 +912,36 @@ const ProfilePage = () => {
         </Button>
       </Stack>
 
+      {importApply && (
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ mx: '10px', minHeight: 32, alignItems: 'center' }}
+        >
+          <Box
+            role="status"
+            aria-live="polite"
+            sx={{ color: 'text.secondary', fontSize: 13 }}
+          >
+            {t(
+              importApply === 'applying'
+                ? 'profiles.page.feedback.notifications.importApplying'
+                : 'profiles.page.feedback.notifications.importApplyFailed',
+            )}
+          </Box>
+          {importApply === 'failed' && (
+            <Button size="small" onClick={retryImportedProfile}>
+              {t('profiles.page.feedback.notifications.importApplyRetry')}
+            </Button>
+          )}
+        </Stack>
+      )}
+
       <Box
         sx={{
           pl: '10px',
           pr: '10px',
-          height: 'calc(100% - 48px)',
+          height: importApply ? 'calc(100% - 80px)' : 'calc(100% - 48px)',
           overflowY: 'auto',
         }}
       >

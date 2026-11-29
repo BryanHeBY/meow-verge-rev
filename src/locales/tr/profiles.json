@@ -40,6 +40,10 @@
         "updateFailed": "Profil güncellenemedi"
       },
       "notifications": {
+        "importApplying": "Abonelik kaydedildi. Yapılandırma uygulanıyor…",
+        "importApplyFailed": "Abonelik kaydedildi ancak proxy düğümleri henüz hazır değil.",
+        "importApplyRetry": "Uygulamayı yeniden dene",
+        "importNodesReady": "Abonelik uygulandı. Proxy düğümleri hazır.",
         "importRetry": "İçe aktarma başarısız oldu, Meow vekil ile yeniden deneniyor...",
         "importFail": "Meow vekil ile bile içe aktarma başarısız oldu",
         "importNeedsRefresh": "Profil içe aktarıldı ancak elle yenilemek gerekebilir",

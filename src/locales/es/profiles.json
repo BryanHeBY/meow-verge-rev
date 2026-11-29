@@ -40,6 +40,10 @@
         "updateFailed": "No se pudo actualizar la suscripción"
       },
       "notifications": {
+        "importApplying": "Suscripción guardada. Aplicando la configuración…",
+        "importApplyFailed": "Suscripción guardada, pero los nodos proxy aún no están listos.",
+        "importApplyRetry": "Reintentar aplicación",
+        "importNodesReady": "Suscripción aplicada. Los nodos proxy están listos.",
         "importRetry": "Error al importar la suscripción. Intentando con el proxy de Meow...",
         "importFail": "Error al importar incluso con el proxy de Meow",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

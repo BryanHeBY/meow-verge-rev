@@ -40,6 +40,10 @@
         "updateFailed": "Failed to update profile"
       },
       "notifications": {
+        "importApplying": "Subscription saved. Applying configuration…",
+        "importApplyFailed": "Subscription saved, but the proxy nodes are not ready.",
+        "importApplyRetry": "Retry applying",
+        "importNodesReady": "Subscription applied. Proxy nodes are ready.",
         "importRetry": "Import failed, retrying with Meow proxy...",
         "importFail": "Import failed even with Meow proxy",
         "importNeedsRefresh": "Profile imported but may need manual refresh",

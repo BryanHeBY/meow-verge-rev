@@ -40,6 +40,10 @@
         "updateFailed": "Falha ao atualizar o perfil"
       },
       "notifications": {
+        "importApplying": "Assinatura salva. Aplicando a configuração…",
+        "importApplyFailed": "Assinatura salva, mas os nós de proxy ainda não estão prontos.",
+        "importApplyRetry": "Tentar aplicar novamente",
+        "importNodesReady": "Assinatura aplicada. Os nós de proxy estão prontos.",
         "importRetry": "Falha na importação, tentando novamente com o proxy Meow...",
         "importFail": "Falha na importação mesmo com o proxy Meow",
         "importNeedsRefresh": "Perfil importado, mas pode precisar de atualização manual",

@@ -40,6 +40,10 @@
         "updateFailed": "Abonnement konnte nicht aktualisiert werden"
       },
       "notifications": {
+        "importApplying": "Abonnement gespeichert. Konfiguration wird angewendet…",
+        "importApplyFailed": "Abonnement gespeichert, aber die Proxy-Knoten sind noch nicht bereit.",
+        "importApplyRetry": "Erneut anwenden",
+        "importNodesReady": "Abonnement angewendet. Die Proxy-Knoten sind bereit.",
         "importRetry": "Import des Abonnements fehlgeschlagen. Versuche es mit dem Clash-Proxy erneut...",
         "importFail": "Import des Abonnements auch mit Clash-Proxy fehlgeschlagen",
         "importNeedsRefresh": "Abonnement importiert, muss aber eventuell manuell aktualisiert werden",
