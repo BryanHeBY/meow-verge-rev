@@ -46,8 +46,9 @@ meow_standard_registration() {
         done
         [ ! -e "$openrc" ] && [ ! -L "$openrc" ] || return 1
         meow_path_is_protected "$unit" || return 1
+        /usr/bin/grep -Eq '^Group=[A-Za-z0-9_.-]+$' "$unit" || return 1
         actual=$(/usr/bin/sed -E 's/^Group=[A-Za-z0-9_.-]+$/Group={group}/' "$unit") || return 1
-        [ "$actual" = "$(/usr/bin/cat <<'SYSTEMD'
+        standard=$(/usr/bin/cat <<'SYSTEMD'
 [Unit]
 Description=Meow Verge Service manages the pinned Meow core.
 After=network-online.target nftables.service iptables.service
@@ -64,7 +65,18 @@ RuntimeDirectoryMode=0755
 [Install]
 WantedBy=multi-user.target
 SYSTEMD
-)" ]
+) || return 1
+        [ "$actual" != "$standard" ] || return 0
+
+        # Older Meow installers registered the same daemon/unit from bin/.
+        # Both versions launch the root-owned approved core in cores/. Only
+        # accept this exact historical unit; no rewriting or invoking it.
+        legacy=$(printf '%s\n' "$standard" | /usr/bin/sed \
+            's|^ExecStart=/var/lib/meow-verge-service/install/meow-verge-service$|ExecStart=/var/lib/meow-verge-service/bin/meow-verge-service|') ||
+            return 1
+        [ "$actual" = "$legacy" ] || return 1
+        meow_path_is_protected "$approved" && [ -x "$approved" ] || return 1
+        service=$legacy_service
     else
         # Never source the registration or a local OpenRC override as root.
         override=/etc/conf.d/meow-verge-service
@@ -94,13 +106,15 @@ meow_stage_installed_core() {
     unit=/etc/systemd/system/meow-verge-service.service
     openrc=/etc/init.d/meow-verge-service
     service=/var/lib/meow-verge-service/install/meow-verge-service
+    legacy_service=/var/lib/meow-verge-service/bin/meow-verge-service
+    approved=/var/lib/meow-verge-service/cores/verge-meow
     core=/usr/bin/verge-meow
     installer=/usr/bin/meow-verge-service-install
     if [ ! -e "$unit" ] && [ ! -L "$unit" ] && [ ! -e "$openrc" ] && [ ! -L "$openrc" ]; then
         return 0
     fi
     if ! meow_standard_registration ||
-        ! meow_path_is_protected "$service" ||
+        ! meow_path_is_protected "$service" || [ ! -x "$service" ] ||
         ! meow_path_is_protected "$core" || [ ! -x "$core" ] ||
         ! meow_path_is_protected "$installer" || [ ! -x "$installer" ]; then
         printf '%s\n' 'Meow Verge Rev: core not staged: existing service or package files are not trusted. Use the app to repair the service before next activation.' >&2

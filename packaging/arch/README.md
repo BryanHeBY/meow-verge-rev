@@ -20,8 +20,13 @@ or start the service, install PolicyKit rules, or grant file capabilities.
 Service setup is a separate opt-in action requiring administrator approval.
 On upgrade, Debian's postinst and Arch's post_upgrade only refresh the
 approved copy of the packaged Meow core if this product's service has
-already been registered. They never enable, start, stop, or restart the
-service or a running core, and they leave other proxy installations alone.
+already been registered. This includes the exact older systemd registration
+whose daemon resides in `/var/lib/meow-verge-service/bin/`, provided its
+existing approved-core store is protected. The hook stages only the core;
+it does not rewrite the registration or replace the registered daemon.
+They never enable, start, stop, or restart the service or a running core, and
+they leave other proxy installations alone. The refreshed core is picked up
+at the next explicit activation, not by restarting the running connection.
 If core staging fails, the upgrade warns without uninstalling or restarting
 anything; repair via the app before the next explicit activation.
 Regular builds omit the helpers unless explicitly built and bundled.

@@ -20,7 +20,6 @@ for command in curl ip openbox python3 "$gui_command" Xvfb; do
 done
 state=/var/lib/meow-verge-service
 approved="$state/cores/verge-meow"
-service="$state/install/meow-verge-service"
 unit=/etc/systemd/system/meow-verge-service.service
 enable=/etc/systemd/system/multi-user.target.wants/meow-verge-service.service
 work=$(mktemp -d /run/mvr-upgrade.XXXXXXXX)
@@ -83,43 +82,64 @@ else
     fixture="$work/old.pkg.tar.gz"
     bsdtar -czf "$fixture" -C "$staging" .PKGINFO usr
 fi
-package_install "$fixture"
-[[ $(package_version) == "$old_version" && $(digest /usr/bin/verge-meow) == "$old" ]]
-# Mirror the installer's protected parent/file requirements, with an
-# additional deterministic mode check for all the old fixture executables.
-for parent in / /usr /usr/bin; do
-    [[ -d $parent && ! -L $parent && $(stat -c %u "$parent") == 0 ]]
-    (( (8#$(stat -c %a "$parent") & 07022) == 0 ))
-done
-for binary in "${package_executables[@]}" verge-meow; do
-    executable="/usr/bin/$binary"
-    [[ -f $executable && ! -L $executable && $(stat -c '%a:%u:%g' "$executable") == 755:0:0 ]]
-    cmp -s "$executable" "$staging/usr/bin/$binary"
-done
-install -Dm550 /usr/bin/meow-verge-service "$service"
-install -d -m755 "$(dirname "$unit")"
-sed -e "s|{exec_start}|$service|g" -e 's/{group}/root/g' \
-    -e 's/{runtime_directory}/meow-verge-service/g' "$template" > "$unit"
-chmod 644 "$unit"
-meow-verge-service-install --install-core /usr/bin/verge-meow --sha256 "$old"
-[[ $(digest "$approved") == "$old" ]]
-"$approved" 90 &
-old_pid=$!
-for ((i=0; i<30; i++)); do
-    [[ $(readlink "/proc/$old_pid/exe") == "$approved" ]] && break
-    sleep .05
-done
-[[ $(digest "/proc/$old_pid/exe") == "$old" ]]
+# Exercise the historical registration first while the current daemon path
+# is absent. Keep current last for the separate native GUI smoke.
+absent "$state/install/meow-verge-service"
+for registration in bin install; do
+    package_install "$fixture"
+    [[ $(package_version) == "$old_version" && $(digest /usr/bin/verge-meow) == "$old" ]]
+    # Mirror the installer's protected parent/file requirements, with an
+    # additional deterministic mode check for all the old fixture executables.
+    for parent in / /usr /usr/bin; do
+        [[ -d $parent && ! -L $parent && $(stat -c %u "$parent") == 0 ]]
+        (( (8#$(stat -c %a "$parent") & 07022) == 0 ))
+    done
+    for binary in "${package_executables[@]}" verge-meow; do
+        executable="/usr/bin/$binary"
+        [[ -f $executable && ! -L $executable && $(stat -c '%a:%u:%g' "$executable") == 755:0:0 ]]
+        cmp -s "$executable" "$staging/usr/bin/$binary"
+    done
+    service="$state/$registration/meow-verge-service"
+    install -d -m700 "$state" "$state/$registration"
+    install -m550 /usr/bin/meow-verge-service "$service"
+    registered_daemon=$(digest "$service")
+    install -d -m755 "$(dirname "$unit")"
+    sed -e "s|{exec_start}|$service|g" -e 's/{group}/root/g' \
+        -e 's/{runtime_directory}/meow-verge-service/g' "$template" > "$unit"
+    chmod 644 "$unit"
+    registered_unit=$(digest "$unit")
+    meow-verge-service-install --install-core /usr/bin/verge-meow --sha256 "$old"
+    [[ $(digest "$approved") == "$old" ]]
+    "$approved" 90 &
+    old_pid=$!
+    for ((i=0; i<30; i++)); do
+        [[ $(readlink "/proc/$old_pid/exe") == "$approved" ]] && break
+        sleep .05
+    done
+    [[ $(digest "/proc/$old_pid/exe") == "$old" ]]
 
-# The fixture must not call the approval helper for candidate bytes.
-package_install "$package"
-[[ $(package_version) == "$version" ]]
-absent /run/mvr-upgrade-manager-attempt; absent "$enable"
-[[ $(digest "/proc/$old_pid/exe") == "$old" ]]
-[[ $(digest /usr/bin/verge-meow) == "$candidate" && $(digest "$approved") == "$candidate" ]]
-kill "$old_pid"; wait "$old_pid" || :; old_pid=
+    # The fixture must not call the approval helper for candidate bytes.
+    package_install "$package"
+    [[ $(package_version) == "$version" ]]
+    absent /run/mvr-upgrade-manager-attempt; absent "$enable"
+    [[ $(digest "/proc/$old_pid/exe") == "$old" ]]
+    [[ $(digest "$unit") == "$registered_unit" && $(digest "$service") == "$registered_daemon" ]]
+    [[ $(digest /usr/bin/verge-meow) == "$candidate" && $(digest "$approved") == "$candidate" ]]
+    if [[ $registration == bin ]]; then
+        # An interrupted package transaction may replay the same upgrade.
+        # The real helper should leave its newly staged inode in place.
+        staged_inode=$(stat -c '%d:%i' "$approved")
+        package_install "$package"
+        [[ $(stat -c '%d:%i' "$approved") == "$staged_inode" ]]
+        [[ $(digest "$approved") == "$candidate" && $(digest "/proc/$old_pid/exe") == "$old" ]]
+        [[ $(digest "$unit") == "$registered_unit" && $(digest "$service") == "$registered_daemon" ]]
+        absent /run/mvr-upgrade-manager-attempt; absent "$enable"
+    fi
+    kill "$old_pid"; wait "$old_pid" || :; old_pid=
+    printf 'package_upgrade=%s registration=%s old_sha256=%s installed_and_approved_sha256=%s old_process_retained=yes\n' \
+        "$mode" "$registration" "$old" "$candidate"
+done
 printf '%s\n' "$candidate" > /run/mvr-upgrade-approved-sha256
-printf 'package_upgrade=%s old_sha256=%s installed_and_approved_sha256=%s old_process_retained=yes\n' "$mode" "$old" "$candidate"
 # Mark service registration for the GUI without starting or enabling a host
 # service. The actual installed daemon is started by the isolated GUI driver.
 mkdir -p /run/openrc /etc/init.d

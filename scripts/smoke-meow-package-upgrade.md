@@ -11,8 +11,11 @@ same native package manager and retains all four trusted non-core
 executables (app, service, installer and uninstaller) with a distinct
 inert core (native sleep). The real helper
 stages those old bytes. The candidate package alone must refresh the
-approved core without replacing the running old inode or invoking the
-service manager. Only afterwards does the fixture explicitly start the
+approved core without replacing the running old inode, altering the unit
+or registered daemon, or invoking the service manager. It checks both the
+historical `bin/` and current `install/` systemd layouts, and replays the
+historical upgrade to verify that an unchanged approved inode stays put.
+Only afterwards does the fixture explicitly start the
 private service and packaged app to verify a live controller and
 the digest of the service-owned process's opened /proc executable. Debian
 checks the service-mode page using the existing WebKit driver; Arch verifies
