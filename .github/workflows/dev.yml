@@ -180,12 +180,23 @@ jobs:
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
+      - name: Label the opt-in Windows x64 installer
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        shell: pwsh
+        run: |
+          $directory = "target/${{ matrix.target }}/release/bundle/nsis"
+          $installers = @(Get-ChildItem -LiteralPath $directory -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one Windows x64 installer, found $($installers.Count)"
+          }
+          $installer = $installers[0]
+          Rename-Item -LiteralPath $installer.FullName -NewName ($installer.BaseName + '-native-tun.exe')
+
       - name: Upload Artifacts (Windows)
         if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: ${{ matrix.id == 'windows' && inputs.windows_native_tun && 'meow-verge-windows-x64-native-tun' || matrix.id }}
           path: target/${{ matrix.target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
 
