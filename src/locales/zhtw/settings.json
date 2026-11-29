@@ -100,7 +100,7 @@
       "title": "Meow 設定",
       "form": {
         "fields": {
-          "allowLan": "區域網路連線",
+          "allowLan": "允許區域網路（覆寫）",
           "dnsOverwrite": "DNS 覆寫",
           "ipv6": "IPv6",
           "unifiedDelay": "統一延遲",
@@ -137,6 +137,7 @@
           }
         },
         "tooltips": {
+          "allowLan": "覆寫所有訂閱的 allow-lan。僅在需要讓區域網路裝置使用此代理時開啟。",
           "networkInterface": "網路介面",
           "unifiedDelay": "開啟統一延遲時，會進行兩次延遲測試，以消除連線握手等帶來的不同類型節點的延遲差異",
           "logLevel": "僅對日誌目錄 Service 資料夾下的內核日誌檔案生效",

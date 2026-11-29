@@ -101,7 +101,7 @@
       "title": "Meow Setting",
       "form": {
         "fields": {
-          "allowLan": "Allow LAN",
+          "allowLan": "Allow LAN (Override)",
           "dnsOverwrite": "DNS Overwrite",
           "ipv6": "IPv6",
           "unifiedDelay": "Unified Delay",
@@ -138,6 +138,7 @@
           }
         },
         "tooltips": {
+          "allowLan": "Overrides allow-lan for every subscription. Enable only if devices on your local network should be able to use this proxy.",
           "networkInterface": "Network Interface",
           "unifiedDelay": "When unified delay is turned on, two delay tests will be performed to eliminate the delay differences between different types of nodes caused by connection handshakes, etc",
           "logLevel": "This parameter is valid only for kernel log files in the log directory Service folder",

@@ -217,6 +217,7 @@ const settingsCatalog: readonly SettingEntry[] = [
     'settings.sections.system.fields.silentStart': 'silent start ',
   }),
   ...group(clash, {
+    'settings.sections.clash.form.fields.allowLan': 'allow-lan local network',
     'settings.sections.clash.form.fields.dnsOverwrite': 'dns overwrite ',
   }),
   ...group(dns, {

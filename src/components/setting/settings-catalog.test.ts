@@ -16,6 +16,15 @@ const search = (query: string, platform: string, state?: RunState) =>
 
 describe('Meow settings availability', () => {
   it.each(['linux', 'windows', 'macos'])(
+    'finds the allow-lan override on %s',
+    (platform) => {
+      expect(search('allow-lan', platform)).toContain(
+        'settings.sections.clash.form.fields.allowLan',
+      )
+    },
+  )
+
+  it.each(['linux', 'windows', 'macos'])(
     'does not offer a core switch, core updater, or privileged TUN flow on %s',
     (platform) => {
       const ids = search('settings', platform)

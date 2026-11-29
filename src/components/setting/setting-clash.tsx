@@ -42,7 +42,8 @@ const SettingClash = ({ onError }: Props) => {
   const displayedMixedPort = useDisplayedMixedPort()
   const [, setClashLog] = useClashLog()
 
-  const { 'log-level': logLevel } = clash ?? {}
+  const { 'log-level': logLevel, 'allow-lan': allowLan } = clash ?? {}
+  const [lanUpdating, setLanUpdating] = useState(false)
 
   const [dnsConfirmation, setDnsConfirmation] = useState<{
     profileUid: string
@@ -90,6 +91,17 @@ const SettingClash = ({ onError }: Props) => {
     },
   )
 
+  const handleLanToggle = useLockFn(async (enabled: boolean) => {
+    setLanUpdating(true)
+    try {
+      await patchClash({ 'allow-lan': enabled })
+    } catch (err: any) {
+      onError(err)
+    } finally {
+      setLanUpdating(false)
+    }
+  })
+
   const closeDnsConfirmation = () => {
     if (!dnsUpdating) setDnsConfirmation(null)
   }
@@ -122,6 +134,28 @@ const SettingClash = ({ onError }: Props) => {
           {t('settings.modals.dns.protection.message')}
         </Typography>
       </BaseDialog>
+      <SettingItem
+        data-setting-target="settings.sections.clash.form.fields.allowLan"
+        label={t('settings.sections.clash.form.fields.allowLan')}
+        extra={
+          <TooltipIcon
+            title={t('settings.sections.clash.form.tooltips.allowLan')}
+            sx={{ opacity: '0.7' }}
+          />
+        }
+      >
+        <Switch
+          edge="end"
+          checked={allowLan ?? false}
+          disabled={allowLan === undefined || lanUpdating}
+          slotProps={{
+            input: {
+              'aria-label': t('settings.sections.clash.form.fields.allowLan'),
+            },
+          }}
+          onChange={(_, checked) => handleLanToggle(checked)}
+        />
+      </SettingItem>
       <SettingItem
         data-setting-target="settings.sections.clash.form.fields.dnsOverwrite"
         label={t('settings.sections.clash.form.fields.dnsOverwrite')}
