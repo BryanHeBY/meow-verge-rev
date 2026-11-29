@@ -64,12 +64,14 @@ jobs:
               names = {entry.filename for entry in entries}
               if len(entries) > 16 or len(entries) != len(names):
                   raise SystemExit("unexpected diagnostic ZIP entry count or duplicate")
-              if not all(re.fullmatch(r"[A-Za-z0-9_.+%-]+", name) and name not in {".", ".."}
+              package = "Meow Verge Rev_2.6.0_arm64.deb"
+              if not all(name == package or (
+                      re.fullmatch(r"[A-Za-z0-9_.+%-]+", name) and name not in {".", ".."})
                          for name in names):
                   raise SystemExit("unsafe diagnostic ZIP entry")
               packages = {name for name in names if name.endswith(".deb")}
-              if not required <= names or len(packages) != 1:
-                  raise SystemExit("missing fixed producer receipts or package")
+              if not required <= names or packages != {package}:
+                  raise SystemExit("missing fixed producer receipts or exact package filename")
               for entry in entries:
                   if entry.filename not in required | packages:
                       continue
