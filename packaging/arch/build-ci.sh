@@ -101,7 +101,7 @@ archrun pacman-key --populate archlinuxarm
 upgrade_deps=()
 if [[ ${MVR_UPGRADE_SMOKE:-0} == 1 ]]; then
     upgrade_deps=(curl iproute2 openbox xdotool xorg-server-xvfb)
-    if [[ $arch_fault_diagnostic == 1 ]]; then upgrade_deps+=(gdb); fi
+    if [[ $arch_fault_diagnostic == 1 ]]; then upgrade_deps+=(dbus gdb); fi
 fi
 archrun pacman -Syu --needed --noconfirm --ignore linux-aarch64 base-devel binutils python "${upgrade_deps[@]}"
 archrun useradd --create-home --shell /bin/bash builder

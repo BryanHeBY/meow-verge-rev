@@ -6,9 +6,11 @@ import http.client
 import json
 import os
 from pathlib import Path
+import pwd
 import queue
 import resource
 import shlex
+import shutil
 import signal
 import socket
 import socketserver
@@ -275,7 +277,7 @@ int main(int argc, char **argv) {
 def webkit_control_receipt(env):
     if env.get("MVR_ARCH_FAULT_DIAGNOSTIC") != "1":
         return
-    with tempfile.TemporaryDirectory(prefix="mvr-webkit-control-", dir=env["XDG_RUNTIME_DIR"]) as tmp:
+    with tempfile.TemporaryDirectory(prefix="mvr-webkit-control-", dir="/tmp") as tmp:
         source = Path(tmp) / "control.c"
         binary = Path(tmp) / "control"
         source.write_text(_WEBKIT_CONTROL)
@@ -293,23 +295,116 @@ def webkit_control_receipt(env):
             print("Arch native WebKitGTK control: prerequisites unavailable", file=sys.stderr)
             return
         try:
-            control = subprocess.Popen([str(binary)], env=env, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       start_new_session=True)
-            try:
-                status = control.wait(timeout=9)
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(control.pid, signal.SIGKILL)
-                control.wait(timeout=3)
-        except (OSError, subprocess.TimeoutExpired):
-            print("Arch native WebKitGTK control: execution unavailable or timed out", file=sys.stderr)
+            account = pwd.getpwnam("builder")
+        except KeyError:
+            print("Arch native WebKitGTK control: synthetic builder unavailable", file=sys.stderr)
             return
-        outcome = {0: "offline-page-loaded", 20: "gtk-display-unavailable",
-                   21: "web-process-terminated", 22: "web-load-timeout",
-                   23: "web-load-failed", 24: "invalid-control-transitions",
-                   -signal.SIGSEGV: "sigsegv"}.get(status, "other-exit")
-        print(f"Arch native WebKitGTK control: outcome={outcome}; uid={os.geteuid()}", file=sys.stderr)
+        if account.pw_uid == 0 or account.pw_gid == 0:
+            print("Arch native WebKitGTK control: invalid synthetic builder", file=sys.stderr)
+            return
+        for user, session_bus in ((False, False), (False, True), (True, False), (True, True)):
+            identity = account if user else None
+            status = run_webkit_control(binary, env, identity, session_bus)
+            mode = f"uid={'builder' if user else 'root'}; session={'private' if session_bus else 'absent'}"
+            outcome = {0: "offline-page-loaded", 20: "gtk-display-unavailable",
+                       21: "web-process-terminated", 22: "web-load-timeout",
+                       23: "web-load-failed", 24: "invalid-control-transitions",
+                       -signal.SIGSEGV: "sigsegv"}.get(status, "unavailable-or-other-exit")
+            print(f"Arch native WebKitGTK control: {mode}; outcome={outcome}", file=sys.stderr)
+            if user and session_bus and status == 0:
+                package_window_control(env, account)
+
+
+@contextlib.contextmanager
+def private_desktop_case(base, identity, session_bus):
+    # Exactly the same X/graphics configuration; separate fresh writable
+    # application paths. Neither uid reads its real home nor system/session bus.
+    with tempfile.TemporaryDirectory(prefix="mvr-webkit-case-", dir="/tmp") as tmp:
+        root = Path(tmp)
+        uid = 0 if identity is None else identity.pw_uid
+        gid = 0 if identity is None else identity.pw_gid
+        desktop = {key: base[key] for key in (
+            "PATH", "DISPLAY", "GDK_BACKEND", "GSETTINGS_BACKEND", "XDG_SESSION_TYPE",
+            "WEBKIT_DISABLE_COMPOSITING_MODE", "LIBGL_ALWAYS_SOFTWARE", "LANG", "LC_ALL")}
+        for key in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+                    "XDG_RUNTIME_DIR", "XDG_STATE_HOME"):
+            directory = root / key.lower()
+            directory.mkdir(mode=0o700)
+            os.chown(directory, uid, gid)
+            desktop[key] = str(directory)
+        desktop["DBUS_SYSTEM_BUS_ADDRESS"] = f"unix:path={root}/no-system-bus"
+        if not session_bus:
+            desktop["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={root}/no-session-bus"
+        launch = [] if identity is None else ["/usr/bin/runuser", "-u", "builder", "--"]
+        launch += ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in desktop.items())]
+        if session_bus:
+            launch += ["/usr/bin/dbus-run-session", "--"]
+        local_binary = root / "control"
+        yield root, launch, desktop, local_binary
+
+
+@contextlib.contextmanager
+def diagnostic_session(args):
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        yield process
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=3)
+
+
+def run_webkit_control(binary, env, identity, session_bus):
+    with private_desktop_case(env, identity, session_bus) as (root, launch, _, local_binary):
+        shutil.copy2(binary, local_binary)
+        if identity:
+            os.chown(local_binary, identity.pw_uid, identity.pw_gid)
+            os.chown(root, identity.pw_uid, identity.pw_gid)
+        try:
+            with diagnostic_session([*launch, str(local_binary)]) as process:
+                status = process.wait(timeout=9)
+                # runuser/dbus-run-session return shell-form status for some
+                # inferior signals; preserve the comparator's fixed receipt.
+                return -signal.SIGSEGV if status == 128 + signal.SIGSEGV else status
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+
+def package_window_control(env, account):
+    # Check desktop mapping only. A new user does not own the existing root
+    # service session and must not publish the main upgrade's approval receipt.
+    with private_desktop_case(env, account, True) as (root, launch, desktop, _):
+        data = Path(desktop["XDG_DATA_HOME"])
+        for source in Path(env["XDG_DATA_HOME"]).iterdir():
+            if source.name not in {
+                    "io.github.bryanheby.meow-verge-rev", "io.github.bryanheby.meow-verge-rev.dev"}:
+                continue
+            for relative in ("verge.yaml", "profiles.yaml", "profiles/local.yaml"):
+                output = data / source.name / relative
+                output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.copyfile(source / relative, output)
+        for path in data.rglob("*"):
+            os.chown(path, account.pw_uid, account.pw_gid)
+        os.chown(root, account.pw_uid, account.pw_gid)
+        try:
+            with diagnostic_session([*launch, "/usr/bin/meow-verge-rev"]) as process:
+                # Match the packaged app class, not the wrapper PID. No
+                # other MVR process is launched on this disposable Xvfb.
+                def package_visible():
+                    if process.poll() is not None:
+                        raise AssertionError("diagnostic package exited")
+                    windows = subprocess.run(
+                        ["/usr/bin/xdotool", "search", "--onlyvisible", "--class", "meow-verge"],
+                        env=desktop, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=3)
+                    return windows.returncode == 0
+                eventually("diagnostic package window", package_visible, seconds=8)
+            outcome = "window-visible"
+        except (OSError, AssertionError, subprocess.TimeoutExpired):
+            outcome = "window-not-observed"
+        print(f"Arch package window control: uid=builder; session=private; outcome={outcome}",
+              file=sys.stderr)
 
 
 @contextlib.contextmanager
