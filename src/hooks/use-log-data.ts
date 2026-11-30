@@ -19,6 +19,13 @@ const EMPTY_LOGS: ILogItem[] = []
 // The log snapshot is shared by the subscription and survives route remounts.
 let loadedHistoryGeneration: string | null = null
 let historyRevision = 0
+const markHistoryLoaded = (generation: string | null) => {
+  loadedHistoryGeneration = generation
+}
+const invalidateHistory = (generation: string | null) => {
+  historyRevision += 1
+  markHistoryLoaded(generation)
+}
 const LOG_LEVEL_FILTERS: Record<LogLevel, LogType[]> = {
   DEBUG: DEFAULT_LOG_TYPES,
   INFO: ['info', 'warning', 'error'],
@@ -136,7 +143,7 @@ export const useLogData = () => {
           void getClashLogs()
             .then((logs) => {
               if (!isMounted() || requestedRevision !== historyRevision) return
-              loadedHistoryGeneration = generation
+              markHistoryLoaded(generation)
               next((current) =>
                 appendLogs(
                   filterLogsByLevel(logs, allowedTypes),
@@ -164,18 +171,15 @@ export const useLogData = () => {
     }
 
     previousLogLevelRef.current = logLevel
-    historyRevision += 1
-    loadedHistoryGeneration = null
+    invalidateHistory(null)
     refresh()
   }, [logLevel, refresh])
 
   const refreshGetClashLog = (clear = false) => {
-    historyRevision += 1
+    invalidateHistory(clear ? generation : null)
     if (clear) {
-      loadedHistoryGeneration = generation
       setData([])
     } else {
-      loadedHistoryGeneration = null
       refresh()
     }
   }

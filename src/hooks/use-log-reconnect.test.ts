@@ -80,9 +80,7 @@ function socket() {
 }
 
 function LogConsumer() {
-  const log = useLogData()
-  harness.painted = log.response.data.map((row) => row.payload)
-  return log
+  return useLogData()
 }
 
 function render(
@@ -91,7 +89,9 @@ function render(
 ) {
   harness.snapshot = { mode, coreConnectionGeneration: generation }
   harness.cursor = 0
-  return LogConsumer()
+  const log = LogConsumer()
+  harness.painted = log.response.data.map((row) => row.payload)
+  return log
 }
 
 const settle = async () => {

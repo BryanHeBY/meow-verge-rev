@@ -46,7 +46,7 @@ function socket() {
   }
 }
 
-function read() {
+function ConnectionConsumer() {
   const current = h.dispose.splice(0)
   const totals = useConnectionData().response.data
   const summary = useConnectionSummaryData().response.data
@@ -70,14 +70,14 @@ it('retires queued details and old count callbacks on same-mode replacement', as
   h.details.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
   h.counts.mockResolvedValueOnce(firstCount).mockResolvedValueOnce(secondCount)
   h.generation = 'service-1'
-  expect(read()).toEqual([0, 0])
+  expect(ConnectionConsumer()).toEqual([0, 0])
   await Promise.resolve()
   first.send({ uploadTotal: 12 })
   first.send({ uploadTotal: 34 })
   firstCount.send({ count: 2 })
-  expect(read()).toEqual([12, 2])
+  expect(ConnectionConsumer()).toEqual([12, 2])
   h.generation = 'service-2'
-  expect(read()).toEqual([0, 0])
+  expect(ConnectionConsumer()).toEqual([0, 0])
   await Promise.resolve()
   expect(first.close).toHaveBeenCalledTimes(1)
   expect(firstCount.close).toHaveBeenCalledTimes(1)
@@ -86,9 +86,9 @@ it('retires queued details and old count callbacks on same-mode replacement', as
   first.send({ uploadTotal: 78 })
   firstCount.send({ count: 5 })
   await vi.advanceTimersByTimeAsync(600)
-  expect(read()).toEqual([56, 3])
+  expect(ConnectionConsumer()).toEqual([56, 3])
   h.generation = null
-  expect(read()).toEqual([0, 0])
+  expect(ConnectionConsumer()).toEqual([0, 0])
   expect(second.close).toHaveBeenCalledTimes(1)
   expect(secondCount.close).toHaveBeenCalledTimes(1)
 })
