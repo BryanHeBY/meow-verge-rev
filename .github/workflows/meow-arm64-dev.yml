@@ -41,6 +41,10 @@ on:
         description: Run the isolated native GUI/service TUN and IPv4 cold-boot regressions
         type: boolean
         default: false
+      native_rpm_smoke:
+        description: Verify an unsigned ARM64 RPM without affecting Debian or Arch artifacts
+        type: boolean
+        default: false
       native_upgrade_smoke:
         description: Verify both native package upgrades and launch the approved core offline
         type: boolean
@@ -56,7 +60,10 @@ concurrency:
 jobs:
   arm64:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: ${{ inputs.native_rpm_smoke && 95 || 75 }}
+    outputs:
+      rpm_bundle_outcome: ${{ steps.rpm-bundle.outcome }}
+      rpm_upload_outcome: ${{ steps.rpm-upload.outcome }}
     env:
       TARGET: aarch64-unknown-linux-gnu
       RUSTUP_AUTO_INSTALL: '0'
@@ -297,6 +304,59 @@ jobs:
           path: arm64-dev-artifact/
           if-no-files-found: error
           retention-days: 7
+
+      # Upload the tested Debian input before any optional RPM-only work. The
+      # separate RPM result job reports failures without gating pacman output.
+      - name: Bundle and verify unsigned RPM
+        id: rpm-bundle
+        if: ${{ inputs.native_rpm_smoke }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        env:
+          TAURI_ENV_TARGET_TRIPLE: aarch64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
+          pnpm tauri bundle --target "$TARGET" --bundles rpm --no-sign --config \
+            '{"bundle":{"externalBin":["sidecar/verge-meow","sidecar/meow-verge-service","sidecar/meow-verge-service-install","sidecar/meow-verge-service-uninstall"],"linux":{"deb":{"depends":["openssl","libayatana-appindicator3-1","pkexec | sudo"]}}}}'
+          shopt -s nullglob
+          rpms=(target/"$TARGET"/release/bundle/rpm/*.rpm)
+          debs=(arm64-dev-artifact/*.deb)
+          test "${#rpms[@]}" -eq 1
+          test "${#debs[@]}" -eq 1
+          mkdir mvr-rpm-artifact
+          bash scripts/verify-meow-rpm.sh "${rpms[0]}" "${debs[0]}" \
+            src-tauri/packages/linux/meow-postinst.sh | tee mvr-rpm-artifact/RPM_PAYLOAD_RECEIPT
+          cp -- "${rpms[0]}" arm64-dev-artifact/{APP_COMMIT,MEOW_COMMIT,LINUX_SERVICE_SOURCE} mvr-rpm-artifact/
+          (cd mvr-rpm-artifact && sha256sum ./*.rpm > RPM_SHA256SUMS)
+
+      - name: Upload only the verified unsigned RPM
+        id: rpm-upload
+        if: ${{ inputs.native_rpm_smoke && steps.rpm-bundle.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: meow-verge-rev-linux-arm64-rpm-dev
+          path: mvr-rpm-artifact/
+          if-no-files-found: error
+          retention-days: 7
+
+  rpm-verification:
+    needs: arm64
+    if: ${{ inputs.native_rpm_smoke }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require independent RPM build and upload receipts
+        shell: bash
+        env:
+          BUNDLE_OUTCOME: ${{ needs.arm64.outputs.rpm_bundle_outcome }}
+          UPLOAD_OUTCOME: ${{ needs.arm64.outputs.rpm_upload_outcome }}
+        run: |
+          printf 'rpm_bundle=%s rpm_upload=%s\n' "$BUNDLE_OUTCOME" "$UPLOAD_OUTCOME"
+          test "$BUNDLE_OUTCOME" = success && test "$UPLOAD_OUTCOME" = success
 
   arch-package:
     needs: arm64
