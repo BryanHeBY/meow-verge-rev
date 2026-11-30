@@ -9,22 +9,25 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     if let Some(Some(rt)) = RUNTIME.get() {
-        rt.spawn(async move {
-            let mut sigterm = match signal(SignalKind::terminate()) {
+        let receivers = {
+            let _runtime = rt.enter();
+            let sigterm = match signal(SignalKind::terminate()) {
                 Ok(s) => s,
                 Err(e) => {
                     logging!(error, Type::SystemSignal, "Failed to register SIGTERM: {}", e);
                     return;
                 }
             };
-            let mut sigint = match signal(SignalKind::interrupt()) {
+            #[cfg(target_os = "linux")]
+            let sigint = match signal(SignalKind::interrupt()) {
                 Ok(s) => s,
                 Err(e) => {
                     logging!(error, Type::SystemSignal, "Failed to register SIGINT: {}", e);
                     return;
                 }
             };
-            let mut sighup = match signal(SignalKind::hangup()) {
+            #[cfg(target_os = "linux")]
+            let sighup = match signal(SignalKind::hangup()) {
                 Ok(s) => s,
                 Err(e) => {
                     logging!(error, Type::SystemSignal, "Failed to register SIGHUP: {}", e);
@@ -32,8 +35,27 @@ where
                 }
             };
 
+            #[cfg(target_os = "linux")]
+            let receivers = (sigterm, sigint, sighup);
+            #[cfg(target_os = "macos")]
+            let receivers = sigterm;
+            receivers
+        };
+        rt.spawn(async move {
+            #[cfg(target_os = "linux")]
+            let (mut sigterm, mut sigint, mut sighup) = receivers;
+            #[cfg(target_os = "macos")]
+            let mut sigterm = receivers;
             loop {
+                #[cfg(target_os = "linux")]
                 let signal_name;
+                #[cfg(target_os = "macos")]
+                let signal_name = "SIGTERM";
+                #[cfg(target_os = "macos")]
+                if sigterm.recv().await.is_none() {
+                    break;
+                }
+                #[cfg(target_os = "linux")]
                 tokio::select! {
                     _ = sigterm.recv() => {
                         signal_name = "SIGTERM";

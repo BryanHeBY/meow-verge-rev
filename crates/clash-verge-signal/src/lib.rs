@@ -1,14 +1,9 @@
-//! Linux-only termination signal bridge.
+//! Bridge Unix process signals into the app's quit flow.
 //!
-//! Upstream Tauri delivers session-end and termination events to the app on
-//! Windows and macOS, but has no equivalent on Linux: a desktop session may
-//! end without any window or run event reaching the process. Linux builds
-//! keep this crate to listen for SIGTERM, SIGINT and SIGHUP and forward them
-//! to the app quit flow, so system proxy and TUN cleanup still runs before
-//! the process dies. Non-Linux builds compile this crate to nothing and must
-//! not depend on it.
+//! macOS handles desktop termination separately, but a raw SIGTERM does not
+//! send an AppKit quit event. Linux also registers SIGINT and SIGHUP.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::sync::{
     OnceLock,
@@ -46,7 +41,7 @@ impl ShutdownLatch {
     }
 }
 
-/// Spawns the Linux signal loop on a dedicated runtime so it survives the
+/// Spawns the signal loop on a dedicated runtime so it survives the
 /// teardown of any app-owned runtime. The handler runs once per accepted
 /// signal; the quit flow it invokes owns the exit-or-cancel decision.
 pub fn register<F, Fut>(f: F)
@@ -73,6 +68,74 @@ where
 #[cfg(test)]
 mod tests {
     use super::ShutdownLatch;
+
+    // Run in a subprocess: the production registration changes SIGTERM
+    // handling for the process and must not change the test runner itself.
+    #[test]
+    fn sigterm_reaches_quit_callback() {
+        use std::{
+            io::{BufRead as _, BufReader, Write as _},
+            process::{Command, Stdio},
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        const CHILD: &str = "MEOW_TEST_SIGTERM_BRIDGE_CHILD";
+        const DEADLINE: Duration = Duration::from_secs(5);
+
+        if std::env::var_os(CHILD).is_some() {
+            super::register(|| async { std::process::exit(0) });
+            println!("signal-bridge-ready");
+            std::io::stdout().flush().expect("flush readiness marker");
+            thread::sleep(DEADLINE.saturating_mul(3));
+            std::process::exit(1);
+        }
+
+        let mut child = Command::new(std::env::current_exe().expect("test runner path"))
+            .args(["--exact", "tests::sigterm_reaches_quit_callback", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start isolated signal receiver");
+        let stdout = child.stdout.take().expect("receiver output pipe");
+        let (ready, observed) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line.contains("signal-bridge-ready") {
+                    let _ = ready.send(());
+                    break;
+                }
+            }
+        });
+
+        let result = (|| {
+            observed.recv_timeout(DEADLINE).ok()?;
+            let sent = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .ok()?;
+            if !sent.success() {
+                return None;
+            }
+            let deadline = Instant::now() + DEADLINE;
+            while Instant::now() < deadline {
+                if let Some(status) = child.try_wait().ok()? {
+                    return Some(status);
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            None
+        })();
+        if result.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            result.is_some_and(|status| status.success()),
+            "quit callback did not finish: {result:?}"
+        );
+    }
 
     #[test]
     fn finished_attempt_releases_latch_for_the_next_signal() {

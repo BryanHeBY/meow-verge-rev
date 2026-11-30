@@ -209,6 +209,8 @@ pub fn run() -> std::process::ExitCode {
 
             // Always attempt the startup stage, even if pre-init degraded.
             if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(target_os = "macos")]
+                resolve::init_signal();
                 resolve::resolve_setup_async();
                 resolve::resolve_setup_sync();
                 #[cfg(target_os = "linux")]

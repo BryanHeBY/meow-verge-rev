@@ -383,6 +383,7 @@ impl CoreManager {
     /// Terminates the sidecar after its caller has successfully cleared the
     /// system proxy.
     pub(super) async fn stop_core_by_sidecar_unprepared(&self) -> Result<()> {
+        let mut reaped = false;
         if let Some(child) = self.take_child_sidecar() {
             let pid = child.pid();
 
@@ -394,11 +395,19 @@ impl CoreManager {
                 let _ = pid;
             }
 
-            if let Err(error) = child.kill() {
-                logging!(warn, Type::Core, "failed to terminate sidecar PID {pid}: {error:#}");
+            match child.kill() {
+                Ok(()) => reaped = true,
+                Err(error) => logging!(warn, Type::Core, "failed to terminate sidecar PID {pid}: {error:#}"),
             }
         }
-        let result = self.wait_for_sidecar_exit().await;
+        let result = if cfg!(target_os = "macos") && reaped && handle::Handle::global().is_exiting() {
+            // kill() has already waited for the child. At native exit, waiting for
+            // the shell's Terminated event can stall behind its pipe readers.
+            drop(self.sidecar_exit.lock().await.take());
+            Ok(())
+        } else {
+            self.wait_for_sidecar_exit().await
+        };
         retire_sidecar_controller();
         self.core_stopped();
         result

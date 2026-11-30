@@ -108,8 +108,7 @@ specta-typescript = "=0.0.13"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Upstream has no session-end signal support on Linux; see crates/clash-verge-signal.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clash-verge-signal = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

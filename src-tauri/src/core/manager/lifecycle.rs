@@ -375,6 +375,9 @@ impl CoreManager {
 
     pub(crate) async fn start_core_during_config_update(&self) -> Result<()> {
         let _life = self.lifecycle_lock.lock().await;
+        // A shutdown that already took the lifecycle lock must not be followed by a fresh child.
+        #[cfg(target_os = "macos")]
+        anyhow::ensure!(!Handle::global().is_exiting(), "application is shutting down");
         run_core_start_transition(
             || self.start_core_inner(),
             || {
