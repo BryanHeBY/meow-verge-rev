@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
+import secrets
 import socket
 import socketserver
 import struct
@@ -101,7 +103,8 @@ class Proxy(socketserver.StreamRequestHandler):
         self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         self.wfile.flush()
         line = self.rfile.readline(512).strip()
-        if line not in (b"GET /tunnel-proof HTTP/1.1", b"HEAD /tunnel-proof HTTP/1.1"):
+        cold = line == b"GET /native-cold-proof HTTP/1.1"
+        if not cold and line not in (b"GET /tunnel-proof HTTP/1.1", b"HEAD /tunnel-proof HTTP/1.1"):
             return
         if not self.read_headers():
             return
@@ -110,7 +113,7 @@ class Proxy(socketserver.StreamRequestHandler):
         time.sleep(0.020)
         self.wfile.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         self.wfile.flush()
-        print("CONNECT", flush=True)
+        print("COLD_CONNECT" if cold else "CONNECT", flush=True)
 
 
 def serve(server):
@@ -191,7 +194,7 @@ class WebDriver:
         }]})
 
 
-def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False):
+def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False, cold_digest=None):
     profile = {
         "mode": "rule", "allow-lan": False, "log-level": "warning",
         "dns": {"enable": True, "proxy-server-nameserver": [f"udp://{PROXY_IP}:53"]},
@@ -201,7 +204,8 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
     }
     preferences = (
         "language: zh\nenable_system_proxy: false\nenable_proxy_guard: false\n"
-        "enable_tun_mode: false\nenable_auto_launch: false\nenable_silent_start: false\n"
+        f"enable_tun_mode: {'true' if cold_digest else 'false'}\n"
+        "enable_auto_launch: false\nenable_silent_start: false\n"
         "auto_check_update: false\n"
         f"default_latency_test: http://{DESTINATION}/tunnel-proof\ndefault_latency_timeout: 2500\n"
     )
@@ -232,12 +236,19 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
 
     service_bin = ("/var/lib/meow-verge-service/install/meow-verge-service"
                    if approval_digest else "/usr/bin/meow-verge-service")
+    cold = ColdBoot(root, profile, env, cold_digest, events) if cold_digest else None
+    if cold:
+        cold.seed()
     with child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
                env=env, stdout=subprocess.PIPE, text=True) as display:
         env["DISPLAY"] = ":" + display.stdout.readline().strip()
-        with child("openbox", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), \
-                child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as service:
-            eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
+        daemon = (contextlib.nullcontext() if cold else
+                  child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        with child("openbox", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), daemon as service:
+            if not cold:
+                eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
+            else:
+                cold.assert_no_daemon_or_route()
             if direct_window:
                 with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL) as app:
@@ -267,7 +278,9 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                 eventually("private WebKitWebDriver", ready)
                 driver.start()
                 try:
-                    if approval_digest:
+                    if cold:
+                        cold.exercise(driver)
+                    elif approval_digest:
                         eventually("packaged app in service mode",
                                    lambda: driver.read("document.body.innerText.includes('服务模式')"))
                         verify_upgraded_launch(service.pid, approval_digest)
@@ -275,6 +288,196 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                         exercise(driver, events, peer_input)
                 finally:
                     driver.request("DELETE", driver.session)
+
+
+class ColdBoot:
+    SERVICE = Path("/run/meow-verge-service/service.sock")
+    CORE = Path("/usr/bin/verge-meow")
+    CONTROLLER = Path("/run/meow-verge-service/users/0/verge-meow.sock")
+    NO_ROUTE = b"no physical IPv4 default route appeared within 10s"
+    MAGIC = "A thing of beauty is a joy for ever. Its loveliness increases; it will never pass into nothingness."
+
+    def __init__(self, root, profile, env, digest, events):
+        self.root, self.digest, self.events = root, digest, events
+        # The executable here is the sanitized package under the existing
+        # private overlay. The app itself receives the independent local profile.
+        self.yaml = json.dumps({
+            **profile, "tun": {"enable": True, "device": TUN_DEVICE,
+                               "auto-route": "global", "dns-hijack": []},
+        })
+        self.env = env
+        data = root / "data/io.github.bryanheby.meow-verge-rev"
+        self.preferences = data / "verge.yaml"
+        self.credentials = {"identity": {"Unix": {"uid": os.getuid(), "gid": os.getgid()}},
+                            "app_data_dir": str(data), "token": None}
+        self.token = secrets.token_hex(32)
+        self.seed_status = None
+
+    def ipc(self, method, path, payload, session=None):
+        data = {"credentials": self.credentials, "payload": payload}
+        if session is not None:
+            data["session"] = session
+        out = subprocess.check_output([
+            "curl", "--silent", "--show-error", "--noproxy", "*", "--unix-socket", str(self.SERVICE),
+            "--max-time", "4", "-H", "X-IPC-Magic: " + self.MAGIC,
+            "-H", "X-Meow-Verge-Service-Protocol: 2.8", "-X", method,
+            "--json", json.dumps(data), "http://localhost" + path,
+        ], timeout=5)
+        return json.loads(out)
+
+    def status(self):
+        try:
+            result = self.ipc("GET", "/status", None)
+            return result["data"] if result["code"] == 0 else None
+        except (subprocess.SubprocessError, OSError):
+            return None
+
+    @staticmethod
+    def process_identity(pid):
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (pid, stat[19])
+
+    @classmethod
+    def process_ids(cls, binary):
+        found = []
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                if (proc / "exe").readlink() == Path("/usr/bin") / binary:
+                    found.append(cls.process_identity(int(proc.name)))
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+        return found
+
+    @staticmethod
+    def physical_route(action):
+        ip("route", action, "default", "via", PROXY_IP, "dev", "mvr-uplink")
+
+    def assert_no_daemon_or_route(self):
+        assert not self.SERVICE.exists() and not self.process_ids("meow-verge-service")
+        assert not ip("-4", "route", "show", "default").strip()
+        assert not ip("-6", "route", "show", "default").strip()
+        assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
+
+    def seed(self):
+        self.assert_no_daemon_or_route()
+        direct = self.root / "direct"
+        direct.mkdir(mode=0o700)
+        conf, ipc = direct / "config.yaml", direct / "core.sock"
+        conf.write_text(self.yaml)
+        # Observe the executable's raw exit code independently; the daemon
+        # observation below must in turn retain its own durable lease.
+        result = subprocess.run(
+            [str(self.CORE), "-d", str(direct), "-f", str(conf), "--ext-ctl-unix", str(ipc)],
+            env=self.env, capture_output=True, timeout=17,
+        )
+        assert result.returncode == 75, "packaged core did not return typed no-route exit 75"
+        assert self.NO_ROUTE in result.stderr + result.stdout
+        assert not ipc.exists(), "core created IPC before physical binding"
+        self.assert_no_daemon_or_route()
+        print("VERIFIED exact packaged binary returned 75 before daemon IPC/TUN", flush=True)
+        self.physical_route("add")
+        with child("/usr/bin/meow-verge-service", env=self.env, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL) as daemon:
+            eventually("seed private service IPC", self.status, seconds=8)
+            result = self.ipc("POST", "/clash/start-verified-v8", {
+                "runtime": {"core_path": str(self.CORE), "yaml": self.yaml, "assets": [], "remote_providers": []},
+                "expected_core_sha256": self.digest, "proposed_session_token": self.token, "macos_proxy": None,
+            })
+            assert result["code"] == 0, "service seed did not persist verified intent"
+            self.seed_status = self.status()
+            assert self.seed_status and self.seed_status["core_pid"] and TUN_DEVICE in links()
+            daemon.terminate()
+            assert daemon.wait(timeout=8) == 0, "seed daemon did not exit cleanly"
+        self.physical_route("del")
+        self.assert_no_daemon_or_route()
+
+    @classmethod
+    def approved_worker_ids(cls, daemon_pid):
+        children = set()
+        for marker in Path(f"/proc/{daemon_pid}/task").glob("*/children"):
+            try:
+                children.update(map(int, marker.read_text().split()))
+            except FileNotFoundError:
+                continue
+        result = []
+        for pid in sorted(children):
+            try:
+                if Path(f"/proc/{pid}/exe").readlink().name == cls.CORE.name:
+                    result.append(cls.process_identity(pid))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        return result
+
+    def exercise(self, driver):
+        tun = f"document.querySelector({json.dumps(TUN_SWITCH)})"
+        row_visible = f"Boolean(({tun})?.getClientRects().length)"
+        driver.click("TUN tab before installed daemon becomes reachable",
+                     "[...document.querySelectorAll('[role=tab]')].find(x=>x.textContent.includes('虚拟网卡模式'))")
+        eventually("visible packaged TUN row", lambda: driver.read(row_visible))
+        assert driver.read(f"({tun}).disabled") and not driver.read(f"({tun}).checked")
+        self.assert_no_daemon_or_route()
+        app = self.process_ids("meow-verge-rev")
+        assert len(app) == 1, "need one exact packaged GUI process"
+        print("VERIFIED native TUN row visible and disabled before daemon IPC and physical route", flush=True)
+
+        log_path = self.root / "cold-daemon.log"
+        with log_path.open("wb", buffering=0) as log, \
+                child("/usr/bin/meow-verge-service", env=self.env, stdout=log, stderr=log) as daemon:
+            daemon_key = self.process_identity(daemon.pid)
+            eventually("late private daemon IPC", self.status, seconds=8)
+            eventually("same GUI observes recovered owner waiting",
+                       lambda: driver.read("document.body.innerText.includes('Meow 服务正在恢复上次的会话')"))
+            eventually("native daemon observed the genuine no-route core verdict",
+                       lambda: self.NO_ROUTE in log_path.read_bytes(), seconds=18)
+            pending = self.status()
+            assert pending and pending["service_state"] == "RecoveringCore" and pending["core_pid"] is None
+            assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
+            assert not ip("-4", "route", "show", "default").strip()
+            assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
+            self.physical_route("add")
+
+            def recovered():
+                state = self.status()
+                return (state if state and state["core_pid"] and
+                        state["service_state"] == "Running" and self.CONTROLLER.is_socket() and TUN_DEVICE in links()
+                        else None)
+
+            final = eventually("same service starts the approved TUN generation", recovered, seconds=18)
+            assert self.process_ids("meow-verge-rev") == app and self.process_identity(daemon.pid) == daemon_key
+            assert self.process_ids("meow-verge-service") == [daemon_key], "service duplicated"
+            for field in ("active_generation", "desired_generation"):
+                assert final[field] == self.seed_status[field], f"owner {field} changed"
+            pid = final["core_pid"]
+            core_key = self.process_identity(pid)
+            assert self.approved_worker_ids(daemon.pid) == [core_key], "missing or duplicate approved worker"
+            with Path(f"/proc/{pid}/exe").open("rb") as binary:
+                assert hashlib.file_digest(binary, "sha256").hexdigest() == self.digest
+            version = subprocess.check_output([
+                "curl", "--noproxy", "*", "--silent", "--fail", "--max-time", "2",
+                "--unix-socket", str(self.CONTROLLER), "http://localhost/version",
+            ], timeout=3)
+            assert json.loads(version).get("version"), "private controller did not answer"
+            # Stronger than seeing the TUN link: an unproxied client route
+            # enters that TUN, then the private peer sees the exact GET/CONNECT.
+            assert f"dev {TUN_DEVICE}" in ip("route", "get", DESTINATION.split(":")[0])
+            code = subprocess.check_output([
+                "curl", "--noproxy", "*", "--silent", "--show-error", "--fail",
+                "--max-time", "5", "--output", "/dev/null", "--write-out", "%{http_code}",
+                f"http://{DESTINATION}/native-cold-proof",
+            ], timeout=6, text=True)
+            assert code == "204" and self.events.get(timeout=4) == "COLD_CONNECT"
+            assert self.approved_worker_ids(daemon.pid) == [core_key] and self.status()["core_pid"] == pid
+            assert self.process_ids("meow-verge-rev") == app and self.process_identity(daemon.pid) == daemon_key
+            eventually("same GUI represents service/owner state",
+                       lambda: driver.read("document.body.innerText.includes('服务已恢复上次的会话')"))
+            assert driver.read(row_visible) and driver.read(f"({tun}).disabled") and not driver.read(f"({tun}).checked")
+            assert re.search(r"(?m)^enable_tun_mode: true\s*$", self.preferences.read_text())
+            print("VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204", flush=True)
+
+            stop = self.ipc("DELETE", "/clash/stop", None,
+                            {"generation": final["active_generation"], "token": self.token})
+            assert stop["code"] == 0
+            eventually("owned private TUN cleaned after Stop", lambda: TUN_DEVICE not in links())
 
 
 def verify_upgraded_launch(service_pid, expected_digest):
@@ -403,7 +606,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="mvr-upgrade-gui-") as tmp:
             gui(Path(tmp), 9, None, None, digest, direct_window=mode == "arch")
         return
-    if len(sys.argv) != 1 or os.getpid() != 1 or links() != {"lo"}:
+    cold_digest = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--cold-boot":
+        cold_digest = sys.argv[2]
+        if not re.fullmatch(r"[a-f0-9]{64}", cold_digest):
+            raise RuntimeError("exact expected cold package digest is required")
+    if (len(sys.argv) != (3 if cold_digest else 1) or os.getpid() != 1
+            or os.geteuid() != 0 or links() != {"lo"}):
         raise RuntimeError("invoke smoke-meow-native-gui.sh; a fresh PID/net namespace is required")
     ip("link", "set", "lo", "up")
     inode = os.stat("/proc/self/ns/net").st_ino
@@ -416,7 +625,8 @@ def main():
         ip("link", "add", "mvr-uplink", "type", "veth", "peer", "name", "mvr-peer", "netns", str(physical.pid))
         ip("address", "add", "192.0.2.2/24", "dev", "mvr-uplink")
         ip("link", "set", "mvr-uplink", "up")
-        ip("route", "add", "default", "via", PROXY_IP, "dev", "mvr-uplink")
+        if not cold_digest:
+            ip("route", "add", "default", "via", PROXY_IP, "dev", "mvr-uplink")
         physical.stdin.write("CONFIGURE\n")
         physical.stdin.flush()
         label, port = physical.stdout.readline().split()
@@ -430,7 +640,7 @@ def main():
         threading.Thread(target=collect, daemon=True).start()
         serve(dns)
         try:
-            gui(Path(tmp), int(port), events, physical.stdin)
+            gui(Path(tmp), int(port), events, physical.stdin, cold_digest=cold_digest)
         finally:
             dns.shutdown()
 
