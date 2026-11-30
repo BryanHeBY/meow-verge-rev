@@ -4,7 +4,8 @@ import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import LogoSvg from '@/assets/image/logo.svg?react'
-import MeowIcon from '@/assets/image/meow-verge-header.svg?react'
+import MeowIconLight from '@/assets/image/meow-verge-header-light.svg?react'
+import MeowIconDark from '@/assets/image/meow-verge-header.svg?react'
 import { useVerge } from '@/hooks/use-verge'
 import { useNavMenuOrder } from '@/pages/_layout/hooks'
 import { navItems } from '@/pages/_navigation'
@@ -129,7 +130,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           }}
         >
           <SvgIcon
-            component={MeowIcon}
+            component={isDark ? MeowIconDark : MeowIconLight}
             style={{
               height: '36px',
               width: '36px',
