@@ -29,7 +29,7 @@ vi.mock('tauri-plugin-mihomo-api', () => ({
   MihomoWebSocket: { connect_traffic: harness.connect },
 }))
 vi.mock('@/services/query-client', () => ({
-  useQuery: vi.fn(),
+  useQuery: () => ({}),
   setCacheData: harness.setCache,
 }))
 vi.mock('@/store/app-store-context', () => ({

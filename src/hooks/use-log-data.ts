@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import { MihomoWebSocket, type LogLevel } from 'tauri-plugin-mihomo-api'
 
 import { getClashLogs } from '@/services/cmds'
+import { useRunState } from '@/store/app-store-context'
 
 import { useClashLog } from './use-clash-log'
 import { useMihomoWsSubscription } from './use-mihomo-ws-subscription'
@@ -15,6 +16,9 @@ const DEFAULT_LOG_TYPES: LogType[] = ['debug', 'info', 'warning', 'error']
 // Shared empty fallback: a fresh [] would give `refresh` a new identity on
 // every render and re-run the snapshot effect while logs stream.
 const EMPTY_LOGS: ILogItem[] = []
+// The log snapshot is shared by the subscription and survives route remounts.
+let loadedHistoryGeneration: string | null = null
+let historyRevision = 0
 const LOG_LEVEL_FILTERS: Record<LogLevel, LogType[]> = {
   DEBUG: DEFAULT_LOG_TYPES,
   INFO: ['info', 'warning', 'error'],
@@ -22,9 +26,6 @@ const LOG_LEVEL_FILTERS: Record<LogLevel, LogType[]> = {
   ERROR: ['error'],
   SILENT: [],
 }
-
-const clampLogs = (logs: ILogItem[]): ILogItem[] =>
-  logs.length > MAX_LOG_NUM ? logs.slice(-MAX_LOG_NUM) : logs
 
 const filterLogsByLevel = (
   logs: ILogItem[],
@@ -52,18 +53,20 @@ const appendLogs = (
 export const useLogData = () => {
   const [clashLog] = useClashLog()
   const enableLog = clashLog.enable
+  const generation = useRunState()?.coreConnectionGeneration ?? null
   const logLevel = clashLog.logLevel.toUpperCase() as LogLevel
   const allowedTypes = LOG_LEVEL_FILTERS[logLevel] ?? DEFAULT_LOG_TYPES
-  const hasLoadedInitialLogsRef = useRef(false)
 
   const { response, refresh, setData } = useMihomoWsSubscription<ILogItem[]>({
     subscriptionKey: enableLog ? 'getClashLog' : null,
+    connectionGeneration: generation,
     fallbackData: EMPTY_LOGS,
     connect: () => MihomoWebSocket.connect_logs(logLevel),
     setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
       let flushTimer: ReturnType<typeof setTimeout> | null = null
       const buffer: ILogItem[] = []
       let flushTimeStr: string | null = null
+      let bufferRevision = historyRevision
 
       const clearFlushTimer = () => {
         if (flushTimer) {
@@ -72,7 +75,18 @@ export const useLogData = () => {
         }
       }
 
+      // Clear/refresh also invalidates frames received before the action but
+      // not yet published by the batch timer.
+      const dropRetiredBatch = () => {
+        if (bufferRevision === historyRevision) return
+        clearFlushTimer()
+        buffer.length = 0
+        flushTimeStr = null
+        bufferRevision = historyRevision
+      }
+
       const flush = () => {
+        dropRetiredBatch()
         if (!buffer.length || !isMounted()) {
           flushTimer = null
           return
@@ -85,6 +99,7 @@ export const useLogData = () => {
 
       return {
         handleMessage: (data) => {
+          dropRetiredBatch()
           if (data.startsWith('Websocket error')) {
             void scheduleReconnect()
             return
@@ -111,20 +126,25 @@ export const useLogData = () => {
             }
           } catch {}
         },
-        async onConnected() {
-          if (hasLoadedInitialLogsRef.current) {
+        onConnected() {
+          if (generation === null || loadedHistoryGeneration === generation) {
             return
           }
-          const logs = await getClashLogs()
-          hasLoadedInitialLogsRef.current = true
-          if (isMounted()) {
-            next((current) => {
-              if (!current || current.length === 0) {
-                return clampLogs(filterLogsByLevel(logs, allowedTypes))
-              }
-              return current
+          // A historical snapshot is optional. Do not block or retry the live
+          // socket because an independent log query is slow or fails.
+          const requestedRevision = historyRevision
+          void getClashLogs()
+            .then((logs) => {
+              if (!isMounted() || requestedRevision !== historyRevision) return
+              loadedHistoryGeneration = generation
+              next((current) =>
+                appendLogs(
+                  filterLogsByLevel(logs, allowedTypes),
+                  current ?? EMPTY_LOGS,
+                ),
+              )
             })
-          }
+            .catch(() => {})
         },
         cleanup: clearFlushTimer,
       }
@@ -144,15 +164,18 @@ export const useLogData = () => {
     }
 
     previousLogLevelRef.current = logLevel
-    hasLoadedInitialLogsRef.current = false
+    historyRevision += 1
+    loadedHistoryGeneration = null
     refresh()
   }, [logLevel, refresh])
 
   const refreshGetClashLog = (clear = false) => {
+    historyRevision += 1
     if (clear) {
+      loadedHistoryGeneration = generation
       setData([])
     } else {
-      hasLoadedInitialLogsRef.current = false
+      loadedHistoryGeneration = null
       refresh()
     }
   }

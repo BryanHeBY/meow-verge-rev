@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
+import { useRunState } from '@/store/app-store-context'
+
 const MAX_CLOSED_CONNS_NUM = 500
 const CONNECTION_UPDATE_THROTTLE_MS = 500
 const CONNECTION_RECONNECT_DELAY_MS = 1_000
@@ -282,8 +284,9 @@ const clearPendingMessage = () => {
 }
 
 interface SocketSupervisor {
-  start: () => void
+  start: (generation: string) => void
   stopIfIdle: () => void
+  owns: (generation: string | null) => boolean
 }
 
 const createSocketSupervisor = (options: {
@@ -292,11 +295,21 @@ const createSocketSupervisor = (options: {
   onText: (data: string) => void
   closeLogLabel: string
   onIdle?: () => void
+  onGenerationChange: () => void
 }): SocketSupervisor => {
-  const { listeners, connectSocket, onText, closeLogLabel, onIdle } = options
+  const {
+    listeners,
+    connectSocket,
+    onText,
+    closeLogLabel,
+    onIdle,
+    onGenerationChange,
+  } = options
   const hasSubscribers = () => listeners.size > 0
   let socket: MihomoWebSocket | null = null
-  let connecting = false
+  let generation: string | null = null
+  let epoch = 0
+  let connectingEpoch: number | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
   const clearReconnectTimer = () => {
@@ -317,63 +330,74 @@ const createSocketSupervisor = (options: {
     }
   }
 
-  const scheduleReconnect = () => {
-    if (!hasSubscribers()) return
+  const scheduleReconnect = (expectedEpoch: number) => {
+    if (expectedEpoch !== epoch || !hasSubscribers()) return
     if (reconnectTimer) return
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null
-      void connect()
+      if (expectedEpoch === epoch) void connect()
     }, CONNECTION_RECONNECT_DELAY_MS)
   }
 
-  const reconnect = async () => {
-    if (!hasSubscribers()) return
+  const reconnect = async (expectedEpoch: number) => {
+    if (expectedEpoch !== epoch || !hasSubscribers()) return
     await closeSocket()
-    scheduleReconnect()
+    scheduleReconnect(expectedEpoch)
   }
 
   const connect = async () => {
-    if (socket || connecting) return
+    const expectedEpoch = epoch
+    if (socket || connectingEpoch === expectedEpoch) return
     if (!hasSubscribers()) return
 
     clearReconnectTimer()
-    connecting = true
+    connectingEpoch = expectedEpoch
 
     try {
       const connected = await connectSocket()
-      if (!hasSubscribers()) {
+      if (expectedEpoch !== epoch || !hasSubscribers()) {
         await connected.close()
         return
       }
       socket = connected
       connected.addListener((message) => {
-        if (socket !== connected) return
+        if (expectedEpoch !== epoch || socket !== connected) return
         if (message.type !== 'Text') return
         if (message.data.startsWith('Websocket error')) {
-          void reconnect()
+          void reconnect(expectedEpoch)
           return
         }
 
         onText(message.data)
       })
     } catch {
-      scheduleReconnect()
+      scheduleReconnect(expectedEpoch)
     } finally {
-      connecting = false
+      if (connectingEpoch === expectedEpoch) connectingEpoch = null
     }
   }
 
   return {
-    start: () => {
+    start: (nextGeneration) => {
+      if (generation !== nextGeneration) {
+        generation = nextGeneration
+        epoch += 1
+        clearReconnectTimer()
+        void closeSocket()
+        onGenerationChange()
+      }
       void connect()
     },
     stopIfIdle: () => {
       if (hasSubscribers()) return
 
+      epoch += 1
       onIdle?.()
       clearReconnectTimer()
       void closeSocket()
     },
+    owns: (expectedGeneration) =>
+      expectedGeneration !== null && generation === expectedGeneration,
   }
 }
 
@@ -401,6 +425,11 @@ const connectionSupervisor = createSocketSupervisor({
   onText: enqueueConnectionMessage,
   closeLogLabel: 'connection',
   onIdle: clearPendingMessage,
+  onGenerationChange: () => {
+    clearPendingMessage()
+    connectionData = initConnData
+    notifyConnectionListeners()
+  },
 })
 
 const summarySupervisor = createSocketSupervisor({
@@ -408,23 +437,30 @@ const summarySupervisor = createSocketSupervisor({
   connectSocket: () => MihomoWebSocket.connect_connections_count(),
   onText: handleSummaryText,
   closeLogLabel: 'connections count',
+  onGenerationChange: () => {
+    connectionSummary = initConnSummaryData
+    notifySummaryListeners()
+  },
 })
 
-const getConnectionSnapshot = () => connectionData
-const getConnectionSummarySnapshot = () => connectionSummary
-
-const subscribeConnectionData = (listener: ConnectionListener) => {
+const subscribeConnectionData = (
+  listener: ConnectionListener,
+  generation: string,
+) => {
   connectionListeners.add(listener)
-  connectionSupervisor.start()
+  connectionSupervisor.start(generation)
   return () => {
     connectionListeners.delete(listener)
     connectionSupervisor.stopIfIdle()
   }
 }
 
-const subscribeConnectionSummary = (listener: ConnectionListener) => {
+const subscribeConnectionSummary = (
+  listener: ConnectionListener,
+  generation: string,
+) => {
   summaryListeners.add(listener)
-  summarySupervisor.start()
+  summarySupervisor.start(generation)
   return () => {
     summaryListeners.delete(listener)
     summarySupervisor.stopIfIdle()
@@ -442,10 +478,18 @@ const clearClosedConnectionData = () => {
 
 export const useConnectionData = (options?: { enabled?: boolean }) => {
   const enabled = options?.enabled ?? true
+  const generation = useRunState()?.coreConnectionGeneration ?? null
   const subscribe = useCallback(
     (listener: ConnectionListener) =>
-      enabled ? subscribeConnectionData(listener) : () => {},
-    [enabled],
+      enabled && generation !== null
+        ? subscribeConnectionData(listener, generation)
+        : () => {},
+    [enabled, generation],
+  )
+  const getConnectionSnapshot = useCallback(
+    () =>
+      connectionSupervisor.owns(generation) ? connectionData : initConnData,
+    [generation],
   )
   const data = useSyncExternalStore(
     subscribe,
@@ -465,10 +509,20 @@ export const useConnectionData = (options?: { enabled?: boolean }) => {
 
 export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {
   const enabled = options?.enabled ?? true
+  const generation = useRunState()?.coreConnectionGeneration ?? null
   const subscribe = useCallback(
     (listener: ConnectionListener) =>
-      enabled ? subscribeConnectionSummary(listener) : () => {},
-    [enabled],
+      enabled && generation !== null
+        ? subscribeConnectionSummary(listener, generation)
+        : () => {},
+    [enabled, generation],
+  )
+  const getConnectionSummarySnapshot = useCallback(
+    () =>
+      summarySupervisor.owns(generation)
+        ? connectionSummary
+        : initConnSummaryData,
+    [generation],
   )
   const data = useSyncExternalStore(
     subscribe,

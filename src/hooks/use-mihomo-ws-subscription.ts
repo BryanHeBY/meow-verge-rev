@@ -25,14 +25,27 @@ interface SharedSubscriptionEntry {
 }
 
 const sharedSubscriptions = new Map<string, SharedSubscriptionEntry>()
-const subscriptionSnapshots = new Map<string, unknown>()
+type Snapshot<T> = { generation: string | null | undefined; data: T }
+const subscriptionSnapshots = new Map<string, Snapshot<unknown>>()
 
-const getSubscriptionSnapshot = <T>(key: string) =>
-  subscriptionSnapshots.get(key) as T | undefined
+const getSubscriptionSnapshot = <T>(
+  key: string,
+  generation: Snapshot<T>['generation'],
+) => {
+  const snapshot = subscriptionSnapshots.get(key)
+  return snapshot?.generation === generation
+    ? (snapshot as Snapshot<T> | undefined)
+    : undefined
+}
 
-const writeSubscriptionSnapshot = <T>(key: string, data: T) => {
-  subscriptionSnapshots.set(key, data)
-  void setCacheData<T>([key], data)
+const writeSubscriptionSnapshot = <T>(
+  key: string,
+  generation: Snapshot<T>['generation'],
+  data: T,
+) => {
+  const snapshot: Snapshot<T> = { generation, data }
+  subscriptionSnapshots.set(key, snapshot)
+  void setCacheData([key], snapshot)
 }
 
 const pickActiveOwner = (entry: SharedSubscriptionEntry) => {
@@ -186,8 +199,7 @@ export const useMihomoWsSubscription = <T>(
     subscriptionKey && connectionGeneration !== null
       ? `$sub$${subscriptionKey}`
       : null
-  // Keep display cache stable while, independently, replacing the shared socket
-  // even if React only renders the next ready state of a same-mode restart.
+  // Keep one cache slot per stream, tagged with the owning generation.
   const transportKey =
     subscriptionCacheKey && connectionGeneration !== undefined
       ? JSON.stringify([subscriptionCacheKey, connectionGeneration])
@@ -205,16 +217,24 @@ export const useMihomoWsSubscription = <T>(
   // entry (and its captured `connect`/handler closures) under the same key.
   const [refreshEpoch, setRefreshEpoch] = useState(0)
 
-  const response = useQuery<T>({
+  const readSnapshot = () =>
+    getSubscriptionSnapshot<T>(
+      responseCacheKey ?? '$sub$__disabled__',
+      connectionGeneration,
+    ) ?? { generation: connectionGeneration, data: fallbackData }
+  const query = useQuery<Snapshot<T>>({
     queryKey: responseCacheKey ? [responseCacheKey] : ['$sub$__disabled__'],
-    queryFn: () =>
-      getSubscriptionSnapshot<T>(responseCacheKey!) ?? fallbackData,
-    initialData: () =>
-      getSubscriptionSnapshot<T>(responseCacheKey ?? '$sub$__disabled__') ??
-      fallbackData,
+    queryFn: readSnapshot,
+    initialData: readSnapshot,
     staleTime: Infinity,
     enabled: subscriptionCacheKey !== null,
   })
+  const response = {
+    data:
+      query.data?.generation === connectionGeneration
+        ? (query.data?.data ?? readSnapshot().data)
+        : readSnapshot().data,
+  }
 
   useEffect(() => {
     if (!subscriptionCacheKey || !transportKey) return
@@ -224,8 +244,14 @@ export const useMihomoWsSubscription = <T>(
     if (!entry) {
       entry = createSharedSubscriptionEntry(connect)
       sharedSubscriptions.set(transportKey, entry)
-      if (connectionGeneration !== undefined) {
-        writeSubscriptionSnapshot(subscriptionCacheKey, fallbackData)
+      if (
+        !getSubscriptionSnapshot(subscriptionCacheKey, connectionGeneration)
+      ) {
+        writeSubscriptionSnapshot(
+          subscriptionCacheKey,
+          connectionGeneration,
+          fallbackData,
+        )
       }
     }
 
@@ -235,13 +261,25 @@ export const useMihomoWsSubscription = <T>(
     let wrappedNext: NextFn<T>
 
     const baseNext: NextFn<T> = (data) => {
+      if (
+        !isMounted ||
+        !getSubscriptionSnapshot(subscriptionCacheKey, connectionGeneration)
+      )
+        return
       const resolved =
         typeof data === 'function'
           ? (data as Updater<T>)(
-              getSubscriptionSnapshot<T>(subscriptionCacheKey),
+              getSubscriptionSnapshot<T>(
+                subscriptionCacheKey,
+                connectionGeneration,
+              )?.data,
             )
           : (data as T)
-      writeSubscriptionSnapshot(subscriptionCacheKey, resolved)
+      writeSubscriptionSnapshot(
+        subscriptionCacheKey,
+        connectionGeneration,
+        resolved,
+      )
     }
 
     if (throttleMs && throttleMs > 0) {
@@ -332,18 +370,22 @@ export const useMihomoWsSubscription = <T>(
 
   const refresh = useCallback(() => {
     if (subscriptionCacheKey) {
-      writeSubscriptionSnapshot(subscriptionCacheKey, fallbackData)
+      writeSubscriptionSnapshot(
+        subscriptionCacheKey,
+        connectionGeneration,
+        fallbackData,
+      )
     }
     setRefreshEpoch((epoch) => epoch + 1)
-  }, [subscriptionCacheKey, fallbackData])
+  }, [subscriptionCacheKey, connectionGeneration, fallbackData])
 
   const setData = useCallback(
     (data: T) => {
       if (responseCacheKey) {
-        writeSubscriptionSnapshot(responseCacheKey, data)
+        writeSubscriptionSnapshot(responseCacheKey, connectionGeneration, data)
       }
     },
-    [responseCacheKey],
+    [responseCacheKey, connectionGeneration],
   )
 
   return { response, refresh, setData }
