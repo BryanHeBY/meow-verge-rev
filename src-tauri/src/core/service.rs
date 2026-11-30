@@ -371,16 +371,15 @@ pub(crate) const PRIVILEGED_SERVICE_UNAVAILABLE: &str =
 
 /// Only native Linux packages provide the opt-in privileged service. Portable
 /// copies and user-writable binaries must never be handed to a privilege broker.
+#[cfg(target_os = "linux")]
 pub(crate) fn privileged_service_supported() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        use clash_verge_service_ipc::linux_package;
-        current_exe().is_ok_and(|path| path == Path::new(linux_package::APP)) && linux_package::binaries_are_trusted()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+    use clash_verge_service_ipc::linux_package;
+    current_exe().is_ok_and(|path| path == Path::new(linux_package::APP)) && linux_package::binaries_are_trusted()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn privileged_service_supported() -> bool {
+    false
 }
 
 pub struct ServiceManager;

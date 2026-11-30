@@ -4,6 +4,10 @@ use clash_verge_service_ipc::{ServiceLifecycleState, ServiceStatusSnapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(dead_code, reason = "The desktop wire contract includes Linux-only boot phases")
+)]
 pub enum BootCorePhase {
     Recovering,
     RecoveredUnmanaged,

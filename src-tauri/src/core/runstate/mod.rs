@@ -599,6 +599,7 @@ impl<E: RunStateEnv> RunStateStore<E> {
                 mode: Arc::new(mode),
                 ready_generation,
             }));
+            drop(boot);
         }
         if running {
             self.env.set_pac_available(true);

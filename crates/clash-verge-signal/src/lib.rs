@@ -72,7 +72,7 @@ mod tests {
     // Run in a subprocess: the production registration changes SIGTERM
     // handling for the process and must not change the test runner itself.
     #[test]
-    fn sigterm_reaches_quit_callback() {
+    fn sigterm_reaches_quit_callback() -> std::io::Result<()> {
         use std::{
             io::{BufRead as _, BufReader, Write as _},
             process::{Command, Stdio},
@@ -87,29 +87,27 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             super::register(|| async { std::process::exit(0) });
             println!("signal-bridge-ready");
-            std::io::stdout().flush().expect("flush readiness marker");
+            std::io::stdout().flush()?;
             thread::sleep(DEADLINE.saturating_mul(3));
             std::process::exit(1);
         }
 
-        let mut child = Command::new(std::env::current_exe().expect("test runner path"))
+        let mut child = Command::new(std::env::current_exe()?)
             .args(["--exact", "tests::sigterm_reaches_quit_callback", "--nocapture"])
             .env(CHILD, "1")
             .stdout(Stdio::piped())
-            .spawn()
-            .expect("start isolated signal receiver");
-        let stdout = child.stdout.take().expect("receiver output pipe");
-        let (ready, observed) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.contains("signal-bridge-ready") {
-                    let _ = ready.send(());
-                    break;
-                }
-            }
-        });
-
+            .spawn()?;
         let result = (|| {
+            let stdout = child.stdout.take()?;
+            let (ready, observed) = mpsc::channel();
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.contains("signal-bridge-ready") {
+                        let _ = ready.send(());
+                        break;
+                    }
+                }
+            });
             observed.recv_timeout(DEADLINE).ok()?;
             let sent = Command::new("kill")
                 .args(["-TERM", &child.id().to_string()])
@@ -129,12 +127,13 @@ mod tests {
         })();
         if result.is_none() {
             let _ = child.kill();
-            let _ = child.wait();
         }
+        child.wait()?;
         assert!(
             result.is_some_and(|status| status.success()),
             "quit callback did not finish: {result:?}"
         );
+        Ok(())
     }
 
     #[test]
