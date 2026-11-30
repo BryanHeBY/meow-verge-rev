@@ -38,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       native_gui_smoke:
-        description: Run the isolated native GUI/service TUN regression
+        description: Run the isolated native GUI/service TUN and IPv4 cold-boot regressions
         type: boolean
         default: false
       native_upgrade_smoke:
@@ -99,7 +99,7 @@ jobs:
 
       - name: Install native GUI smoke dependencies
         if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
-        run: sudo apt-get install -y --no-install-recommends openbox webkit2gtk-driver
+        run: sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
         shell: bash
@@ -248,7 +248,7 @@ jobs:
           git -C vendor/meow-rs remote get-url origin > arm64-dev-artifact/MEOW_SOURCE
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
-      - name: Verify packaged GUI and service TUN off/on/off
+      - name: Verify packaged IPv4 TUN cold boot and GUI off/on/off
         if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         shell: bash
         run: |
@@ -259,6 +259,23 @@ jobs:
           unpack=$(mktemp -d "$RUNNER_TEMP/mvr-native-gui.XXXXXX")
           trap 'rm -rf -- "$unpack"' EXIT
           dpkg-deb -x "${packages[0]}" "$unpack"
+          # Same-host prebuild omits --target and writes the independently
+          # compiled pinned Meow to the native target directory.
+          built_core="$MEOW_TARGET_DIR/release/meow"
+          package_core="$unpack/usr/bin/verge-meow"
+          test -f "$built_core" && test ! -L "$built_core"
+          test -f "$package_core" && test ! -L "$package_core"
+          cmp -- "$built_core" "$package_core"
+          core_digest=$(sha256sum "$built_core")
+          core_digest=${core_digest%% *}
+          [[ "$core_digest" =~ ^[a-f0-9]{64}$ ]]
+          receipt=arm64-dev-artifact/NATIVE_COLD_BOOT_RECEIPT
+          sudo bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
+            | tee "$receipt"
+          grep -Fx 'VERIFIED exact packaged binary returned 75 before daemon IPC/TUN' "$receipt"
+          grep -Fx 'VERIFIED native TUN row visible and disabled before daemon IPC and physical route' "$receipt"
+          grep -Fx 'VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204' "$receipt"
+          printf 'verified_core_sha256=%s tun_traffic=ipv4\n' "$core_digest" >> "$receipt"
           sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
 
       - name: Verify native Debian cold install and stateful package upgrade
