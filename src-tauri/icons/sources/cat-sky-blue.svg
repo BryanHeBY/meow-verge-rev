@@ -1,0 +1,21 @@
+<!-- Cat artwork adapts the MIT-licensed MeowZ mark; see src-tauri/icons/THIRD-PARTY-MEOW-ICON. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 24 24"><g id="cat-tun">
+<defs>
+<radialGradient id="tun-coat" cx=".31" cy=".14" r=".94">
+<stop stop-color="#C7F4FF"/><stop offset=".54" stop-color="#56CCFF"/><stop offset="1" stop-color="#28ABE8"/>
+</radialGradient>
+<clipPath id="tun-head"><path d="M2.2,11.9 C2.0,9.1 2.35,5.5 3.45,3.65 C4.1,2.6 5.3,3.1 6.45,4.15 L8.75,6.23 C10.67,5.59 13.33,5.59 15.25,6.23 L17.55,4.15 C18.7,3.1 19.9,2.6 20.55,3.65 C21.65,5.5 22.0,9.1 21.8,11.9 C22.25,13.14 22.2,14.75 21.7,16.05 C20.48,19.5 17.03,21.24 12,21.24 C6.97,21.24 3.52,19.5 2.3,16.05 C1.8,14.75 1.75,13.14 2.2,11.9 Z "/></clipPath>
+<linearGradient id="tun-rim" x1="0" y1="0" x2=".62" y2="1"><stop stop-color="#D6F6FF"/><stop offset=".48" stop-color="#6BD2FF"/><stop offset="1" stop-color="#6BD2FF" stop-opacity=".16"/></linearGradient>
+<linearGradient id="tun-inset" x2="0" y2="1"><stop stop-color="#245B7D" stop-opacity=".86"/><stop offset="1" stop-color="#245B7D" stop-opacity=".66"/></linearGradient>
+<linearGradient id="tun-tabby" x2="0" y2="1"><stop stop-color="#2C7098" stop-opacity=".50"/><stop offset="1" stop-color="#2C7098" stop-opacity=".28"/></linearGradient>
+</defs>
+<g transform="translate(-.6 -.8) scale(1.05)">
+<path d="M2.2,11.9 C2.0,9.1 2.35,5.5 3.45,3.65 C4.1,2.6 5.3,3.1 6.45,4.15 L8.75,6.23 C10.67,5.59 13.33,5.59 15.25,6.23 L17.55,4.15 C18.7,3.1 19.9,2.6 20.55,3.65 C21.65,5.5 22.0,9.1 21.8,11.9 C22.25,13.14 22.2,14.75 21.7,16.05 C20.48,19.5 17.03,21.24 12,21.24 C6.97,21.24 3.52,19.5 2.3,16.05 C1.8,14.75 1.75,13.14 2.2,11.9 Z " fill="url(#tun-coat)"/>
+<g clip-path="url(#tun-head)"><g id="tun-ear">
+<path d="M2.2 10.3 C2.03 8.23 2.48 5.29 3.45 3.65 C4.10 2.60 5.30 3.10 6.45 4.15 L8.75 6.23 C6.34 7.20 4.03 8.64 2.2 10.3 Z" transform="translate(.24 .32) scale(.96)" fill="url(#tun-rim)"/>
+<path d="M2.2 10.3 C2.03 8.23 2.48 5.29 3.45 3.65 C4.10 2.60 5.30 3.10 6.45 4.15 L8.75 6.23 C6.34 7.20 4.03 8.64 2.2 10.3 Z" transform="translate(1.83 2.11) scale(.62)" fill="url(#tun-inset)"/>
+</g><use xlink:href="#tun-ear" transform="translate(24 0) scale(-1 1)"/>
+<path d="M8.50 5.15 L10.50 5.12 C10.58 6.49 11.02 9.76 10.52 10.15 C10.05 10.45 9.01 7.35 8.50 5.15 ZM11.09 5.0 L12.91 5.0 C12.77 6.87 12.52 10.38 12.02 10.64 C11.49 10.87 11.24 6.89 11.09 5.0 ZM13.50 5.12 L15.50 5.15 C14.99 7.35 13.95 10.45 13.48 10.15 C12.98 9.76 13.42 6.49 13.50 5.12 Z" fill="url(#tun-tabby)"/></g>
+<path d="M2.2,11.9 C2.0,9.1 2.35,5.5 3.45,3.65 C4.1,2.6 5.3,3.1 6.45,4.15 L8.75,6.23 C10.67,5.59 13.33,5.59 15.25,6.23 L17.55,4.15 C18.7,3.1 19.9,2.6 20.55,3.65 C21.65,5.5 22.0,9.1 21.8,11.9 C22.25,13.14 22.2,14.75 21.7,16.05 C20.48,19.5 17.03,21.24 12,21.24 C6.97,21.24 3.52,19.5 2.3,16.05 C1.8,14.75 1.75,13.14 2.2,11.9 Z " fill="none" stroke="#131417" stroke-width=".70" stroke-linejoin="round"/>
+<path d="M6.35,11.74 C6.7,11.13 8.48,11.92 9.49,13.05 C10,13.65 9.61,14.02 9.14,13.97 C7.79,13.81 6.08,12.32 6.35,11.74 Z  M17.65,11.74 C17.3,11.13 15.52,11.92 14.51,13.05 C14,13.65 14.39,14.02 14.86,13.97 C16.21,13.81 17.92,12.32 17.65,11.74 Z  M10.9,15.7 C11.12,15.36 12.88,15.36 13.1,15.7 C13.31,16.02 12.34,16.94 12,16.94 C11.66,16.94 10.69,16.02 10.9,15.7 Z" fill="#000000"/>
+</g></g></svg>
