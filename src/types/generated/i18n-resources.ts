@@ -1415,6 +1415,13 @@ export interface TranslationResources {
             switchToServiceMode: string
             uninstallService: string
           }
+          bootCore: {
+            checkingService: string
+            coreNotReady: string
+            recoveredUnmanaged: string
+            recovering: string
+            unavailable: string
+          }
           fields: {
             systemProxy: string
             tunMode: string

@@ -582,6 +582,7 @@ mod owner_tests {
         std::fs::create_dir_all(&directory)?;
         let config = ClashConfig {
             core_config: CoreConfig {
+                expected_core_sha256: None,
                 core_path: "/missing/verge-meow".into(),
                 core_ipc_path: directory.join("core.sock").to_string_lossy().into_owned(),
                 ..Default::default()
@@ -623,6 +624,7 @@ mod owner_tests {
         let owner_b = test_owner(90_002);
         let config = ClashConfig {
             core_config: CoreConfig {
+                expected_core_sha256: None,
                 core_path: "/tmp/mock-core-a".to_string(),
                 ..Default::default()
             },

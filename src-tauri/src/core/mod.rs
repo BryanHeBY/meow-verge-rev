@@ -1,6 +1,7 @@
 pub mod auto_backup;
 pub mod autostart;
 pub mod backup;
+pub(crate) mod boot_observation;
 pub mod hotkey;
 pub mod lightweight;
 pub mod listener;

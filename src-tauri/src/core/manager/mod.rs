@@ -3,6 +3,13 @@ pub(crate) use config::ConfigUpdateGuard;
 mod lifecycle;
 mod state;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CoreStopOutcome {
+    Stopped,
+    #[cfg(target_os = "linux")]
+    UnownedBootRecovery,
+}
+
 use anyhow::Result;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use clash_verge_logging::{LogRing, Type, logging, logging_error};
@@ -299,6 +306,11 @@ impl CoreManager {
     #[tracing::instrument(skip_all, level = "info", fields(retries = 0))]
     pub async fn init(&self) -> Result<bool> {
         const MAX_PORT_FALLBACK_RETRIES: usize = 3;
+
+        #[cfg(target_os = "linux")]
+        if super::boot_observation::observe_before_auto_start().await {
+            return Ok(false);
+        }
 
         if let Some(reason) = crate::config::Config::startup_core_block_reason() {
             anyhow::bail!("core startup blocked after mixed proxy port fallback failure: {reason}");

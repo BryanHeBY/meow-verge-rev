@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::core::lightweight;
+use crate::core::manager::CoreStopOutcome;
 use crate::core::notify::NoticeStatus;
 use crate::core::{CoreManager, handle};
 use crate::utils;
@@ -33,6 +34,7 @@ const SESSION_ENDING_HARD_DEADLINE: Duration = SESSION_ENDING_STOP_TIMEOUT
 #[derive(Debug, Clone, Default)]
 pub struct CleanupResult {
     pub all_success: bool,
+    /// The app-owned core stopped or there was no app-owned core.
     pub core_stopped: bool,
     /// Why the stop failed, for the cancelled-exit notice.
     pub stop_error: Option<String>,
@@ -183,7 +185,16 @@ pub async fn clean_async() -> CleanupResult {
         || async {
             logging!(debug, Type::System, "Stopping core for interactive quit or restart");
             match CoreManager::global().stop_core().await {
-                Ok(()) => true,
+                Ok(CoreStopOutcome::Stopped) => true,
+                #[cfg(target_os = "linux")]
+                Ok(CoreStopOutcome::UnownedBootRecovery) => {
+                    logging!(
+                        info,
+                        Type::Window,
+                        "No app-owned core to stop; leaving service boot recovery alone during app cleanup"
+                    );
+                    true
+                }
                 Err(error) => {
                     logging!(
                         warn,
@@ -265,8 +276,11 @@ async fn clean_session_ending_best_effort() -> CleanupResult {
         || async {
                     let _ = handle::Handle::mihomo().clear_all_ws_connections();
                     match CoreManager::global().stop_core().await {
-                Ok(()) => {
-                                    true
+                Ok(CoreStopOutcome::Stopped) => true,
+                #[cfg(target_os = "linux")]
+                Ok(CoreStopOutcome::UnownedBootRecovery) => {
+                    logging!(info, Type::Window, "No app-owned core to stop; leaving service boot recovery alone at session end");
+                    true
                 }
                 Err(error) => {
                     logging!(

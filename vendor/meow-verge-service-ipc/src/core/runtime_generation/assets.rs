@@ -35,6 +35,10 @@ impl PreparedRuntime {
         &self.clash_config
     }
 
+    pub(crate) fn set_expected_core_sha256(&mut self, digest: Option<String>) {
+        self.clash_config.core_config.expected_core_sha256 = digest;
+    }
+
     /// Writes the plan after the outgoing core has stopped.
     /// Keeping this separate from planning avoids touching files still held open by that core.
     pub(crate) async fn materialize(&self, owner: &AuthenticatedOwner) -> Result<(), ServiceError> {
@@ -226,6 +230,7 @@ pub(crate) async fn prepare_runtime(
     let mut prepared = PreparedRuntime {
         clash_config: ClashConfig {
             core_config: CoreConfig {
+                expected_core_sha256: None,
                 core_path: core.executable().to_string_lossy().into_owned(),
                 core_ipc_path: mihomo_ipc_path(&owner.identity),
                 config_path: runtime.join(RUNTIME_CONFIG_FILE_NAME).to_string_lossy().into_owned(),

@@ -35,6 +35,14 @@ impl ServiceError {
         Self::new(ServiceErrorCode::NotActive, "owner is authenticated but is not active")
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn boot_recovery_pending() -> Self {
+        Self::new(
+            ServiceErrorCode::BootRecoveryPending,
+            "The service is recovering its core; observe status instead of replacing it",
+        )
+    }
+
     pub(crate) fn owner_switch_failed(message: impl Into<String>) -> Self {
         Self::new(ServiceErrorCode::OwnerSwitchFailed, message)
     }

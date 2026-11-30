@@ -17,6 +17,8 @@ pub enum IpcCommand {
 
     #[strum(serialize = "/clash/start")]
     StartClash,
+    #[strum(serialize = "/clash/start-verified-v8")]
+    StartClashVerified,
     #[strum(serialize = "/clash/stop")]
     StopClash,
     #[strum(serialize = "/clash/stage-runtime")]

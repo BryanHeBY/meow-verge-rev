@@ -61,13 +61,26 @@ async fn resolve_setup() {
     init_service_manager().await;
     let config_initialized = init_verge_config_before_window().await;
     init_window().await;
-    feat::reconcile_startup_tun_availability().await;
+    #[cfg(target_os = "linux")]
+    let suppress_legacy_boot = crate::core::boot_observation::observe_at_desktop_boot().await;
+    #[cfg(not(target_os = "linux"))]
+    let suppress_legacy_boot = false;
+    if !suppress_legacy_boot {
+        feat::reconcile_startup_tun_availability().await;
+    }
     init_resources().await;
     if let Err(e) = init::init_dns_config().await {
         logging!(warn, Type::Setup, "DNS config initialization failed: {}", e);
     }
     if config_initialized {
-        init_verge_config().await;
+        if suppress_legacy_boot {
+            // Do not mistake an already recovered service listener for a foreign
+            // process and persist a different mixed port during auto startup.
+            logging_error!(Type::Setup, Config::generate().await);
+            Config::runtime().await.apply();
+        } else {
+            init_verge_config().await;
+        }
     }
     Config::verify_config_initialization().await;
 
@@ -75,8 +88,10 @@ async fn resolve_setup() {
     #[cfg(target_os = "macos")]
     crate::core::network_watch::start();
 
-    let core_init = AsyncHandler::spawn(|| async {
-        init_core_manager().await;
+    let core_init = AsyncHandler::spawn(move || async move {
+        if !suppress_legacy_boot {
+            init_core_manager().await;
+        }
     });
 
     let _ = futures::join!(

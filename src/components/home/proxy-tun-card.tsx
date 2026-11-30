@@ -22,6 +22,7 @@ import { TunServiceControls } from '@/components/shared/tun-service-controls'
 import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useVerge } from '@/hooks/use-verge'
+import { nativeTunPresentation } from '@/services/native-service-ui'
 import { showNotice } from '@/services/notice-service'
 
 const LOCAL_STORAGE_TAB_KEY = 'meow-verge-proxy-active-tab'
@@ -173,13 +174,20 @@ export const ProxyTunCard: FC = () => {
     localStorage.getItem(LOCAL_STORAGE_TAB_KEY) === 'tun' ? 'tun' : 'system',
   )
   const { verge } = useVerge()
-  const { availability, isTunModeAvailable } = useLinuxNativeService()
+  const { availability, platform, runState, isLoading } =
+    useLinuxNativeService()
+  const presentation = nativeTunPresentation(
+    platform,
+    isLoading ? null : runState,
+  )
   const { indicator: systemProxyIndicator } = useSystemProxyState()
   const id = useId()
   const systemButtonRef = useRef<HTMLButtonElement>(null)
   const tunButtonRef = useRef<HTMLButtonElement>(null)
-  const activeTab = availability.supported ? preferredTab : 'system'
-  const tunEnabled = Boolean(verge?.enable_tun_mode && isTunModeAvailable)
+  const activeTab = availability.visible ? preferredTab : 'system'
+  const tunEnabled = Boolean(
+    verge?.enable_tun_mode && presentation.ownedCoreReady,
+  )
 
   const select = (tab: ProxyTab) => {
     setPreferredTab(tab)
@@ -208,8 +216,8 @@ export const ProxyTunCard: FC = () => {
   }
   const isTun = activeTab === 'tun'
   const status = isTun
-    ? !isTunModeAvailable
-      ? t('settings.sections.proxyControl.tooltips.tunUnavailable')
+    ? presentation.status
+      ? t(presentation.status)
       : tunEnabled
         ? t('home.components.proxyTun.status.tunModeEnabled')
         : t('home.components.proxyTun.status.tunModeDisabled')
@@ -222,7 +230,7 @@ export const ProxyTunCard: FC = () => {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-      {availability.supported && (
+      {availability.visible && (
         <Stack
           role="tablist"
           aria-label={t('settings.sections.system.title')}
@@ -274,10 +282,10 @@ export const ProxyTunCard: FC = () => {
       </Box>
 
       <Box
-        role={availability.supported ? 'tabpanel' : undefined}
-        id={availability.supported ? id + '-panel' : undefined}
+        role={availability.visible ? 'tabpanel' : undefined}
+        id={availability.visible ? id + '-panel' : undefined}
         aria-labelledby={
-          availability.supported ? id + '-' + activeTab : undefined
+          availability.visible ? id + '-' + activeTab : undefined
         }
         sx={{
           mt: 0,
@@ -287,7 +295,7 @@ export const ProxyTunCard: FC = () => {
         }}
       >
         {isTun ? (
-          <TunServiceControls noRightPadding />
+          <TunServiceControls noRightPadding showStatus={false} />
         ) : (
           <ProxyControlSwitches
             onError={(err) => showNotice.error(err)}

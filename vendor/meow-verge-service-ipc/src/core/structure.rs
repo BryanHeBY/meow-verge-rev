@@ -62,6 +62,11 @@ impl ProtocolInfo {
             && self.supports_client(ProtocolVersion::current(), crate::MIN_REQUIRED_SERVICE_REVISION)
     }
 
+    pub const fn supports_verified_core_launch(&self) -> bool {
+        self.protocol.epoch == ProtocolVersion::current().epoch
+            && self.protocol.revision >= crate::MIN_SERVICE_REVISION_FOR_VERIFIED_CORE_LAUNCH
+    }
+
     /// Whether this service supports in-place runtime staging.
     /// Unlike `supports_client`, this is a capability gate rather than a compatibility gate.
     pub const fn supports_runtime_staging(&self) -> bool {
@@ -160,6 +165,18 @@ pub struct StartClashRequest {
     pub macos_proxy: Option<MacosProxyConfig>,
 }
 
+/// Wire-only opt-in. Transport intent is not part of Start replay identity.
+#[cfg(any(feature = "standalone", feature = "client"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StartClashEnvelope {
+    #[serde(flatten)]
+    pub(crate) request: StartClashRequest,
+    #[serde(default)]
+    pub(crate) supersede_boot_restore: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_core_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerSessionHandle {
     pub generation: u64,
@@ -198,6 +215,8 @@ pub enum StageRejection {
     },
     /// The running core changed during staging.
     CoreRestarted,
+    /// A verified launch must not stage changes against a potentially changed live core.
+    VerifiedCoreRequiresReplacement,
 }
 
 /// Chunk request for a manifest-declared provider cache.
@@ -237,6 +256,9 @@ pub enum ServiceErrorCode {
     ProxyClearFailed = 1010,
     ProxyApplyFailed = 1011,
     AppDataRootNotOwned = 1012,
+    /// A healthy service is already recovering; callers may re-read status without replacing it.
+    BootRecoveryPending = 1013,
+    CoreDigestMismatch = 1014,
 }
 
 pub fn owner_key(identity: &OwnerIdentity) -> String {
@@ -258,6 +280,8 @@ pub struct ClashConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreConfig {
     pub core_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_core_sha256: Option<String>,
     pub core_ipc_path: String,
     pub config_path: String,
     pub config_dir: String,
@@ -330,6 +354,7 @@ impl Default for CoreConfig {
         };
         Self {
             core_path: "./clash".to_string(),
+            expected_core_sha256: None,
             core_ipc_path,
             config_path: "./config.yaml".to_string(),
             config_dir: "./configs".to_string(),
@@ -517,5 +542,36 @@ impl InstallationStatus {
                     .iter()
                     .any(|core| core.name == required.name && core.availability == CoreAvailability::Ready)
             })
+    }
+}
+
+#[cfg(all(test, any(feature = "client", feature = "standalone")))]
+mod start_envelope_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_start_defaults_to_observe_and_explicit_intent_is_wire_only() {
+        let legacy = serde_json::json!({
+            "runtime": {
+                "core_path": "/usr/bin/verge-meow",
+                "yaml": "mode: direct",
+                "assets": [],
+                "remote_providers": [],
+            },
+            "proposed_session_token": "unused-fixture",
+            "macos_proxy": null,
+        });
+        let automatic = serde_json::from_value::<StartClashEnvelope>(legacy.clone()).unwrap();
+        assert!(!automatic.supersede_boot_restore);
+        assert_eq!(serde_json::to_value(&automatic.request).unwrap(), legacy);
+        let mut explicit = legacy;
+        explicit["supersede_boot_restore"] = true.into();
+        let request = serde_json::from_value::<StartClashEnvelope>(explicit.clone()).unwrap();
+        assert!(request.supersede_boot_restore);
+        assert_eq!(request.request, automatic.request);
+        assert_eq!(
+            serde_json::from_value::<StartClashRequest>(explicit).unwrap(),
+            automatic.request
+        );
     }
 }

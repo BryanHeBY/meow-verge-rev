@@ -24,6 +24,9 @@ pub trait RunStateEnv: Send + Sync + 'static {
 
     fn publish(&self, state: &RunState);
 
+    #[cfg(target_os = "linux")]
+    fn resume_boot_observation(&self, _epoch: u64) {}
+
     fn run_privileged(&self, action: PendingAction) -> Result<()>;
 }
 
@@ -121,6 +124,11 @@ impl RunStateEnv for RealEnv {
         crate::core::handle::Handle::notify_run_state(&state.to_view());
     }
 
+    #[cfg(target_os = "linux")]
+    fn resume_boot_observation(&self, epoch: u64) {
+        crate::core::boot_observation::resume_boot_observation(epoch);
+    }
+
     fn run_privileged(&self, action: PendingAction) -> Result<()> {
         crate::core::service::run_privileged_service_action(action)
     }
@@ -147,6 +155,8 @@ mod fake {
         probe_count: Mutex<usize>,
         pac_available: Mutex<Option<bool>>,
         published: Mutex<Vec<RunState>>,
+        #[cfg(target_os = "linux")]
+        resumed_boot_epochs: Mutex<Vec<u64>>,
         privileged_outcome: Mutex<Result<(), String>>,
         privileged_actions: Mutex<Vec<PendingAction>>,
     }
@@ -160,6 +170,8 @@ mod fake {
                 probe_count: Mutex::new(0),
                 pac_available: Mutex::new(None),
                 published: Mutex::new(Vec::new()),
+                #[cfg(target_os = "linux")]
+                resumed_boot_epochs: Mutex::new(Vec::new()),
                 privileged_outcome: Mutex::new(Ok(())),
                 privileged_actions: Mutex::new(Vec::new()),
             }
@@ -248,6 +260,11 @@ mod fake {
             self.published.lock().clone()
         }
 
+        #[cfg(target_os = "linux")]
+        pub(crate) fn resumed_boot_epochs(&self) -> Vec<u64> {
+            self.resumed_boot_epochs.lock().clone()
+        }
+
         #[must_use]
         pub fn privileged_operations_fail(self, reason: &str) -> Self {
             *self.privileged_outcome.lock() = Err(reason.to_owned());
@@ -289,6 +306,11 @@ mod fake {
 
         fn publish(&self, state: &RunState) {
             self.published.lock().push(state.clone());
+        }
+
+        #[cfg(target_os = "linux")]
+        fn resume_boot_observation(&self, epoch: u64) {
+            self.resumed_boot_epochs.lock().push(epoch);
         }
 
         fn run_privileged(&self, action: PendingAction) -> Result<()> {

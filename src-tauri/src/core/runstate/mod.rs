@@ -79,12 +79,64 @@ struct RuntimeConnection {
     ready_generation: Option<u64>,
 }
 
+#[derive(Debug, Default)]
+struct BootObservationSlot {
+    epoch: u64,
+    #[cfg(target_os = "linux")]
+    mutations: usize,
+    sample: Option<super::boot_observation::BootCoreObservation>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum BootObservationAdmission {
+    Absent,
+    Suppressed,
+    Published,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct BootObservationMutation<'a, E: RunStateEnv> {
+    store: &'a RunStateStore<E>,
+    epoch: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl<E: RunStateEnv> BootObservationMutation<'_, E> {
+    pub(super) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<E: RunStateEnv> Drop for BootObservationMutation<'_, E> {
+    fn drop(&mut self) {
+        use super::boot_observation::BootCorePhase;
+
+        let resume_epoch = {
+            let mut slot = self.store.boot_observation.lock();
+            slot.mutations -= 1;
+            // The last release may be an older action. Resume the slot's current
+            // epoch, never the epoch stored by that dropping action.
+            (slot.mutations == 0
+                && slot
+                    .sample
+                    .is_some_and(|sample| sample.phase != BootCorePhase::Unavailable))
+            .then_some(slot.epoch)
+        };
+        if let Some(epoch) = resume_epoch {
+            self.store.env.resume_boot_observation(epoch);
+        }
+    }
+}
+
 /// Holds the Run State and the effects needed to keep it current.
 #[derive(Debug)]
 pub struct RunStateStore<E: RunStateEnv> {
     env: E,
     service: Mutex<VersionedService>,
     runtime: ArcSwap<RuntimeConnection>,
+    boot_observation: Mutex<BootObservationSlot>,
     operation_running: AtomicBool,
     operation_done: Notify,
 }
@@ -98,8 +150,93 @@ impl<E: RunStateEnv> RunStateStore<E> {
                 mode: Arc::new(RunningMode::NotRunning),
                 ready_generation: None,
             }),
+            boot_observation: Mutex::new(BootObservationSlot::default()),
             operation_running: AtomicBool::new(false),
             operation_done: Notify::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn boot_observation_epoch(&self) -> Option<u64> {
+        let current = self.boot_observation.lock();
+        (current.mutations == 0
+            && current.sample.is_none()
+            && matches!(*self.runtime.load().mode, RunningMode::NotRunning))
+        .then_some(current.epoch)
+    }
+
+    /// Explicit actions suspend observation while attempting ownership. Only
+    /// actual owned publication retires the service's observed lease.
+    #[cfg(target_os = "linux")]
+    pub(super) fn begin_boot_observation_mutation(&self, supersede: bool) -> Option<BootObservationMutation<'_, E>> {
+        let mut current = self.boot_observation.lock();
+        if !supersede && current.sample.is_some() {
+            return None;
+        }
+        current.epoch = current.epoch.wrapping_add(1);
+        current.mutations += 1;
+        Some(BootObservationMutation {
+            store: self,
+            epoch: current.epoch,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn boot_observation(&self, epoch: u64) -> Option<super::boot_observation::BootCoreObservation> {
+        let current = self.boot_observation.lock();
+        if current.epoch == epoch && current.mutations == 0 {
+            current.sample
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_unowned_boot_observation(&self) -> bool {
+        let boot = self.boot_observation.lock();
+        boot.sample.is_some() && matches!(*self.runtime.load().mode, RunningMode::NotRunning)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn begin_boot_observation(
+        &self,
+        epoch: u64,
+        observation: Option<super::boot_observation::BootCoreObservation>,
+    ) -> BootObservationAdmission {
+        let mut current = self.boot_observation.lock();
+        if current.epoch != epoch
+            || current.mutations != 0
+            || current.sample.is_some()
+            || !matches!(*self.runtime.load().mode, RunningMode::NotRunning)
+        {
+            return BootObservationAdmission::Suppressed;
+        }
+        let Some(sample) = observation else {
+            return BootObservationAdmission::Absent;
+        };
+        current.sample = Some(sample);
+        drop(current);
+        self.announce();
+        BootObservationAdmission::Published
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn update_boot_observation(
+        &self,
+        epoch: u64,
+        expected: super::boot_observation::BootCoreObservation,
+        phase: super::boot_observation::BootCorePhase,
+    ) {
+        let mut current = self.boot_observation.lock();
+        if current.epoch == epoch
+            && let Some(sample) = current
+                .sample
+                .as_mut()
+                .filter(|sample| sample.same_lease(expected) && sample.phase != phase)
+        {
+            sample.phase = phase;
+            drop(current);
+            self.announce();
         }
     }
 
@@ -450,10 +587,19 @@ impl<E: RunStateEnv> RunStateStore<E> {
         if !running {
             self.env.set_pac_available(false);
         }
-        self.runtime.store(Arc::new(RuntimeConnection {
-            mode: Arc::new(mode),
-            ready_generation,
-        }));
+        {
+            // Boot observations and owned runtime publication must not cross.
+            // In particular an in-flight status reply cannot republish after a start/stop.
+            let mut boot = self.boot_observation.lock();
+            if running || !matches!(*self.runtime.load().mode, RunningMode::NotRunning) {
+                boot.epoch = boot.epoch.wrapping_add(1);
+                boot.sample = None;
+            }
+            self.runtime.store(Arc::new(RuntimeConnection {
+                mode: Arc::new(mode),
+                ready_generation,
+            }));
+        }
         if running {
             self.env.set_pac_available(true);
         }
@@ -495,13 +641,17 @@ impl<E: RunStateEnv> RunStateStore<E> {
     }
 
     fn snapshot(&self, service: StoredService) -> RunState {
-        let runtime = self.runtime.load();
+        let (runtime, boot_core_phase) = {
+            let boot = self.boot_observation.lock();
+            (self.runtime.load(), boot.sample.map(|sample| sample.phase))
+        };
         RunState {
             health: service.health,
             pending: service.pending,
             sidecar_allowed: service.sidecar_allowed,
             mode: *runtime.mode,
             core_connection_generation: runtime.ready_generation,
+            boot_core_phase,
             is_admin: self.env.is_elevated(),
             op_in_flight: self.operation_running.load(Ordering::Acquire),
         }
@@ -549,6 +699,210 @@ mod tests {
 
         assert_eq!(health, ServiceHealth::Ready);
         assert_eq!(store.state().health, ServiceHealth::Ready);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn borrowed_service_boot_status_never_confers_readiness_or_pac() {
+        use super::super::boot_observation::{BootCoreObservation, BootCorePhase};
+
+        let store = RunStateStore::new(FakeEnv::service_ready(FakeEnv::new()));
+        store.observe(ServiceHealth::Ready);
+        let sample = BootCoreObservation {
+            generation: 4,
+            desired_generation: 6,
+            phase: BootCorePhase::Recovering,
+        };
+        let epoch = store.boot_observation_epoch().expect("idle observation");
+        assert_eq!(
+            store.begin_boot_observation(epoch, Some(sample)),
+            BootObservationAdmission::Published
+        );
+        assert_eq!(store.state().to_view().boot_core_phase, Some(BootCorePhase::Recovering));
+        assert_eq!(store.state().mode, RunningMode::NotRunning);
+        assert!(!store.state().tun_is_app_active(true));
+        assert!(store.state().core_connection_generation.is_none());
+        assert_ne!(store.env().pac_available(), Some(true));
+        store.update_boot_observation(
+            epoch,
+            BootCoreObservation {
+                desired_generation: 7,
+                ..sample
+            },
+            BootCorePhase::RecoveredUnmanaged,
+        );
+        assert_eq!(store.state().boot_core_phase, Some(BootCorePhase::Recovering));
+        store.update_boot_observation(epoch, sample, BootCorePhase::RecoveredUnmanaged);
+        assert_eq!(store.state().boot_core_phase, Some(BootCorePhase::RecoveredUnmanaged));
+        assert!(!store.state().tun_is_app_active(true));
+        store.core_started_with_readiness(RunningMode::Service, Some(9));
+        // These replies belong to reads issued before this owned lifecycle.
+        store.update_boot_observation(epoch, sample, BootCorePhase::Unavailable);
+        assert_eq!(
+            store.begin_boot_observation(epoch, Some(sample)),
+            BootObservationAdmission::Suppressed
+        );
+        assert!(store.state().boot_core_phase.is_none());
+        assert!(store.state().tun_is_app_active(true));
+
+        store.core_stopped();
+        assert_eq!(
+            store.begin_boot_observation(epoch, Some(sample)),
+            BootObservationAdmission::Suppressed
+        );
+        let fresh = store.boot_observation_epoch().expect("idle after owned stop");
+        assert_eq!(
+            store.begin_boot_observation(fresh, Some(sample)),
+            BootObservationAdmission::Published
+        );
+        store.update_boot_observation(epoch, sample, BootCorePhase::Unavailable);
+        assert_eq!(store.state().boot_core_phase, Some(BootCorePhase::Recovering));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boot_status_delayed_across_start_admission_or_unowned_explicit_stop_cannot_auto_start() {
+        use super::super::boot_observation::{BootCoreObservation, BootCorePhase};
+
+        let store = RunStateStore::new(FakeEnv::new());
+        let sample = BootCoreObservation {
+            generation: 4,
+            desired_generation: 6,
+            phase: BootCorePhase::Recovering,
+        };
+        let pre_start = store.boot_observation_epoch().expect("idle before Start");
+        {
+            let _start = store.begin_boot_observation_mutation(false).expect("start admission");
+            assert!(
+                store.boot_observation_epoch().is_none(),
+                "no read admitted during Start"
+            );
+            assert_eq!(
+                store.begin_boot_observation(pre_start, Some(sample)),
+                BootObservationAdmission::Suppressed
+            );
+            assert_eq!(
+                store.begin_boot_observation(pre_start, None),
+                BootObservationAdmission::Suppressed
+            );
+        }
+        let pre_stop = store.boot_observation_epoch().expect("idle before Stop");
+        assert_eq!(
+            store.begin_boot_observation(pre_stop, None),
+            BootObservationAdmission::Absent
+        );
+        assert_eq!(
+            store.begin_boot_observation(pre_stop, Some(sample)),
+            BootObservationAdmission::Published
+        );
+        assert!(
+            store.begin_boot_observation_mutation(false).is_none(),
+            "legacy Start preserves a live observer"
+        );
+        let stop_epoch = {
+            let stop = store
+                .begin_boot_observation_mutation(true)
+                .expect("explicit Stop admission");
+            assert!(store.has_unowned_boot_observation());
+            assert!(store.boot_observation(stop.epoch()).is_none());
+            assert!(store.boot_observation_epoch().is_none());
+            stop.epoch()
+        };
+        assert_eq!(store.state().mode, RunningMode::NotRunning);
+        assert_eq!(store.boot_observation(stop_epoch), Some(sample));
+        assert_eq!(
+            store.begin_boot_observation(pre_stop, None),
+            BootObservationAdmission::Suppressed
+        );
+        assert_eq!(
+            store.begin_boot_observation(pre_stop, Some(sample)),
+            BootObservationAdmission::Suppressed
+        );
+        assert!(
+            store.boot_observation_epoch().is_none(),
+            "the app still observes the daemon's core"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_explicit_restart_keeps_observed_lease_until_owned_core_is_published() {
+        use super::super::boot_observation::{BootCoreObservation, BootCorePhase};
+
+        let store = RunStateStore::new(FakeEnv::new());
+        let sample = BootCoreObservation {
+            generation: 8,
+            desired_generation: 2,
+            phase: BootCorePhase::Recovering,
+        };
+        let epoch = store.boot_observation_epoch().expect("idle before observation");
+        assert_eq!(
+            store.begin_boot_observation(epoch, Some(sample)),
+            BootObservationAdmission::Published
+        );
+        let explicit = store
+            .begin_boot_observation_mutation(true)
+            .expect("explicit Restart admission");
+        let restart_epoch = explicit.epoch();
+        assert!(store.has_unowned_boot_observation());
+        assert!(store.boot_observation(restart_epoch).is_none());
+        store.core_stopped(); // A local rollback cannot stop a daemon-owned core.
+        drop(explicit);
+        assert_eq!(store.boot_observation(restart_epoch), Some(sample));
+        store.update_boot_observation(epoch, sample, BootCorePhase::Unavailable);
+        assert_eq!(store.state().boot_core_phase, Some(BootCorePhase::Recovering));
+        store.core_started_with_readiness(RunningMode::Service, Some(9));
+        assert!(!store.has_unowned_boot_observation());
+        assert!(store.state().boot_core_phase.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boot_resume_once_after_out_of_order_drop_and_cancelled_mutation() {
+        use super::super::boot_observation::{BootCoreObservation, BootCorePhase};
+        use std::task::{Context, Poll, Waker};
+
+        let store = RunStateStore::new(FakeEnv::new());
+        let sample = BootCoreObservation {
+            generation: 7,
+            desired_generation: 4,
+            phase: BootCorePhase::Recovering,
+        };
+        let idle = store.boot_observation_epoch().expect("idle observation");
+        assert_eq!(
+            store.begin_boot_observation(idle, Some(sample)),
+            BootObservationAdmission::Published
+        );
+
+        let older = store.begin_boot_observation_mutation(true).expect("older action");
+        let newer = store.begin_boot_observation_mutation(true).expect("newer action");
+        let newer_epoch = newer.epoch();
+        drop(newer);
+        assert!(store.env().resumed_boot_epochs().is_empty());
+        assert!(store.boot_observation(newer_epoch).is_none());
+        drop(older);
+        assert_eq!(store.env().resumed_boot_epochs(), [newer_epoch]);
+        assert_eq!(store.boot_observation(newer_epoch), Some(sample));
+
+        let mut cancelled = Box::pin(async {
+            let _guard = store.begin_boot_observation_mutation(true).expect("in-flight action");
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(
+            cancelled.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        );
+        assert_eq!(store.env().resumed_boot_epochs(), [newer_epoch]);
+        drop(cancelled);
+        let resumed = store.env().resumed_boot_epochs();
+        assert_eq!(resumed.len(), 2);
+        assert_ne!(resumed[0], resumed[1]);
+        assert_eq!(store.boot_observation(resumed[1]), Some(sample));
+
+        let owned = store.begin_boot_observation_mutation(true).expect("successful action");
+        store.core_started_with_readiness(RunningMode::Service, Some(12));
+        drop(owned);
+        assert_eq!(store.env().resumed_boot_epochs(), resumed);
     }
 
     #[test]

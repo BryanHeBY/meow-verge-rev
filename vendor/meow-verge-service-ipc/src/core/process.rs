@@ -9,6 +9,23 @@ use tracing::warn;
 pub(super) struct ProcessIdentity {
     pub(super) executable: String,
     pub(super) started_at: u64,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) executable_inode: Option<(u64, u64)>,
+}
+
+impl ProcessIdentity {
+    fn matches_recorded(&self, expected: &Self) -> bool {
+        if self.started_at != expected.started_at {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(inode) = expected.executable_inode {
+            return self.executable_inode == Some(inode);
+        }
+        // Legacy records continue to require the original exact path.
+        self.executable == expected.executable
+    }
 }
 
 #[cfg(unix)]
@@ -96,10 +113,19 @@ pub(super) fn process_identity(pid: u32) -> Result<Option<ProcessIdentity>> {
         if state == 'Z' {
             return Ok(None);
         }
-        let executable = std::fs::read_link(format!("/proc/{pid}/exe"))?
-            .canonicalize()?
-            .to_string_lossy()
-            .into_owned();
+        use std::os::unix::fs::MetadataExt as _;
+        let proc_path = format!("/proc/{pid}/exe");
+        let metadata = std::fs::metadata(&proc_path)?;
+        anyhow::ensure!(metadata.is_file(), "core executable is not a regular inode");
+        let executable_inode = Some((metadata.dev(), metadata.ino()));
+        // The pathname is for diagnostics and older records only. Its display
+        // may say "(deleted)" after atomic replacement; that is not an inode.
+        let executable = std::fs::read_link(&proc_path)?.to_string_lossy().into_owned();
+        let confirmed_file = std::fs::metadata(&proc_path)?;
+        anyhow::ensure!(
+            executable_inode == Some((confirmed_file.dev(), confirmed_file.ino())),
+            "process {pid} changed executable while reading its identity"
+        );
         let confirmed_stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -112,7 +138,11 @@ pub(super) fn process_identity(pid: u32) -> Result<Option<ProcessIdentity>> {
         if confirmed_started_at != started_at {
             bail!("process {pid} changed while reading its identity");
         }
-        Ok(Some(ProcessIdentity { executable, started_at }))
+        Ok(Some(ProcessIdentity {
+            executable,
+            started_at,
+            executable_inode,
+        }))
     }
 
     #[cfg(target_os = "macos")]
@@ -282,7 +312,7 @@ pub(super) async fn terminate_process_if_identity(
         let Some(current_identity) = process_identity(pid)? else {
             return Ok(());
         };
-        if &current_identity != expected_identity {
+        if !current_identity.matches_recorded(expected_identity) {
             bail!("process {pid} identity changed before termination");
         }
         warn!("Terminating process {}", pid);
@@ -303,7 +333,7 @@ pub(super) async fn terminate_process_if_identity(
         let Some(current_identity) = process_identity(pid)? else {
             return Ok(());
         };
-        if &current_identity != expected_identity {
+        if !current_identity.matches_recorded(expected_identity) {
             bail!("process {pid} identity changed before SIGKILL");
         }
         warn!("Process {} did not exit within {:?}, sending SIGKILL", pid, grace);
@@ -332,7 +362,7 @@ pub(super) async fn terminate_process_if_identity(
             return Ok(());
         };
         let current_identity = windows_process_identity_details_from_handle(&handle)?;
-        if &current_identity != expected_identity {
+        if !current_identity.matches_recorded(expected_identity) {
             bail!("process {pid} identity changed before termination");
         }
         // Keeping this handle open prevents PID reuse while taskkill terminates the child tree.

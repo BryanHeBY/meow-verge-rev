@@ -644,6 +644,10 @@ impl CoreManager {
 
     #[tracing::instrument(skip_all, level = "info", fields(decision = tracing::field::Empty))]
     async fn start_core_inner(&self) -> Result<()> {
+        self.start_core_inner_with_boot_intent(false).await
+    }
+
+    async fn start_core_inner_with_boot_intent(&self, supersede_boot_restore: bool) -> Result<()> {
         if Handle::global().is_exiting() {
             return Ok(());
         }
@@ -657,6 +661,16 @@ impl CoreManager {
             return Ok(());
         }
 
+        #[cfg(target_os = "linux")]
+        let observation_mutation = if supersede_boot_restore {
+            // The explicit restart takes the guard before any stop or await.
+            None
+        } else {
+            let Some(mutation) = self.run_state.begin_boot_observation_mutation(false) else {
+                return Ok(());
+            };
+            Some(mutation)
+        };
         let startup = self.prepare_startup().await;
         tracing::Span::current().record("decision", tracing::field::debug(&startup));
         if matches!(startup, StartupDecision::Wait) {
@@ -677,7 +691,7 @@ impl CoreManager {
                 #[cfg(target_os = "windows")]
                 {
                     run_service_start_with_sidecar_fallback(
-                        || self.start_core_by_service(),
+                        || self.start_core_by_service_with_boot_intent(supersede_boot_restore),
                         || async {
                             clash_verge_service_ipc::execution::check_sidecar_available()
                                 .await
@@ -692,11 +706,29 @@ impl CoreManager {
                     .await
                 }
                 #[cfg(not(target_os = "windows"))]
-                self.start_core_by_service().await
+                self.start_core_by_service_with_boot_intent(supersede_boot_restore)
+                    .await
             }
             StartupDecision::Sidecar => self.start_core_by_sidecar().await,
             StartupDecision::Wait => Ok(()),
         };
+
+        #[cfg(target_os = "linux")]
+        if !supersede_boot_restore
+            && result.as_ref().is_err_and(|error| {
+                error
+                    .downcast_ref::<crate::core::service::ServiceStartRefusal>()
+                    .is_some_and(crate::core::service::ServiceStartRefusal::is_boot_recovery_pending)
+            })
+            && let Some(mutation) = observation_mutation
+        {
+            let epoch = mutation.epoch();
+            drop(mutation);
+            crate::process::AsyncHandler::spawn(move || {
+                crate::core::boot_observation::observe_after_pending_start(epoch)
+            });
+            return Ok(());
+        }
 
         // A failed start must not leave a locally reported running mode.
         if result.is_err() {
@@ -764,9 +796,17 @@ impl CoreManager {
     }
 
     #[tracing::instrument(skip_all, level = "info", fields(mode = ?*self.get_running_mode()))]
-    pub async fn stop_core(&self) -> Result<()> {
+    pub(crate) async fn stop_core(&self) -> Result<super::CoreStopOutcome> {
+        use super::CoreStopOutcome;
+        #[cfg(target_os = "linux")]
+        let _observation_mutation = self.run_state.begin_boot_observation_mutation(true);
         let _life = self.lifecycle_lock.lock().await;
-        self.controlled_stop_core_inner().await
+        #[cfg(target_os = "linux")]
+        if self.run_state.has_unowned_boot_observation() {
+            return Ok(CoreStopOutcome::UnownedBootRecovery);
+        }
+        self.controlled_stop_core_inner().await?;
+        Ok(CoreStopOutcome::Stopped)
     }
 
     pub(crate) async fn controlled_stop_core_inner(&self) -> Result<()> {
@@ -817,16 +857,37 @@ impl CoreManager {
         let _config_update = DropGuard::new((), |()| {
             self.finish_config_update();
         });
-        self.restart_core_during_config_update().await
+        self.restart_core_with_boot_intent(true).await
     }
 
     pub(crate) async fn restart_core_during_config_update(&self) -> Result<()> {
+        self.restart_core_with_boot_intent(false).await
+    }
+
+    async fn restart_core_with_boot_intent(&self, supersede_boot_restore: bool) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let _observation_mutation = if supersede_boot_restore {
+            self.run_state.begin_boot_observation_mutation(true)
+        } else {
+            None
+        };
         let _life = self.lifecycle_lock.lock().await;
+        if cfg!(target_os = "linux")
+            && matches!(*self.get_running_mode(), RunningMode::Service)
+            && Config::verge().await.latest_arc().enable_tun_mode == Some(true)
+        {
+            // Let the helper check the expected inode before it stops the
+            // incumbent, even during an explicit UI restart.
+            let _settle = DropGuard::new((), |()| self.core_start_settled());
+            self.start_core_by_service_with_boot_intent(supersede_boot_restore)
+                .await?;
+            return self.apply_proxy_after_start().await;
+        }
         let proxy_intent = self.proxy_stop_intent().await;
         run_core_replacement_transition(
             || self.controlled_stop_core_with_intent(proxy_intent),
             || async {
-                self.start_core_inner().await?;
+                self.start_core_inner_with_boot_intent(supersede_boot_restore).await?;
                 if matches!(*self.get_running_mode(), RunningMode::NotRunning)
                     || self.current_core_readiness_generation().is_none()
                 {

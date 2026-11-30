@@ -200,6 +200,8 @@ export type AutoProxy = {
   url: string
 }
 
+export type BootCorePhase = 'recovering' | 'recoveredUnmanaged' | 'unavailable'
+
 export type ClashInfo = ClashInfo_Serialize | ClashInfo_Deserialize
 
 export type ClashInfo_Deserialize = {
@@ -967,6 +969,7 @@ export type RunStateView = RunStateView_Serialize | RunStateView_Deserialize
 export type RunStateView_Deserialize = {
   mode: RunningMode
   coreConnectionGeneration?: string | null
+  bootCorePhase?: BootCorePhase | null
   service: ServiceHealthKind
   serviceUnavailableReason?: string | null
   pendingAction?: PendingAction | null
@@ -981,6 +984,7 @@ export type RunStateView_Deserialize = {
 export type RunStateView_Serialize = {
   mode: RunningMode
   coreConnectionGeneration: string | null
+  bootCorePhase?: BootCorePhase
   service: ServiceHealthKind
   serviceUnavailableReason: string | null
   pendingAction: PendingAction | null

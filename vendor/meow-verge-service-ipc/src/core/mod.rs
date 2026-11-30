@@ -22,8 +22,12 @@ pub use paths::{prepare_core_install_directory, prepare_service_install_director
 mod atomic_file;
 #[cfg(feature = "standalone")]
 mod auth;
+#[cfg(all(feature = "standalone", target_os = "linux"))]
+mod boot_restore;
 #[cfg(feature = "standalone")]
 mod desired;
+#[cfg(feature = "standalone")]
+mod held_core;
 #[cfg(feature = "standalone")]
 mod installation;
 #[cfg(feature = "standalone")]
@@ -93,3 +97,6 @@ pub use test_credentials::test_owner_credentials;
 pub use test_credentials::test_owner_credentials_for_uid;
 #[cfg(feature = "standalone")]
 pub use trusted_core_location::require_trusted_core_source;
+
+#[cfg(all(feature = "standalone", target_os = "linux"))]
+pub use server::run_linux_ipc_with_boot_restore;

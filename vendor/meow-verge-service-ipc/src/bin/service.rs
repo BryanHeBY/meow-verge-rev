@@ -2,9 +2,10 @@
 
 use anyhow::Result;
 use clash_verge_service_ipc::{
-    acquire_service_owner, flush_service_log, init_service_logging, reconcile_service_startup, restore_desired_state,
-    run_ipc_supervisor_until_shutdown,
+    acquire_service_owner, flush_service_log, init_service_logging, reconcile_service_startup,
 };
+#[cfg(not(target_os = "linux"))]
+use clash_verge_service_ipc::{restore_desired_state, run_ipc_supervisor_until_shutdown};
 use tracing::{info, warn};
 
 #[cfg(windows)]
@@ -167,23 +168,40 @@ async fn run_standalone() -> Result<()> {
         return Ok(());
     };
 
-    // Startup recovery is best-effort so stale desired state cannot prevent IPC self-healing.
-    match reconcile_service_startup().await {
-        Ok(()) => {
-            if let Err(error) = restore_desired_state().await {
+    #[cfg(target_os = "linux")]
+    {
+        let reconciled = match reconcile_service_startup().await {
+            Ok(()) => true,
+            Err(error) => {
                 warn!(
-                    "Failed to restore desired core state on startup; core will not be auto-started. \
-                     Keeping the IPC server up so the GUI can reconnect and recover: {error:#}"
+                    "Service startup reconciliation failed; core starts remain blocked while IPC is available: {error:#}"
                 );
+                false
+            }
+        };
+        clash_verge_service_ipc::run_linux_ipc_with_boot_restore(shutdown_signal(), reconciled).await?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Startup recovery is best-effort so stale desired state cannot prevent IPC self-healing.
+        match reconcile_service_startup().await {
+            Ok(()) => {
+                if let Err(error) = restore_desired_state().await {
+                    warn!(
+                        "Failed to restore desired core state on startup; core will not be auto-started. \
+                     Keeping the IPC server up so the GUI can reconnect and recover: {error:#}"
+                    );
+                }
+            }
+            Err(error) => {
+                warn!(
+                    "Service startup reconciliation failed; core starts remain blocked while IPC is available: {error:#}"
+                )
             }
         }
-        Err(error) => {
-            warn!("Service startup reconciliation failed; core starts remain blocked while IPC is available: {error:#}")
-        }
+
+        run_ipc_supervisor_until_shutdown(shutdown_signal()).await?;
     }
-
-    run_ipc_supervisor_until_shutdown(shutdown_signal()).await?;
-
     info!("Service shutdown complete.");
     Ok(())
 }

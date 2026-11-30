@@ -38,19 +38,23 @@ vi.mock('@/services/cmds', () => ({
 }))
 
 it.each([
-  ['unknown', false, false, false],
-  ['unavailable', false, false, false],
-  ['notInstalled', false, false, false],
-  ['versionMismatch', false, false, false],
-  ['ready', true, true, false],
-  ['ready', true, true, true],
+  ['unknown', false, false, false, 'NotRunning', null],
+  ['unavailable', false, false, true, 'NotRunning', null],
+  ['notInstalled', false, false, false, 'Sidecar', null],
+  ['versionMismatch', false, false, false, 'Sidecar', null],
+  ['ready', true, true, true, 'NotRunning', null],
+  ['ready', true, true, true, 'NotRunning', 'recovering'],
+  ['ready', true, true, true, 'NotRunning', 'recoveredUnmanaged'],
+  ['ready', true, true, false, 'Service', null],
+  ['ready', true, true, true, 'Service', null],
 ] as const)(
   'renders the single CVR TUN row for %s without invoking a privileged command',
-  (service, serviceUsable, tunCapable, enabled) => {
+  (service, serviceUsable, tunCapable, enabled, mode, bootCorePhase) => {
     verge.enable_tun_mode = enabled
     const runState = {
-      mode: 'Sidecar',
-      coreConnectionGeneration: null,
+      mode,
+      ...(bootCorePhase ? { bootCorePhase } : {}),
+      coreConnectionGeneration: mode === 'NotRunning' ? null : '123',
       service,
       serviceUnavailableReason: null,
       pendingAction: null,
@@ -67,8 +71,8 @@ it.each([
       runState,
       runningMode: runState.mode,
       isAdminMode: false,
-      isServiceMode: false,
-      isSidecarMode: true,
+      isServiceMode: mode === 'Service',
+      isSidecarMode: mode === 'Sidecar',
       isTunModeAvailable: tunCapable,
       serviceNeedsAttention: false,
       mutateSystemState: readRunState,
@@ -76,42 +80,45 @@ it.each([
       availability: nativeServiceAvailability('linux', runState),
     })
     const markup = renderToStaticMarkup(createElement(TunServiceControls))
-    if (nativeServiceAvailability('linux', runState).supported) {
-      expect(markup).toContain('SettingsRoundedIcon')
-      expect(markup.includes('DeleteForeverRoundedIcon')).toBe(serviceUsable)
-      expect(markup.includes('WarningRoundedIcon')).toBe(!tunCapable)
-      expect(markup).not.toContain('data-setting-target="service-install"')
-      expect(markup).not.toContain('data-setting-target="service-reinstall"')
-      expect(markup).toContain('settings.sections.system.toggles.tunMode')
-      const input = markup.match(
-        /<input[^>]*aria-label="settings\.sections\.proxyControl\.fields\.tunMode"[^>]*>/,
-      )
-      expect(input).not.toBeNull()
-      expect(input?.[0]).not.toContain('disabled=""')
-      expect(input?.[0].includes('checked=""')).toBe(enabled)
-      const status = markup.indexOf(
-        enabled
-          ? 'PlayCircleOutlineRoundedIcon'
-          : 'PauseCircleOutlineRoundedIcon',
-      )
-      const title = markup.indexOf(
-        'settings.sections.proxyControl.fields.tunMode',
-      )
-      const gear = markup.indexOf('SettingsRoundedIcon')
-      const toggle = markup.indexOf(input![0])
-      expect(status).toBeGreaterThan(-1)
-      expect(status).toBeLessThan(title)
-      expect(title).toBeLessThan(gear)
-      if (serviceUsable) {
-        const trash = markup.indexOf('DeleteForeverRoundedIcon')
-        expect(trash).toBeGreaterThan(gear)
-        expect(trash).toBeLessThan(toggle)
-      } else {
-        expect(gear).toBeLessThan(toggle)
-      }
-    } else {
-      expect(markup).toBe('')
-    }
+    const interactive =
+      mode === 'Service' ||
+      service === 'notInstalled' ||
+      service === 'versionMismatch'
+    const checked = mode === 'Service' && enabled
+    const availability = nativeServiceAvailability('linux', runState)
+    const gearIcon =
+      availability.supported && !bootCorePhase
+        ? 'SettingsRoundedIcon'
+        : 'HelpOutlineRoundedIcon'
+    expect(markup).toContain(gearIcon)
+    expect(markup.includes('DeleteForeverRoundedIcon')).toBe(
+      availability.remove,
+    )
+    expect(markup.includes('WarningRoundedIcon')).toBe(mode !== 'Service')
+    expect(markup).not.toContain('data-setting-target="service-install"')
+    expect(markup).not.toContain('data-setting-target="service-reinstall"')
+    expect(markup).toContain('settings.sections.system.toggles.tunMode')
+    const input = markup.match(
+      /<input[^>]*aria-label="settings\.sections\.proxyControl\.fields\.tunMode"[^>]*>/,
+    )
+    expect(input).not.toBeNull()
+    expect(input?.[0].includes('disabled=""')).toBe(!interactive)
+    expect(input?.[0].includes('checked=""')).toBe(checked)
+    if (bootCorePhase) expect(markup).toContain('bootCore.' + bootCorePhase)
+    const status = markup.indexOf(
+      checked
+        ? 'PlayCircleOutlineRoundedIcon'
+        : 'PauseCircleOutlineRoundedIcon',
+    )
+    const title = markup.indexOf(
+      'settings.sections.proxyControl.fields.tunMode',
+    )
+    const gear = markup.indexOf(gearIcon)
+    const toggle = markup.indexOf(input![0])
+    expect(status).toBeGreaterThan(-1)
+    expect(status).toBeLessThan(title)
+    expect(title).toBeLessThan(gear)
+    expect(gear).toBeLessThan(toggle)
     expect(readRunState).not.toHaveBeenCalled()
     for (const command of [
       installService,

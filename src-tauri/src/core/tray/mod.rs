@@ -75,7 +75,9 @@ pub struct Tray {
 
 impl TrayState {
     async fn get_tray_icon(verge: &IVerge) -> (bool, Cow<'_, [u8]>) {
-        let tun_mode = verge.enable_tun_mode.unwrap_or(false) && crate::core::runstate::RUN_STATE.state().tun_capable();
+        let tun_mode = crate::core::runstate::RUN_STATE
+            .state()
+            .tun_is_app_active(verge.enable_tun_mode.unwrap_or(false));
         let system_mode = verge.enable_system_proxy.unwrap_or(false);
         let kind = if tun_mode {
             IconKind::Tun
@@ -227,7 +229,9 @@ impl Tray {
 
         let verge = Config::verge().await.latest_arc();
         let system_proxy = verge.enable_system_proxy.unwrap_or(false);
-        let tun_mode = verge.enable_tun_mode.unwrap_or(false);
+        let tun_mode = crate::core::runstate::RUN_STATE
+            .state()
+            .tun_is_app_active(verge.enable_tun_mode.unwrap_or(false));
         let mode = {
             Config::clash()
                 .await
@@ -350,7 +354,9 @@ impl Tray {
 
         let verge = Config::verge().await.latest_arc();
         let system_proxy = verge.enable_system_proxy.unwrap_or(false);
-        let tun_mode = verge.enable_tun_mode.unwrap_or(false) && crate::core::runstate::RUN_STATE.state().tun_capable();
+        let tun_mode = crate::core::runstate::RUN_STATE
+            .state()
+            .tun_is_app_active(verge.enable_tun_mode.unwrap_or(false));
 
         let switch_str = |flag: bool| {
             if flag { "on" } else { "off" }
@@ -651,7 +657,8 @@ fn build_tray_menu(
     proxy_nodes_data: Option<Proxies>,
 ) -> Result<tauri::menu::Menu<Wry>> {
     let current_proxy_mode = options.mode.unwrap_or("");
-    let tun_mode_available = crate::core::runstate::RUN_STATE.state().tun_capable();
+    let state = crate::core::runstate::RUN_STATE.state();
+    let tun_mode_available = state.boot_core_phase.is_none() && state.tun_capable();
 
     let tray_proxy_groups_display_mode = verge_settings
         .tray_proxy_groups_display_mode

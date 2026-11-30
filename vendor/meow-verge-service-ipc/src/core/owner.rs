@@ -354,6 +354,8 @@ mod tests {
             .is_err()
         );
         let foreign = ProcessIdentity {
+            #[cfg(target_os = "linux")]
+            executable_inode: None,
             executable: "/unrelated/fixture".into(),
             ..identity.clone()
         };

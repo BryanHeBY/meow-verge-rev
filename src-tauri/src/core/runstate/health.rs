@@ -48,6 +48,7 @@ pub struct RunState {
     pub sidecar_allowed: bool,
     pub mode: RunningMode,
     pub core_connection_generation: Option<u64>,
+    pub boot_core_phase: Option<crate::core::boot_observation::BootCorePhase>,
     pub is_admin: bool,
     /// A privileged operation is currently in flight, so `health` may be stale.
     pub op_in_flight: bool,
@@ -67,6 +68,16 @@ impl RunState {
     #[must_use]
     pub const fn tun_capable(&self) -> bool {
         self.is_admin || self.service_usable()
+    }
+
+    /// The Linux app may describe TUN active only for the session it controls.
+    pub(crate) const fn tun_is_app_active(&self, wanted: bool) -> bool {
+        wanted
+            && self.tun_capable()
+            && (!cfg!(target_os = "linux")
+                || (matches!(self.mode, RunningMode::Service)
+                    && self.core_connection_generation.is_some()
+                    && self.boot_core_phase.is_none()))
     }
 
     /// In-flight, absent, and accepted-Sidecar states require no user decision.
@@ -107,6 +118,7 @@ impl RunState {
         RunStateView {
             mode: self.mode,
             core_connection_generation: self.core_connection_generation.map(|generation| generation.to_string()),
+            boot_core_phase: self.boot_core_phase,
             service: self.health.kind(),
             service_unavailable_reason: self.health.reason(),
             pending_action: self.pending,
@@ -125,6 +137,8 @@ impl RunState {
 pub struct RunStateView {
     pub mode: RunningMode,
     pub core_connection_generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boot_core_phase: Option<crate::core::boot_observation::BootCorePhase>,
     pub service: ServiceHealthKind,
     pub service_unavailable_reason: Option<String>,
     pub pending_action: Option<PendingAction>,
@@ -175,6 +189,7 @@ mod tests {
             sidecar_allowed: false,
             mode: RunningMode::NotRunning,
             core_connection_generation: None,
+            boot_core_phase: None,
             is_admin,
             op_in_flight,
         }

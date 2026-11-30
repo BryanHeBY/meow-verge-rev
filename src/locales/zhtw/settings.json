@@ -30,6 +30,13 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "正在檢查原生服務。",
+        "coreNotReady": "代理核心尚未就緒。",
+        "recovering": "Meow 服務正在恢復上次的工作階段，應用程式尚未接管。",
+        "recoveredUnmanaged": "服務已恢復上次的工作階段。若要由本應用程式控制，請選擇「重新啟動核心」。",
+        "unavailable": "無法確認上次的服務工作階段。請選擇「重新啟動核心」開始新的工作階段。"
+      },
       "tooltips": {
         "systemProxy": "修改作業系統的代理設定，如果開啟失敗，可手動修改作業系統的代理設定",
         "tunMode": "TUN（虛擬網路介面卡）模式接管系統所有流量，啟用時無需開啟系統代理",

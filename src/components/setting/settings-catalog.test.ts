@@ -31,7 +31,11 @@ describe('Meow settings availability', () => {
         'settings.components.verge.layout.fields.tunTrayIcon',
       )
       expect(ids).not.toContain('tun-viewer-reset')
-      expect(ids).not.toContain('settings.sections.system.toggles.tunMode')
+      if (platform === 'linux') {
+        expect(ids).toContain('settings.sections.system.toggles.tunMode')
+      } else {
+        expect(ids).not.toContain('settings.sections.system.toggles.tunMode')
+      }
       expect(ids).not.toContain(
         'settings.sections.clash.form.fields.updateGeoData',
       )

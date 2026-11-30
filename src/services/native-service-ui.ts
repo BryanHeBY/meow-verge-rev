@@ -2,6 +2,46 @@ import type { RunState, ServiceInstallOutcome } from './cmds'
 
 export type NativeServiceAction = 'install' | 'reinstall' | 'remove'
 
+export function nativeTunPresentation(
+  platform: string,
+  state?: RunState | null,
+) {
+  const availability = nativeServiceAvailability(platform, state)
+  const activeCore =
+    state != null &&
+    state.mode !== 'NotRunning' &&
+    state.coreConnectionGeneration != null
+  let status = null
+  switch (state?.bootCorePhase) {
+    case 'recovering':
+      status = 'settings.sections.proxyControl.bootCore.recovering' as const
+      break
+    case 'recoveredUnmanaged':
+      status =
+        'settings.sections.proxyControl.bootCore.recoveredUnmanaged' as const
+      break
+    case 'unavailable':
+      status = 'settings.sections.proxyControl.bootCore.unavailable' as const
+      break
+    default:
+      if (!state || state.service === 'unknown' || state.opInFlight) {
+        status =
+          'settings.sections.proxyControl.bootCore.checkingService' as const
+      } else if (availability.canToggleTun && !activeCore) {
+        status = 'settings.sections.proxyControl.bootCore.coreNotReady' as const
+      } else if (!availability.canToggleTun) {
+        status =
+          'settings.sections.proxyControl.tooltips.tunUnavailable' as const
+      }
+  }
+  return {
+    canToggle: availability.canToggleTun && activeCore,
+    ownedCoreReady:
+      availability.canToggleTun && activeCore && state?.mode === 'Service',
+    status,
+  }
+}
+
 export function nativeServiceAvailability(
   platform: string,
   state?: RunState | null,
@@ -11,9 +51,10 @@ export function nativeServiceAvailability(
     (state?.service === 'notInstalled' ||
       state?.service === 'versionMismatch' ||
       state?.service === 'ready')
-  const idle = supported && !state?.opInFlight
+  const idle = supported && !state?.opInFlight && !state?.bootCorePhase
   const pending = state?.pendingAction
   return {
+    visible: platform === 'linux',
     supported,
     canToggleTun: idle && !pending && Boolean(state?.tunCapable),
     install:

@@ -17,7 +17,7 @@ use crate::core::validate_proxy_config;
 use crate::{
     AuthenticatedRequest, AuthenticatedSessionRequest, IpcCommand, MIN_SUPPORTED_CLIENT_REVISION, MacosProxyConfig,
     OwnerSessionHandle, ProtocolInfo, ProtocolVersion, ProxyApplyOutcome, RuntimeBundle, RuntimeFileRequest,
-    SERVICE_PROTOCOL_HEADER, StartClashRequest, StartClashResult, WriterConfig,
+    SERVICE_PROTOCOL_HEADER, StartClashResult, WriterConfig,
 };
 use anyhow::{Context as _, Result as AnyResult, anyhow};
 use http::StatusCode;
@@ -99,6 +99,7 @@ struct StartOwnerTransition<'a> {
     previous_owner: Option<ActiveOwnerState>,
     owner: &'a AuthenticatedOwner,
     prepared_runtime: Option<PreparedRuntime>,
+    prepared_executable: Option<crate::core::held_core::HeldCore>,
     proposed_session_token: &'a str,
     request_hash: String,
     macos_proxy: Option<&'a MacosProxyConfig>,
@@ -139,7 +140,13 @@ impl OwnerProxyTransition for StartOwnerTransition<'_> {
             .await
             .context("failed to materialize the runtime generation")?;
         let mut core_manager = CORE_MANAGER.lock().await;
-        let start_result = core_manager.start_core(clash_config, self.owner.identity.clone()).await;
+        let start_result = core_manager
+            .start_core_with_prepared(
+                clash_config,
+                self.owner.identity.clone(),
+                self.prepared_executable.take(),
+            )
+            .await;
         drop(core_manager);
         if let Err(error) = start_result {
             let kill_by = sigkill_deadline(self.handler_deadline, STOP_RESERVE);
@@ -388,7 +395,40 @@ async fn complete_ipc_cleanup(core_result: Result<()>) -> Result<()> {
 }
 
 pub async fn run_ipc_supervisor_until_shutdown(shutdown: impl Future<Output = ()>) -> AnyResult<()> {
-    let result = run_supervisor(shutdown).await;
+    finish_supervisor(run_supervisor(shutdown, std::future::ready(())).await).await
+}
+
+#[cfg(target_os = "linux")]
+pub async fn run_linux_ipc_with_boot_restore(shutdown: impl Future<Output = ()>, reconciled: bool) -> AnyResult<()> {
+    use crate::core::{boot_restore, desired::restore_desired_state};
+    let pending = if reconciled {
+        match boot_restore::arm().await {
+            Ok(Some(pending)) => Some(pending),
+            Ok(None) => {
+                if let Err(error) = restore_desired_state().await {
+                    warn!("Boot bookkeeping could not be restored: {error:#}");
+                }
+                None
+            }
+            Err(error) => {
+                warn!("Boot intent could not be read: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let result = run_supervisor(shutdown, async {
+        if let Some(pending) = pending {
+            pending.run().await;
+        }
+    })
+    .await;
+    boot_restore::cancel(None);
+    finish_supervisor(result).await
+}
+
+async fn finish_supervisor(result: AnyResult<JoinHandle<Result<()>>>) -> AnyResult<()> {
     let cleanup = stop_ipc_server().await;
     // Do not rely on the periodic flusher at process exit.
     flush_writer();
@@ -405,7 +445,10 @@ pub async fn run_ipc_supervisor_until_shutdown(shutdown: impl Future<Output = ()
     }
 }
 
-async fn run_supervisor(shutdown: impl Future<Output = ()>) -> AnyResult<JoinHandle<Result<()>>> {
+async fn run_supervisor(
+    shutdown: impl Future<Output = ()>,
+    boot_restore: impl Future<Output = ()> + Send + 'static,
+) -> AnyResult<JoinHandle<Result<()>>> {
     set_service_lifecycle_state(ServiceLifecycleState::Starting);
     info!("Starting IPC server...");
 
@@ -416,64 +459,131 @@ async fn run_supervisor(shutdown: impl Future<Output = ()>) -> AnyResult<JoinHan
             return Err(anyhow!("failed to start IPC server: {}", error));
         }
     };
+    // The transport binds inside serve(), not when its task is spawned.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = wait_for_linux_ipc_listener(&server_handle).await {
+        set_service_lifecycle_state(ServiceLifecycleState::Fatal);
+        return Err(error);
+    }
     set_service_lifecycle_state(ServiceLifecycleState::Running);
     info!("IPC server started successfully. Waiting for shutdown signal...");
 
+    // Authenticated service IPC is already listening before a boot child is allowed to launch.
+    let boot_task = tokio::spawn(boot_restore);
     let mut restart_timestamps: Vec<Instant> = Vec::new();
     let mut consecutive_attempt = 0u32;
     tokio::pin!(shutdown);
 
-    loop {
-        tokio::select! {
-            _ = &mut shutdown => {
-                info!("Shutdown signal received. Stopping IPC server...");
-                break;
-            }
-            join_result = &mut server_handle => {
-                let reason = match join_result {
-                    Ok(Ok(())) => "IPC server exited cleanly".to_string(),
-                    Ok(Err(error)) => format!("IPC server returned error: {error}"),
-                    Err(error) => format!("IPC server task failed: {error}"),
-                };
-                warn!("{reason}; rebuilding IPC listener in-process");
-                set_service_lifecycle_state(ServiceLifecycleState::RecoveringIpc);
-
-                let now = Instant::now();
-                restart_timestamps.retain(|t| now.duration_since(*t) < IPC_RESTART_WINDOW);
-                if restart_timestamps.is_empty() {
-                    consecutive_attempt = 0;
+    let result = async {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => {
+                    info!("Shutdown signal received. Stopping IPC server...");
+                    break;
                 }
-                restart_timestamps.push(now);
+                join_result = &mut server_handle => {
+                    let reason = match join_result {
+                        Ok(Ok(())) => "IPC server exited cleanly".to_string(),
+                        Ok(Err(error)) => format!("IPC server returned error: {error}"),
+                        Err(error) => format!("IPC server task failed: {error}"),
+                    };
+                    warn!("{reason}; rebuilding IPC listener in-process");
+                    set_service_lifecycle_state(ServiceLifecycleState::RecoveringIpc);
 
-                if restart_timestamps.len() as u32 > IPC_MAX_RESTARTS {
-                    set_service_lifecycle_state(ServiceLifecycleState::Fatal);
-                    return Err(anyhow!(
-                        "IPC server restarted {} times in {}s",
-                        restart_timestamps.len(),
-                        IPC_RESTART_WINDOW.as_secs()
-                    ));
-                }
-
-                let delay = ipc_backoff_delay(consecutive_attempt);
-                consecutive_attempt += 1;
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-
-                server_handle = match run_ipc_server().await {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        set_service_lifecycle_state(ServiceLifecycleState::Fatal);
-                        return Err(anyhow!("failed to rebuild IPC server: {}", error));
+                    let now = Instant::now();
+                    restart_timestamps.retain(|t| now.duration_since(*t) < IPC_RESTART_WINDOW);
+                    if restart_timestamps.is_empty() {
+                        consecutive_attempt = 0;
                     }
-                };
-                set_service_lifecycle_state(ServiceLifecycleState::Running);
-                info!("IPC listener rebuilt successfully");
+                    restart_timestamps.push(now);
+
+                    if restart_timestamps.len() as u32 > IPC_MAX_RESTARTS {
+                        set_service_lifecycle_state(ServiceLifecycleState::Fatal);
+                        return Err(anyhow!(
+                            "IPC server restarted {} times in {}s",
+                            restart_timestamps.len(),
+                            IPC_RESTART_WINDOW.as_secs()
+                        ));
+                    }
+
+                    let delay = ipc_backoff_delay(consecutive_attempt);
+                    consecutive_attempt += 1;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+
+                    server_handle = match run_ipc_server().await {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            set_service_lifecycle_state(ServiceLifecycleState::Fatal);
+                            return Err(anyhow!("failed to rebuild IPC server: {}", error));
+                        }
+                    };
+                    set_service_lifecycle_state(ServiceLifecycleState::Running);
+                    info!("IPC listener rebuilt successfully");
+                }
             }
         }
-    }
 
-    Ok(server_handle)
+        Ok(server_handle)
+    }
+    .await;
+    #[cfg(target_os = "linux")]
+    crate::core::boot_restore::cancel(None);
+    if let Err(error) = boot_task.await {
+        warn!("Boot restore task failed: {error:#}");
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_linux_ipc_listener(server: &JoinHandle<Result<()>>) -> AnyResult<()> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if server.is_finished() {
+                return Err(anyhow!("IPC listener exited before binding"));
+            }
+            if tokio::net::UnixStream::connect(crate::IPC_PATH).await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("IPC listener did not bind before startup deadline")?
+}
+
+#[cfg(all(test, target_os = "linux", feature = "test", feature = "client"))]
+#[tokio::test]
+#[serial_test::serial]
+async fn ipc_is_reachable_while_boot_recovery_is_in_progress() -> AnyResult<()> {
+    let (entered, startup) = oneshot::channel();
+    let (finished, recovery) = oneshot::channel();
+    let (stop, shutdown) = oneshot::channel();
+    let supervisor = tokio::spawn(async {
+        let result = run_supervisor(
+            async {
+                let _ = shutdown.await;
+            },
+            async {
+                let _ = entered.send(tokio::net::UnixStream::connect(crate::IPC_PATH).await.is_ok());
+                let _ = recovery.await;
+            },
+        )
+        .await;
+        finish_supervisor(result).await
+    });
+
+    let evidence = async {
+        anyhow::ensure!(tokio::time::timeout(Duration::from_secs(3), startup).await??);
+        tokio::time::timeout(Duration::from_secs(2), crate::get_version()).await??;
+        Ok(())
+    }
+    .await;
+    let _ = finished.send(());
+    let _ = stop.send(());
+    supervisor.await??;
+    evidence
 }
 
 fn ipc_backoff_delay(attempt: u32) -> Duration {
@@ -639,6 +749,125 @@ fn service_digest_opt_in(header: Option<&str>) -> bool {
     header == Some("true")
 }
 
+const fn valid_start_digest_route(verified: bool, has_digest: bool) -> bool {
+    if verified {
+        cfg!(target_os = "linux") && has_digest
+    } else {
+        !has_digest
+    }
+}
+
+async fn start_core_request(ctx: kode_bridge::RequestContext, verified: bool) -> Result<HttpResponse> {
+    trace!("Received StartClash command");
+    let (request, owner) =
+        match authenticate_request::<AuthenticatedRequest<crate::core::structure::StartClashEnvelope>>(&ctx) {
+            ControlFlow::Continue(authenticated) => authenticated,
+            ControlFlow::Break(response) => return response,
+        };
+    #[cfg(target_os = "linux")]
+    let supersede_boot_restore = request.payload.supersede_boot_restore;
+    let expected_core_sha256 = request.payload.expected_core_sha256;
+    if !valid_start_digest_route(verified, expected_core_sha256.is_some()) {
+        return bad_request("Expected core digest must be sent only on the Linux verified Start route");
+    }
+    let start_request = request.payload.request;
+    let proposed_session_hash = match hash_session_token(&start_request.proposed_session_token) {
+        Ok(hash) => hash,
+        Err(_) => return bad_request("Invalid proposed owner session token"),
+    };
+    if let Some(proxy) = start_request.macos_proxy.as_ref()
+        && let Err(error) = validate_proxy_config(proxy)
+    {
+        return service_error(ServiceError::invalid_proxy_config(error.to_string()));
+    }
+    run_owner_mutation(async move {
+        let handler_deadline = Instant::now() + IPC_HANDLER_TIMEOUT;
+        let previous_owner = match load_active_owner().await {
+            Ok(owner) => owner,
+            Err(error) => {
+                return service_unavailable(format!("Failed to load active owner: {error:#}"));
+            }
+        };
+        use sha2::{Digest as _, Sha256};
+        let request_bytes = match expected_core_sha256.as_deref() {
+            // Keep legacy replay identity stable; verified requests bind
+            // the digest to the proposed token, not just YAML/path.
+            None => serde_json::to_vec(&start_request),
+            Some(digest) => serde_json::to_vec(&(&start_request, digest)),
+        }
+        .map_err(|error| kode_bridge::KodeBridgeError::custom(error.to_string()))?;
+        let request_hash: String = Sha256::digest(request_bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if let Some(active) = previous_owner.as_ref()
+            && active.owner_key == owner.key
+            && constant_time_eq(active.session_token_hash.as_bytes(), proposed_session_hash.as_bytes())
+        {
+            if active.start_request_hash.as_ref() != Some(&request_hash) {
+                return bad_request("Owner session token was already used for a different or unrecorded Start request");
+            }
+            return match &active.start_proxy_outcome {
+                Some(outcome) => ok_json(StartClashResult {
+                    session: OwnerSessionHandle {
+                        generation: active.generation,
+                    },
+                    proxy_outcome: outcome.clone(),
+                }),
+                None => service_unavailable("The previous Start committed ownership but did not record its result"),
+            };
+        }
+        #[cfg(target_os = "linux")]
+        if !supersede_boot_restore
+            && previous_owner
+                .as_ref()
+                .is_some_and(crate::core::boot_restore::is_pending)
+        {
+            return service_error(ServiceError::boot_recovery_pending());
+        }
+        let mut prepared_runtime = match prepare_runtime(&owner, &start_request.runtime).await {
+            Ok(prepared) => prepared,
+            Err(error) => return service_error(error),
+        };
+        prepared_runtime.set_expected_core_sha256(expected_core_sha256);
+        let prepared_executable =
+            match crate::core::held_core::prepare(&prepared_runtime.clash_config().core_config).await {
+                Ok(executable) => executable,
+                Err(error) => return service_error(error),
+            };
+        #[cfg(target_os = "linux")]
+        if supersede_boot_restore && let Some(previous) = previous_owner.as_ref() {
+            crate::core::boot_restore::cancel(Some(previous));
+        }
+        let mut transition = StartOwnerTransition {
+            handler_deadline,
+            previous_owner,
+            owner: &owner,
+            prepared_runtime: Some(prepared_runtime),
+            prepared_executable,
+            proposed_session_token: &start_request.proposed_session_token,
+            request_hash,
+            macos_proxy: start_request.macos_proxy.as_ref(),
+        };
+        let (mut active, proxy_outcome) = match owner_proxy_transition(&mut transition).await {
+            Ok(result) => result,
+            Err(error) => return service_error(error),
+        };
+        info!("Core started successfully");
+        let result = StartClashResult {
+            session: OwnerSessionHandle {
+                generation: active.generation,
+            },
+            proxy_outcome,
+        };
+        if let Err(error) = persist_start_result(&mut active, result.proxy_outcome.clone()).await {
+            return service_unavailable(format!("Failed to record Start result: {error:#}"));
+        }
+        ok_json(result)
+    })
+    .await
+}
+
 fn create_ipc_router() -> Result<Router> {
     let router = Router::new()
         .get(IpcCommand::Magic.as_ref(), |ctx| async move {
@@ -680,89 +909,9 @@ fn create_ipc_router() -> Result<Router> {
                 Err(error) => service_unavailable(format!("Failed to collect service status: {error:#}")),
             }
         })
-        .post(IpcCommand::StartClash.as_ref(), |ctx| async move {
-            trace!("Received StartClash command");
-            let (request, owner) = match authenticate_request::<AuthenticatedRequest<StartClashRequest>>(&ctx) {
-                ControlFlow::Continue(authenticated) => authenticated,
-                ControlFlow::Break(response) => return response,
-            };
-            let start_request = request.payload;
-            let proposed_session_hash = match hash_session_token(&start_request.proposed_session_token) {
-                Ok(hash) => hash,
-                Err(_) => return bad_request("Invalid proposed owner session token"),
-            };
-            if let Some(proxy) = start_request.macos_proxy.as_ref()
-                && let Err(error) = validate_proxy_config(proxy)
-            {
-                return service_error(ServiceError::invalid_proxy_config(error.to_string()));
-            }
-            run_owner_mutation(async move {
-                let handler_deadline = Instant::now() + IPC_HANDLER_TIMEOUT;
-                let previous_owner = match load_active_owner().await {
-                    Ok(owner) => owner,
-                    Err(error) => {
-                        return service_unavailable(format!("Failed to load active owner: {error:#}"));
-                    }
-                };
-                use sha2::{Digest as _, Sha256};
-                let request_hash: String = Sha256::digest(
-                    serde_json::to_vec(&start_request)
-                        .map_err(|error| kode_bridge::KodeBridgeError::custom(error.to_string()))?,
-                )
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-                if let Some(active) = previous_owner.as_ref()
-                    && active.owner_key == owner.key
-                    && constant_time_eq(active.session_token_hash.as_bytes(), proposed_session_hash.as_bytes())
-                {
-                    if active.start_request_hash.as_ref() != Some(&request_hash) {
-                        return bad_request(
-                            "Owner session token was already used for a different or unrecorded Start request",
-                        );
-                    }
-                    return match &active.start_proxy_outcome {
-                        Some(outcome) => ok_json(StartClashResult {
-                            session: OwnerSessionHandle {
-                                generation: active.generation,
-                            },
-                            proxy_outcome: outcome.clone(),
-                        }),
-                        None => {
-                            service_unavailable("The previous Start committed ownership but did not record its result")
-                        }
-                    };
-                }
-                let prepared_runtime = match prepare_runtime(&owner, &start_request.runtime).await {
-                    Ok(prepared) => prepared,
-                    Err(error) => return service_error(error),
-                };
-                let mut transition = StartOwnerTransition {
-                    handler_deadline,
-                    previous_owner,
-                    owner: &owner,
-                    prepared_runtime: Some(prepared_runtime),
-                    proposed_session_token: &start_request.proposed_session_token,
-                    request_hash,
-                    macos_proxy: start_request.macos_proxy.as_ref(),
-                };
-                let (mut active, proxy_outcome) = match owner_proxy_transition(&mut transition).await {
-                    Ok(result) => result,
-                    Err(error) => return service_error(error),
-                };
-                info!("Core started successfully");
-                let result = StartClashResult {
-                    session: OwnerSessionHandle {
-                        generation: active.generation,
-                    },
-                    proxy_outcome,
-                };
-                if let Err(error) = persist_start_result(&mut active, result.proxy_outcome.clone()).await {
-                    return service_unavailable(format!("Failed to record Start result: {error:#}"));
-                }
-                ok_json(result)
-            })
-            .await
+        .post(IpcCommand::StartClash.as_ref(), |ctx| start_core_request(ctx, false))
+        .post(IpcCommand::StartClashVerified.as_ref(), |ctx| {
+            start_core_request(ctx, true)
         })
         .get(IpcCommand::GetClashLogs.as_ref(), |ctx| async move {
             trace!("Received GetClashLogs command");
@@ -811,6 +960,12 @@ fn create_ipc_router() -> Result<Router> {
                 ControlFlow::Continue(authenticated) => authenticated,
                 ControlFlow::Break(response) => return response,
             };
+            // Check the authenticated generation before signalling a waiting child,
+            // then require the same proof again under the lifecycle mutex.
+            #[cfg(target_os = "linux")]
+            if let Ok(active) = require_active_session(&owner, &request.session).await {
+                crate::core::boot_restore::cancel(Some(&active));
+            }
             run_owner_mutation(async move {
                 let handler_deadline = Instant::now() + IPC_HANDLER_TIMEOUT;
                 if let Err(error) = require_active_session(&owner, &request.session).await {
@@ -977,7 +1132,7 @@ fn service_error(error: ServiceError) -> Result<HttpResponse> {
         crate::ServiceErrorCode::UnauthorizedOwner | crate::ServiceErrorCode::AppDataRootNotOwned => {
             StatusCode::UNAUTHORIZED
         }
-        crate::ServiceErrorCode::NotActive => StatusCode::CONFLICT,
+        crate::ServiceErrorCode::NotActive | crate::ServiceErrorCode::BootRecoveryPending => StatusCode::CONFLICT,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     json_response::<()>(status, error.code as u16, error.message, None)
@@ -1033,7 +1188,7 @@ fn json_response<T: Serialize>(
     Ok(HttpResponse::builder().status(status).json(&json_value)?.build())
 }
 
-static OWNER_LIFECYCLE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+pub(super) static OWNER_LIFECYCLE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 #[cfg(test)]
 mod owner_lifecycle_tests {
@@ -1076,6 +1231,26 @@ mod owner_lifecycle_tests {
     };
     use crate::{OwnerIdentity, OwnerSessionProof, ProxyApplyOutcome};
     use serial_test::serial;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boot_pending_response_is_typed_and_owner_details_are_absent() -> anyhow::Result<()> {
+        let wire = super::service_error(super::ServiceError::boot_recovery_pending())?;
+        assert_eq!(wire.status, http::StatusCode::CONFLICT);
+        let body: super::Response<crate::StartClashResult> = serde_json::from_slice(&wire.body)?;
+        assert_eq!(body.code, 1013);
+        assert_eq!(body.code, ServiceErrorCode::BootRecoveryPending as u16);
+        assert_eq!(
+            body.message,
+            "The service is recovering its core; observe status instead of replacing it"
+        );
+        assert!(body.data.is_none());
+        let legacy = super::service_unavailable("temporary outage")?;
+        let legacy: super::Response<crate::StartClashResult> = serde_json::from_slice(&legacy.body)?;
+        assert_eq!(legacy.code, 1);
+        assert_ne!(legacy.code, body.code);
+        Ok(())
+    }
 
     #[tokio::test]
     #[serial]
@@ -1392,5 +1567,26 @@ mod owner_lifecycle_tests {
         );
         clear_active_owner().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod verified_route_tests {
+    use super::*;
+
+    #[test]
+    fn verified_start_never_falls_back_to_legacy_start() {
+        let legacy = IpcCommand::StartClash.as_ref();
+        let verified = IpcCommand::StartClashVerified.as_ref();
+        let old = Router::new().post(legacy, |ctx| start_core_request(ctx, false));
+        assert!(old.find_handler_and_params(&http::Method::POST, legacy).is_some());
+        assert!(old.find_handler_and_params(&http::Method::POST, verified).is_none());
+        let new = create_ipc_router().expect("current router");
+        assert!(new.find_handler_and_params(&http::Method::POST, legacy).is_some());
+        assert!(new.find_handler_and_params(&http::Method::POST, verified).is_some());
+        assert!(valid_start_digest_route(false, false));
+        assert!(!valid_start_digest_route(false, true));
+        assert!(!valid_start_digest_route(true, false));
+        assert_eq!(valid_start_digest_route(true, true), cfg!(target_os = "linux"));
     }
 }

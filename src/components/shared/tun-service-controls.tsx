@@ -17,6 +17,7 @@ import {
 import { mutate } from '@/services/mutate'
 import {
   type NativeServiceAction,
+  nativeTunPresentation,
   runNativeServiceAction,
 } from '@/services/native-service-ui'
 import { showNotice } from '@/services/notice-service'
@@ -28,12 +29,14 @@ type ServiceRequest = Exclude<NativeServiceAction, 'remove'>
 export const TunServiceControls = ({
   onError,
   noRightPadding = false,
+  showStatus = true,
 }: {
   onError?: (err: Error) => void
   noRightPadding?: boolean
+  showStatus?: boolean
 }) => {
   const { t } = useTranslation()
-  const { platform, availability, isTunModeAvailable, mutateSystemState } =
+  const { platform, availability, runState, mutateSystemState, isLoading } =
     useLinuxNativeService()
   const { verge, patchVerge } = useVerge()
   const tunRef = useRef<DialogRef>(null)
@@ -103,9 +106,13 @@ export const TunServiceControls = ({
     }
   })
 
-  if (!availability.supported) return null
+  if (!availability.visible) return null
 
-  const active = Boolean(verge?.enable_tun_mode && isTunModeAvailable)
+  const presentation = nativeTunPresentation(
+    platform,
+    isLoading ? null : runState,
+  )
+  const active = Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
   const requestAction = availability.install
     ? 'install'
     : availability.reinstall
@@ -125,15 +132,21 @@ export const TunServiceControls = ({
         active={active}
         highlight={active}
         disabled={
-          working || !verge || (!availability.canToggleTun && !requestAction)
+          working || !verge || (!presentation.canToggle && !requestAction)
         }
         infoTitle={t('settings.sections.proxyControl.tooltips.tunMode')}
-        onInfoClick={() => tunRef.current?.open()}
+        onInfoClick={
+          availability.supported && !runState.bootCorePhase
+            ? () => tunRef.current?.open()
+            : undefined
+        }
         extraIcons={
           <>
-            {!isTunModeAvailable && (
+            {!presentation.canToggle && (
               <TooltipIcon
-                title={unavailable}
+                title={
+                  presentation.status ? t(presentation.status) : unavailable
+                }
                 icon={WarningRounded}
                 sx={{ color: 'warning.main', ml: 1 }}
               />
@@ -154,14 +167,21 @@ export const TunServiceControls = ({
         }
         onToggle={async (enabled) => {
           if (working || !verge) return false
-          if (!availability.canToggleTun) {
+          if (!presentation.canToggle) {
             if (enabled && requestAction) setRequested(requestAction)
             return false
           }
+          const fresh = await mutateSystemState()
+          if (!nativeTunPresentation(platform, fresh).canToggle) return false
           await patchVerge({ enable_tun_mode: enabled })
         }}
         onError={reportError}
       />
+      {showStatus && presentation.status && !requestAction && (
+        <Alert role="status" severity="info">
+          {t(presentation.status)}
+        </Alert>
+      )}
       <TunViewer ref={tunRef} />
       <BaseDialog
         open={requested !== null}

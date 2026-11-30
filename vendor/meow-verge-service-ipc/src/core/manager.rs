@@ -1,5 +1,6 @@
 use crate::OwnerIdentity;
 use crate::core::ClashConfig;
+use crate::core::held_core::{self, HeldCore};
 use crate::core::logger::{LOG_RING, MAX_CORE_LINE_BYTES, set_or_update_writer, write_core_line};
 use crate::core::process::process_identity;
 use crate::core::reconcile::ensure_startup_reconciled;
@@ -71,6 +72,17 @@ pub struct ChildGuard {
     readers: Vec<JoinHandle<()>>,
 }
 
+#[derive(Debug)]
+pub(super) struct InitialCoreExit(pub(super) std::process::ExitStatus);
+
+impl std::fmt::Display for InitialCoreExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "core exited before its IPC endpoint became ready: {}", self.0)
+    }
+}
+
+impl std::error::Error for InitialCoreExit {}
+
 impl ChildGuard {
     fn inner(&mut self) -> Option<&mut Child> {
         self.child.as_mut()
@@ -91,10 +103,22 @@ impl ChildGuard {
             status = child.wait() => {
                 let status = status.context("failed to wait for the starting core")?;
                 self.drain_output().await;
-                Err(anyhow!("core exited before its IPC endpoint became ready: {status}"))
+                Err(InitialCoreExit(status).into())
             }
             result = secure_core_ipc_socket(path, owner, pid) => result,
         }
+    }
+
+    // A Linux child may already own TUN routes before the controller socket
+    // or runtime record is secured. Let this owned child undo its state before
+    // escalating; authorization/readiness failure still fails closed.
+    async fn terminate_failed_start(&mut self) -> Result<()> {
+        let grace = if cfg!(target_os = "linux") {
+            CORE_TERM_GRACE
+        } else {
+            Duration::ZERO
+        };
+        self.terminate(grace).await
     }
 
     /// Stops the core and drains its output; a zero `grace` kills at once.
@@ -135,6 +159,28 @@ impl ChildGuard {
             }
             self.readers.remove(0);
         }
+    }
+}
+
+fn check_boot_start_allowed(cancelled: Option<&tokio::sync::watch::Receiver<bool>>) -> Result<()> {
+    anyhow::ensure!(
+        !cancelled.is_some_and(|signal| *signal.borrow()),
+        "boot restore cancelled"
+    );
+    Ok(())
+}
+
+async fn await_core_start_readiness(
+    readiness: impl std::future::Future<Output = Result<()>>,
+    cancelled: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Result<()> {
+    let Some(signal) = cancelled else {
+        return readiness.await;
+    };
+    tokio::select! {
+        biased;
+        _ = signal.wait_for(|cancelled| *cancelled) => Err(anyhow!("boot restore cancelled")),
+        result = readiness => result,
     }
 }
 
@@ -360,6 +406,38 @@ impl CoreManager {
     }
 
     pub async fn start_core(&mut self, config: ClashConfig, owner: OwnerIdentity) -> Result<()> {
+        let prepared = held_core::prepare(&config.core_config).await?;
+        self.start_core_with_prepared(config, owner, prepared).await
+    }
+
+    pub(super) async fn start_core_with_prepared(
+        &mut self,
+        config: ClashConfig,
+        owner: OwnerIdentity,
+        prepared: Option<HeldCore>,
+    ) -> Result<()> {
+        self.start_core_with_cancel(config, owner, prepared, None).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn start_boot_core(
+        &mut self,
+        config: ClashConfig,
+        owner: OwnerIdentity,
+        cancelled: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        let prepared = held_core::prepare(&config.core_config).await?;
+        self.start_core_with_cancel(config, owner, prepared, Some(cancelled))
+            .await
+    }
+
+    async fn start_core_with_cancel(
+        &mut self,
+        config: ClashConfig,
+        owner: OwnerIdentity,
+        prepared: Option<HeldCore>,
+        cancelled: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<()> {
         ensure_startup_reconciled()?;
         set_core_lifecycle_state(ServiceLifecycleState::Starting);
         if self.status.read().core_pid.is_some() || self.execution.is_some() {
@@ -372,7 +450,9 @@ impl CoreManager {
             _ => Arc::new(crate::core::proxy::ProxyScope::default()),
         };
         let execution = std::sync::Arc::new(crate::execution::CoreExecutionGuard::acquire()?);
-        let result = self.start_reserved_core(config, owner, execution.clone()).await;
+        let result = self
+            .start_reserved_core(config, owner, execution.clone(), prepared, cancelled)
+            .await;
         if result.is_ok() || self.status.read().core_pid.is_some() {
             self.execution = Some(execution);
         }
@@ -384,6 +464,8 @@ impl CoreManager {
         config: ClashConfig,
         owner: OwnerIdentity,
         execution: Arc<crate::execution::CoreExecutionGuard>,
+        prepared: Option<HeldCore>,
+        mut cancelled: Option<&mut tokio::sync::watch::Receiver<bool>>,
     ) -> Result<()> {
         info!("Starting core with config: {:?}", config);
 
@@ -391,15 +473,18 @@ impl CoreManager {
         let args = core_args(&config);
 
         set_or_update_writer(&config.log_config).await?;
-        let mut child_guard = run_with_logging(&config.core_config.core_path, &args, &owner).await?;
+        check_boot_start_allowed(cancelled.as_deref())?;
+        let mut child_guard = run_with_logging(&config.core_config, &args, &owner, prepared).await?;
         let child_pid = child_guard.id();
 
-        if let Err(error) = child_guard
-            .await_ipc(config.core_config.core_ipc_path.clone(), owner.clone())
-            .await
-        {
-            // Never became ready: kill at once.
-            if let Err(kill_error) = child_guard.terminate(Duration::ZERO).await {
+        let ready = await_core_start_readiness(
+            child_guard.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone()),
+            cancelled.as_deref_mut(),
+        )
+        .await
+        .and_then(|()| check_boot_start_allowed(cancelled.as_deref()));
+        if let Err(error) = ready {
+            if let Err(kill_error) = child_guard.terminate_failed_start().await {
                 self.status.write().started(child_pid);
                 self.running_config = Some(config.clone());
                 if let Err(record_error) =
@@ -416,8 +501,10 @@ impl CoreManager {
             return Err(error);
         }
 
-        if let Err(record_error) = write_runtime_record_for_config(child_pid, &config, "after start").await {
-            if let Err(kill_error) = child_guard.terminate(Duration::ZERO).await {
+        let record = write_runtime_record_for_config(child_pid, &config, "after start").await;
+        let record_written = record.is_ok();
+        if let Err(record_error) = record.and_then(|()| check_boot_start_allowed(cancelled.as_deref())) {
+            if let Err(kill_error) = child_guard.terminate_failed_start().await {
                 self.status.write().started(child_pid);
                 self.running_config = Some(config.clone());
                 *self.failed_child.lock().await = Some(child_guard);
@@ -425,6 +512,9 @@ impl CoreManager {
                 return Err(anyhow!(
                     "{record_error:#}; failed to terminate unrecorded core: {kill_error:#}"
                 ));
+            }
+            if record_written {
+                remove_core_runtime_record().await;
             }
             return Err(record_error);
         }
@@ -602,7 +692,7 @@ impl CoreManager {
                         continue;
                     }
                     let args = core_args(&config);
-                    match run_with_logging(&config.core_config.core_path, &args, &owner).await {
+                    match run_with_logging(&config.core_config, &args, &owner, None).await {
                         Ok(mut new_guard) => {
                             let new_pid = new_guard.id();
                             if let Err(error) = new_guard
@@ -610,7 +700,7 @@ impl CoreManager {
                                 .await
                             {
                                 error!("Failed to secure restarted core IPC: {error:#}");
-                                if let Err(kill_error) = new_guard.terminate(Duration::ZERO).await {
+                                if let Err(kill_error) = new_guard.terminate_failed_start().await {
                                     error!("Failed to terminate core after IPC hardening failure: {kill_error:#}");
                                     shared_status.write().started(new_pid);
                                     if let Err(record_error) = write_runtime_record_for_config(
@@ -639,7 +729,7 @@ impl CoreManager {
                                 write_runtime_record_for_config(new_pid, &config, "after restart").await
                             {
                                 error!("Failed to commit restarted core runtime: {record_error:#}");
-                                if let Err(kill_error) = new_guard.terminate(Duration::ZERO).await {
+                                if let Err(kill_error) = new_guard.terminate_failed_start().await {
                                     shared_status.write().started(new_pid);
                                     *failed_child_arc.lock().await = Some(new_guard);
                                     set_core_lifecycle_state(ServiceLifecycleState::Fatal);
@@ -732,19 +822,48 @@ impl CoreManager {
     }
 }
 
-pub async fn run_with_logging(bin_path: &str, args: &[String], owner: &OwnerIdentity) -> Result<ChildGuard> {
+async fn run_with_logging(
+    config: &crate::CoreConfig,
+    args: &[String],
+    owner: &OwnerIdentity,
+    prepared: Option<HeldCore>,
+) -> Result<ChildGuard> {
     // Every spawn is checked here rather than at the IPC boundary alone: desired-state
     // restoration and watchdog restarts reach this point without passing through
     // `prepare_runtime`, and state written by an older build can name a path this build refuses.
-    let core = crate::core::runtime_generation::validate_core_path(bin_path)?;
-    let bin_path = core.executable();
+    let prepared = match prepared {
+        Some(held) => Some(held),
+        None => held_core::prepare(config).await?,
+    };
+    // The pathname is not revisited for an attested launch: an atomic
+    // replacement can remove the old name while its protected inode is held.
+    let ordinary_binary = if prepared.is_none() {
+        Some(crate::core::runtime_generation::validate_core_path(&config.core_path)?)
+    } else {
+        None
+    };
+    let mut command = if let Some(ordinary) = ordinary_binary.as_ref() {
+        Command::new(ordinary.executable())
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            Command::from(
+                prepared
+                    .as_ref()
+                    .context("verified core launch lost its executable")?
+                    .command(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("verified core launch is not supported on this platform");
+    };
 
     #[cfg(windows)]
     let child = {
         let OwnerIdentity::Windows { sid } = owner else {
             return Err(anyhow!("Windows core requires a Windows owner identity"));
         };
-        Command::new(bin_path)
+        command
             .kill_on_drop(true)
             .args(args)
             .env("LISTEN_NAMEDPIPE_SDDL", windows_owner_pipe_sddl(sid))
@@ -756,7 +875,7 @@ pub async fn run_with_logging(bin_path: &str, args: &[String], owner: &OwnerIden
     #[cfg(unix)]
     let child = unsafe {
         let _ = owner;
-        Command::new(bin_path)
+        command
             .kill_on_drop(true)
             .args(args)
             .stdout(Stdio::piped())
@@ -772,6 +891,21 @@ pub async fn run_with_logging(bin_path: &str, args: &[String], owner: &OwnerIden
         child: Some(child),
         readers: Vec::new(),
     };
+    #[cfg(target_os = "linux")]
+    if let Some(held) = prepared.as_ref() {
+        let confirmed = child_guard
+            .id()
+            .context("spawned verified core did not expose a PID")
+            .and_then(|pid| held.confirm_pid(pid).context("verify the spawned core executable"));
+        if let Err(error) = confirmed {
+            child_guard
+                .terminate(Duration::ZERO)
+                .await
+                .context("failed to stop a child with unverified executable identity")?;
+            return Err(error);
+        }
+    }
+    drop(prepared); // keep the chosen FD alive through the exec and PID inode checks
 
     let (Some(stdout), Some(stderr)) = (
         child_guard.inner().and_then(|c| c.stdout.take()),
@@ -1107,6 +1241,72 @@ pub static CORE_MANAGER: Lazy<Arc<Mutex<CoreManager>>> = Lazy::new(|| Arc::new(M
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn boot_cancel_wins_over_ready_ipc_and_blocks_late_publication() {
+        use super::{await_core_start_readiness, check_boot_start_allowed};
+        use std::future::{pending, ready};
+        use tokio::sync::watch;
+
+        let (cancel, mut signal) = watch::channel(false);
+        assert!(
+            await_core_start_readiness(ready(Ok(())), Some(&mut signal))
+                .await
+                .is_ok()
+        );
+        assert!(check_boot_start_allowed(Some(&signal)).is_ok());
+
+        let (waiting, ()) = tokio::join!(await_core_start_readiness(pending(), Some(&mut signal)), async {
+            cancel.send_replace(true);
+        },);
+        assert!(waiting.is_err());
+        assert!(
+            await_core_start_readiness(ready(Ok(())), Some(&mut signal))
+                .await
+                .is_err()
+        );
+        assert!(check_boot_start_allowed(Some(&signal)).is_err());
+        assert!(await_core_start_readiness(ready(Ok(())), None).await.is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_start_grants_the_owned_linux_child_term_before_escalation() -> anyhow::Result<()> {
+        use super::{ChildGuard, Command};
+        use std::{process::Stdio, time::Duration};
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"trap 'printf "%s\n" term-cleanup; exit 0' TERM
+printf "%s\n" ready
+while read -r input; do :; done"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let _stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("fixture stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("fixture stdout"))?;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut guard = ChildGuard {
+            child: Some(child),
+            readers: Vec::new(),
+        };
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await??
+                .as_deref(),
+            Some("ready")
+        );
+        guard.terminate_failed_start().await?;
+        assert_eq!(lines.next_line().await?.as_deref(), Some("term-cleanup"));
+        assert!(guard.id().is_none());
+        Ok(())
+    }
 
     #[test]
     fn proxy_cleanup_fixture_child() {
@@ -1135,6 +1335,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("proxy-core-stop-{}", std::process::id()));
         let config = ClashConfig {
             core_config: crate::CoreConfig {
+                expected_core_sha256: None,
                 core_path: String::new(),
                 core_ipc_path: directory.join("core.sock").to_string_lossy().into_owned(),
                 config_path: String::new(),

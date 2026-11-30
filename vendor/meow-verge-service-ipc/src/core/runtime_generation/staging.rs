@@ -180,6 +180,11 @@ pub(crate) async fn stage_runtime(
         });
     };
 
+    if running.core_config.expected_core_sha256.is_some() {
+        return Ok(StageRuntimeOutcome::RestartRequired {
+            reason: StageRejection::VerifiedCoreRequiresReplacement,
+        });
+    }
     let core = validate_core_path(&bundle.core_path)?;
     if Path::new(&running.core_config.core_path) != core.executable() {
         return Ok(StageRuntimeOutcome::RestartRequired {

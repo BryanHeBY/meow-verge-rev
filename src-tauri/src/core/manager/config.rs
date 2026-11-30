@@ -430,6 +430,13 @@ impl CoreManager {
     /// Caller must hold `lifecycle_lock`.
     #[tracing::instrument(skip_all, level = "info", fields(path = %path.display(), outcome = tracing::field::Empty))]
     async fn apply_config_by_service(&self, path: &std::path::Path) -> Result<()> {
+        // Service-side verified Start checks the executable before stopping
+        // the incumbent. Never stage + controller PUT to enable Linux TUN.
+        if crate::core::service::requires_verified_tun(path).await? {
+            self.start_core_by_service_with_config(path).await?;
+            tracing::Span::current().record("outcome", "verified-replacement");
+            return self.apply_proxy_after_start().await;
+        }
         match plan_config_application(&self.attempt_staging(path).await) {
             ConfigApplication::Fail(message) => {
                 // Replacement would hand the service the same rejected bundle.
@@ -577,7 +584,8 @@ mod tests {
             StageRejection::CoreNotRunning
             | StageRejection::CorePathChanged
             | StageRejection::RuntimeUnwritable { .. }
-            | StageRejection::CoreRestarted => {}
+            | StageRejection::CoreRestarted
+            | StageRejection::VerifiedCoreRequiresReplacement => {}
         }
         StageAttempt::Answered(StageRuntimeOutcome::RestartRequired { reason })
     }

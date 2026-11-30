@@ -577,6 +577,78 @@ pub(crate) fn run_privileged_service_action(action: PendingAction) -> Result<()>
     tokio::task::block_in_place(operation).with_context(|| format!("{label} failed"))
 }
 
+/// Test the actual exported config, not saved intent. Other OSes retain their existing route.
+fn verified_tun_yaml(yaml: &str) -> Result<bool> {
+    if !cfg!(target_os = "linux") {
+        return Ok(false);
+    }
+    let config: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(yaml)?;
+    Ok(config
+        .get("tun")
+        .and_then(serde_yaml_ng::Value::as_mapping)
+        .and_then(|tun| tun.get("enable"))
+        .and_then(serde_yaml_ng::Value::as_bool)
+        == Some(true))
+}
+
+pub(super) async fn requires_verified_tun(config_file: &Path) -> Result<bool> {
+    if !cfg!(target_os = "linux") {
+        return Ok(false);
+    }
+    verified_tun_yaml(&tokio::fs::read_to_string(config_file).await?)
+}
+
+#[derive(Debug)]
+struct VerifiedTunRefusal(std::string::String);
+
+impl std::fmt::Display for VerifiedTunRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}: 请从当前 Meow Verge 软件包重新安装服务，然后重试 TUN", self.0)
+    }
+}
+
+impl std::error::Error for VerifiedTunRefusal {}
+
+pub(super) fn verified_tun_refused_before_replacement(error: &anyhow::Error) -> bool {
+    error.is::<VerifiedTunRefusal>()
+        || error.downcast_ref::<ServiceStartRefusal>().is_some_and(|refusal| {
+            refusal.code == ServiceErrorCode::CoreDigestMismatch as u16 || refusal.is_boot_recovery_pending()
+        })
+}
+
+#[cfg(target_os = "linux")]
+async fn verified_tun_digest(core_path: &str) -> Result<std::string::String> {
+    use clash_verge_service_ipc::linux_package;
+    if core_path != linux_package::CORE || !linux_package::binaries_are_trusted() {
+        return Err(VerifiedTunRefusal("无法验证系统软件包中的 Meow 内核".into()).into());
+    }
+    let version = clash_verge_service_ipc::get_version().await;
+    if !matches!(version, Ok(response)
+        if response.code == 0 && response.data.as_ref().is_some_and(ProtocolInfo::supports_verified_core_launch))
+    {
+        return Err(VerifiedTunRefusal("服务不支持验证 TUN 内核身份".into()).into());
+    }
+    tokio::task::spawn_blocking(|| -> std::io::Result<std::string::String> {
+        use sha2::{Digest as _, Sha256};
+        use std::io::{BufRead as _, BufReader};
+        let mut reader = BufReader::new(std::fs::File::open(linux_package::CORE)?);
+        let mut sha = Sha256::new();
+        loop {
+            let chunk = reader.fill_buf()?;
+            let size = chunk.len();
+            if size == 0 {
+                break;
+            }
+            sha.update(chunk);
+            reader.consume(size);
+        }
+        Ok(sha.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    })
+    .await
+    .map_err(|error| VerifiedTunRefusal(format!("无法读取软件包内核: {error}")))?
+    .map_err(|error| VerifiedTunRefusal(format!("无法读取软件包内核: {error}")).into())
+}
+
 /// Builds the same runtime bundle description for both service start and staging.
 async fn collect_service_runtime_bundle(config_file: &Path) -> Result<RuntimeBundle> {
     let verge_config = Config::verge().await;
@@ -607,6 +679,10 @@ pub(super) async fn stage_runtime_by_service(config_file: &Path) -> Result<Stage
     let credentials = current_owner_credentials()?;
     let runtime = collect_service_runtime_bundle(config_file).await?;
 
+    anyhow::ensure!(
+        !verified_tun_yaml(&runtime.yaml)?,
+        "Linux TUN changes require an identity-verified service replacement"
+    );
     let response = clash_verge_service_ipc::stage_runtime(&credentials, &session, &runtime)
         .await
         .context("无法连接到Clash Verge Service")?;
@@ -641,6 +717,12 @@ impl std::fmt::Display for ServiceStartRefusal {
 
 impl std::error::Error for ServiceStartRefusal {}
 
+impl ServiceStartRefusal {
+    pub(super) const fn is_boot_recovery_pending(&self) -> bool {
+        cfg!(target_os = "linux") && self.code == ServiceErrorCode::BootRecoveryPending as u16
+    }
+}
+
 fn record_service_start_refusal<E: RunStateEnv>(
     store: &RunStateStore<E>,
     refusal: ServiceStartRefusal,
@@ -648,6 +730,8 @@ fn record_service_start_refusal<E: RunStateEnv>(
     // A proxy clear failure is about the system network settings; repairing the service cannot fix it.
     if store.state().mode == crate::core::manager::RunningMode::NotRunning
         && refusal.code != ServiceErrorCode::ProxyClearFailed as u16
+        && refusal.code != ServiceErrorCode::CoreDigestMismatch as u16
+        && !refusal.is_boot_recovery_pending()
     {
         store.observe(ServiceHealth::Unavailable(refusal.to_string()));
     }
@@ -656,36 +740,69 @@ fn record_service_start_refusal<E: RunStateEnv>(
 
 /// 尝试使用服务启动core
 #[tracing::instrument(skip_all, level = "info", fields(generation = tracing::field::Empty, staging = tracing::field::Empty, code = tracing::field::Empty, outcome = tracing::field::Empty))]
-pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()> {
-    clear_active_service_session();
-
+async fn start_with_existing_service(config_file: &Path, supersede_boot_restore: bool) -> Result<()> {
     let credentials = current_owner_credentials()?;
     let runtime = collect_service_runtime_bundle(config_file).await?;
+    let verified = verified_tun_yaml(&runtime.yaml)?;
+    if !verified {
+        clear_active_service_session();
+    }
+    #[cfg(target_os = "linux")]
+    let digest = if verified {
+        Some(verified_tun_digest(&runtime.core_path).await?)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let digest: Option<std::string::String> = None;
     let request = StartClashRequest {
         runtime,
         proposed_session_token: generate_service_session_token()?,
         macos_proxy: None,
     };
 
-    let response = match clash_verge_service_ipc::start_clash(&credentials, &request).await {
+    let response = if let Some(digest) = digest {
+        clash_verge_service_ipc::start_clash_with_core_digest(&credentials, &request, digest, supersede_boot_restore)
+            .await
+    } else if cfg!(target_os = "linux") && supersede_boot_restore {
+        clash_verge_service_ipc::start_clash_superseding_boot_restore(&credentials, &request).await
+    } else {
+        clash_verge_service_ipc::start_clash(&credentials, &request).await
+    };
+    let response = match response {
         Ok(response) => response,
         Err(error) => {
             tracing::Span::current().record("outcome", "ipc-unreachable");
             start_owner_monitor();
+            if verified {
+                return Err(error).context("无法确认已验证的 TUN 启动结果。请检查服务，必要时从当前软件包重新安装。");
+            }
             return Err(error).context("无法连接到Clash Verge Service");
         }
     };
 
     if response.code > 0 {
         tracing::Span::current().record("code", response.code);
+        let refusal = ServiceStartRefusal {
+            code: response.code,
+            core_path: request.runtime.core_path,
+            message: response.message,
+        };
+        if !supersede_boot_restore && refusal.is_boot_recovery_pending() {
+            tracing::Span::current().record("outcome", "boot-recovery-pending");
+            return Err(record_service_start_refusal(&RUN_STATE, refusal));
+        }
+        if refusal.code == ServiceErrorCode::CoreDigestMismatch as u16 {
+            return Err(anyhow::Error::new(refusal)
+                .context("TUN 内核与当前安装的软件包不匹配。请从当前软件包重新安装服务，然后重试。"));
+        }
         tracing::Span::current().record("outcome", "refused");
-        let err_msg = response.message;
         logging!(
             error,
             Type::Service,
             "启动核心失败 (code {}): {}",
-            response.code,
-            err_msg
+            refusal.code,
+            refusal.message
         );
         #[cfg(target_os = "windows")]
         if response.code == ServiceErrorCode::InvalidInstallLocation as u16 {
@@ -697,14 +814,7 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
             Handle::notice(NoticeStatus::ServiceCoreAppDataNotOwned, "");
         }
         start_owner_monitor();
-        return Err(record_service_start_refusal(
-            &RUN_STATE,
-            ServiceStartRefusal {
-                code: response.code,
-                core_path: request.runtime.core_path,
-                message: err_msg,
-            },
-        ));
+        return Err(record_service_start_refusal(&RUN_STATE, refusal));
     }
 
     let result = response.data.context("Clash Verge Service 未返回会话信息")?;
@@ -735,7 +845,7 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
 }
 
 // 以服务启动core
-pub(super) async fn run_core_by_service(config_file: &Path) -> Result<()> {
+pub(super) async fn run_core_by_service(config_file: &Path, supersede_boot_restore: bool) -> Result<()> {
     SERVICE_MANAGER.refresh().await?;
 
     let status = SERVICE_MANAGER.current().await;
@@ -744,7 +854,7 @@ pub(super) async fn run_core_by_service(config_file: &Path) -> Result<()> {
     }
 
     logging!(info, Type::Service, "服务已运行且版本匹配，直接使用");
-    start_with_existing_service(config_file).await
+    start_with_existing_service(config_file, supersede_boot_restore).await
 }
 
 async fn capture_generation_before<F, Fut, T>(generation: &AtomicU64, operation: F) -> (u64, T)
@@ -2017,6 +2127,35 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_typed_boot_pending_preserves_service_health_for_observation() {
+        use clash_verge_service_ipc::ServiceErrorCode;
+
+        for (code, pending) in [(ServiceErrorCode::BootRecoveryPending as u16, true), (1, false)] {
+            let store = fake_store();
+            store.observe(ServiceHealth::Ready);
+            let error = super::record_service_start_refusal(
+                &store,
+                super::ServiceStartRefusal {
+                    code,
+                    core_path: "/usr/bin/verge-meow".into(),
+                    message: "The existing core generation is recovering".into(),
+                },
+            );
+            assert_eq!(
+                error
+                    .downcast_ref::<super::ServiceStartRefusal>()
+                    .is_some_and(super::ServiceStartRefusal::is_boot_recovery_pending),
+                pending
+            );
+            assert_eq!(store.state().service_usable(), pending);
+            assert_eq!(store.state().service_needs_attention(), !pending);
+            assert!(store.state().boot_core_phase.is_none());
+            assert!(store.state().core_connection_generation.is_none());
+        }
+    }
+
     #[test]
     fn proxy_clear_refusal_does_not_ask_for_service_repair() {
         let store = fake_store();
@@ -2345,5 +2484,37 @@ mod tests {
         assert!(!store.restore_sidecar_allowance());
         assert!(!store.state().sidecar_allowed);
         assert_eq!(status_of(&store), ServiceStatus::Ready);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod verified_tun_tests {
+    use super::*;
+
+    #[test]
+    fn only_actual_linux_tun_uses_the_verified_route() -> Result<()> {
+        assert!(verified_tun_yaml("tun: {enable: true}")?);
+        assert!(!verified_tun_yaml("tun: {enable: false}")?);
+        assert!(!verified_tun_yaml("mixed-port: 7890")?);
+        assert!(verified_tun_yaml("tun: [").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn known_preflight_refusals_preserve_an_incumbent() {
+        let mismatch = ServiceStartRefusal {
+            code: ServiceErrorCode::CoreDigestMismatch as u16,
+            core_path: "/unused".into(),
+            message: "fixture".into(),
+        };
+        assert!(verified_tun_refused_before_replacement(
+            &anyhow::Error::new(mismatch).context("action")
+        ));
+        assert!(verified_tun_refused_before_replacement(
+            &VerifiedTunRefusal("old helper".into()).into()
+        ));
+        assert!(!verified_tun_refused_before_replacement(&anyhow::anyhow!(
+            "transport uncertain"
+        )));
     }
 }

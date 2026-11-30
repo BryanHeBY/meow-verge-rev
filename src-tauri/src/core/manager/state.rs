@@ -417,7 +417,12 @@ impl CoreManager {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
     pub(super) async fn start_core_by_service(&self) -> Result<()> {
+        self.start_core_by_service_with_boot_intent(false).await
+    }
+
+    pub(super) async fn start_core_by_service_with_boot_intent(&self, supersede_boot_restore: bool) -> Result<()> {
         self.core_starting();
         let yaml = Config::runtime_config_yaml().await?;
         if Config::verge().await.latest_arc().enable_tun_mode == Some(true) {
@@ -429,14 +434,26 @@ impl CoreManager {
             }
         }
         let config_file = Config::write_runtime_file(&yaml).await?;
-        self.start_core_by_service_with_config(&config_file).await
+        self.start_core_by_service_with_config_and_boot_intent(&config_file, supersede_boot_restore)
+            .await
+    }
+
+    pub(super) async fn start_core_by_service_with_config(&self, config_file: &Path) -> Result<()> {
+        self.start_core_by_service_with_config_and_boot_intent(config_file, false)
+            .await
     }
 
     #[tracing::instrument(skip_all, level = "info", fields(config_file = %config_file.display()))]
-    pub(super) async fn start_core_by_service_with_config(&self, config_file: &Path) -> Result<()> {
+    async fn start_core_by_service_with_config_and_boot_intent(
+        &self,
+        config_file: &Path,
+        supersede_boot_restore: bool,
+    ) -> Result<()> {
         if Config::verge().await.latest_arc().enable_tun_mode == Some(true) && !Config::trusted_tun_service_ready() {
             anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
         }
+        let verified_replacement = service::requires_verified_tun(config_file).await?
+            && matches!(*self.get_running_mode(), RunningMode::Service);
         let client = handle::Handle::mihomo();
         select_service_controller(client, &dirs::ipc_path()?)?;
         // The private controller must be selected for both startup and config
@@ -445,14 +462,23 @@ impl CoreManager {
         let started = retry_service_start(
             crate::constants::timing::SERVICE_START_RETRIES,
             crate::constants::timing::SERVICE_START_RETRY_DELAY,
-            || service::run_core_by_service(config_file),
+            || service::run_core_by_service(config_file, supersede_boot_restore),
         )
         .await;
         #[cfg(not(target_os = "windows"))]
-        let started = service::run_core_by_service(config_file).await;
+        let started = service::run_core_by_service(config_file, supersede_boot_restore).await;
         if let Err(error) = started {
+            if verified_replacement && service::verified_tun_refused_before_replacement(&error) {
+                return Err(error);
+            }
+            if verified_replacement {
+                self.invalidate_core_readiness();
+            }
             select_idle_controller(client)?;
             return Err(error);
+        }
+        if verified_replacement {
+            self.invalidate_core_readiness();
         }
         let readiness = poll_sidecar_readiness(SIDECAR_READINESS_ATTEMPTS, SIDECAR_READINESS_INTERVAL, || async {
             tokio::time::timeout(SIDECAR_READINESS_PROBE_TIMEOUT, client.get_version())
@@ -462,16 +488,11 @@ impl CoreManager {
         })
         .await;
         if let Err(error) = readiness {
-            let error = error.context("private service controller did not become ready");
-            // Start IPC may have succeeded even when controller readiness did
-            // not. Do not leave a managed service core behind for fallback.
-            if let Err(cleanup) = service::stop_core_by_service().await {
-                return Err(error.context(format!(
-                    "could not stop service core after failed readiness: {cleanup:#}"
-                )));
-            }
-            select_idle_controller(client)?;
-            return Err(error);
+            return Err(self
+                .cleanup_failed_service_readiness(error, service::stop_core_by_service(), || {
+                    select_idle_controller(client)
+                })
+                .await);
         }
         self.publish_ready_service(service::start_owner_monitor);
         self.restore_selected_nodes().await;
@@ -487,11 +508,39 @@ impl CoreManager {
         arm_owner_monitor();
     }
 
-    pub(super) async fn stop_core_by_service(&self) -> Result<()> {
-        service::stop_core_by_service().await?;
+    /// The candidate can be owned even though its private controller never became ready.
+    /// Do not publish NotRunning on a refused or unconfirmed Stop.
+    async fn cleanup_failed_service_readiness(
+        &self,
+        error: anyhow::Error,
+        stop_owned_candidate: impl std::future::Future<Output = Result<()>>,
+        select_idle: impl FnOnce() -> Result<()>,
+    ) -> anyhow::Error {
+        self.invalidate_core_readiness();
+        let error = error.context("private service controller did not become ready");
+        match self.stop_service_and_publish(stop_owned_candidate, select_idle).await {
+            Ok(()) => error,
+            Err(cleanup) => error.context(format!(
+                "could not complete service cleanup after failed readiness: {cleanup:#}"
+            )),
+        }
+    }
+
+    async fn stop_service_and_publish(
+        &self,
+        stop_owned_service: impl std::future::Future<Output = Result<()>>,
+        select_idle: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        stop_owned_service.await?;
         self.core_stopped();
-        select_idle_controller(handle::Handle::mihomo())?;
-        Ok(())
+        select_idle()
+    }
+
+    pub(super) async fn stop_core_by_service(&self) -> Result<()> {
+        self.stop_service_and_publish(service::stop_core_by_service(), || {
+            select_idle_controller(handle::Handle::mihomo())
+        })
+        .await
     }
 
     async fn clear_terminated_sidecar(&self, terminated_pid: u32) {
@@ -862,6 +911,46 @@ mod readiness_tests {
         assert!(claim_core_readiness_generation(&generation, 7));
         assert_eq!(generation.load(Ordering::Acquire), 8);
         assert!(!claim_core_readiness_generation(&generation, 7));
+    }
+
+    #[tokio::test]
+    async fn failed_service_replacement_readiness_clears_mode_only_after_candidate_stop() {
+        use std::cell::Cell;
+
+        for stop_succeeds in [true, false] {
+            let manager = CoreManager::isolated();
+            manager.mark_core_ready();
+            manager.core_started(RunningMode::Service);
+            assert!(manager.current_core_readiness_generation().is_some());
+            let redirected = Cell::new(false);
+
+            let error = manager
+                .cleanup_failed_service_readiness(
+                    anyhow::anyhow!("fixture controller timeout"),
+                    async {
+                        assert_eq!(*manager.get_running_mode(), RunningMode::Service);
+                        assert_eq!(manager.current_core_readiness_generation(), None);
+                        anyhow::ensure!(stop_succeeds, "fixture Stop refused");
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(*manager.get_running_mode(), RunningMode::NotRunning);
+                        redirected.set(true);
+                        Ok(())
+                    },
+                )
+                .await;
+
+            assert_eq!(manager.current_core_readiness_generation(), None);
+            assert_eq!(redirected.get(), stop_succeeds);
+            assert_eq!(error.root_cause().to_string(), "fixture controller timeout");
+            if stop_succeeds {
+                assert_eq!(*manager.get_running_mode(), RunningMode::NotRunning);
+            } else {
+                assert_eq!(*manager.get_running_mode(), RunningMode::Service);
+                assert!(error.to_string().contains("fixture Stop refused"));
+            }
+        }
     }
 
     #[test]

@@ -266,6 +266,49 @@ pub async fn start_clash(
     .await
 }
 
+/// Explicit user replacement; automatic startup must use \`start_clash\`.
+pub async fn start_clash_superseding_boot_restore(
+    credentials: &OwnerCredentials,
+    body: &StartClashRequest,
+) -> Result<Response<StartClashResult>> {
+    protected_call(
+        Verb::Post,
+        IpcCommand::StartClash,
+        credentials,
+        None,
+        crate::core::structure::StartClashEnvelope {
+            request: body.clone(),
+            supersede_boot_restore: true,
+            expected_core_sha256: None,
+        },
+        Some(LIFECYCLE_TIMEOUT),
+    )
+    .await
+}
+
+/// Send an exact Linux executable requirement for this start generation.
+/// A caller must first require the helper's advertised verified-launch revision.
+pub async fn start_clash_with_core_digest(
+    credentials: &OwnerCredentials,
+    body: &StartClashRequest,
+    expected_sha256: String,
+    supersede_boot_restore: bool,
+) -> Result<Response<StartClashResult>> {
+    protected_call(
+        Verb::Post,
+        IpcCommand::StartClashVerified,
+        credentials,
+        None,
+        crate::core::structure::StartClashEnvelope {
+            request: body.clone(),
+            supersede_boot_restore,
+            expected_core_sha256: Some(expected_sha256),
+        },
+        Some(LIFECYCLE_TIMEOUT),
+    )
+    .await
+}
+
 pub async fn get_clash_logs(credentials: &OwnerCredentials) -> Result<Response<Vec<String>>> {
     protected_call(Verb::Get, IpcCommand::GetClashLogs, credentials, None, (), None).await
 }

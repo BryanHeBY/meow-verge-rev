@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { RunState } from './cmds'
 import {
   nativeServiceAvailability,
+  nativeTunPresentation,
   runNativeServiceAction,
 } from './native-service-ui'
 
@@ -31,6 +32,7 @@ describe('native Linux Service controls', () => {
     state('unavailable', { isAdmin: true, tunCapable: true }),
   ])('fails closed without affirmative helper capability (%j)', (snapshot) => {
     expect(nativeServiceAvailability('linux', snapshot)).toEqual({
+      visible: true,
       supported: false,
       canToggleTun: false,
       install: false,
@@ -85,6 +87,37 @@ describe('native Linux Service controls', () => {
       supported: false,
       canToggleTun: false,
     })
+  })
+
+  it('separates visibility and actual ownership as run-state snapshots advance', () => {
+    const ready = state('ready', { serviceUsable: true, tunCapable: true })
+    expect(nativeServiceAvailability('linux', null).visible).toBe(true)
+    expect(nativeServiceAvailability('windows', ready).visible).toBe(false)
+    for (const bootCorePhase of [
+      'recovering',
+      'recoveredUnmanaged',
+      'unavailable',
+    ] as const) {
+      const pending = { ...ready, mode: 'NotRunning', bootCorePhase } as const
+      expect(nativeTunPresentation('linux', pending)).toMatchObject({
+        canToggle: false,
+        ownedCoreReady: false,
+        status: 'settings.sections.proxyControl.bootCore.' + bootCorePhase,
+      })
+    }
+    const coreWaiting = { ...ready, mode: 'NotRunning' } as const
+    expect(nativeTunPresentation('linux', coreWaiting)).toMatchObject({
+      canToggle: false,
+      ownedCoreReady: false,
+      status: 'settings.sections.proxyControl.bootCore.coreNotReady',
+    })
+    expect(
+      nativeTunPresentation('linux', {
+        ...ready,
+        mode: 'Service',
+        coreConnectionGeneration: '10',
+      }),
+    ).toEqual({ canToggle: true, ownedCoreReady: true, status: null })
   })
 
   const commands = (current: RunState | null) => ({

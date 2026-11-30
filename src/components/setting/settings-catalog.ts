@@ -169,7 +169,7 @@ const settingsCatalog: readonly SettingEntry[] = [
     'settings.sections.system.toggles.systemProxy': 'system proxy 系统代理',
     'settings.sections.system.toggles.tunMode': {
       aliases: 'TUN',
-      nativeService: 'supported',
+      nativeService: 'visible',
     },
     'settings.sections.proxyControl.actions.installService': {
       id: 'service-install',
