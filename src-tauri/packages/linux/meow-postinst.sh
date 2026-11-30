@@ -1,6 +1,7 @@
 #!/bin/sh
 # Debian invokes configure OLD_VERSION on upgrade. Arch calls the same
-# function from post_upgrade. Neither package registers or starts a daemon.
+# function from post_upgrade; RPM passes an installed-instance count.
+# No package hook registers, starts, or restarts a daemon.
 meow_path_is_protected() {
     [ ! -L "$1" ] && [ -f "$1" ] || return 1
     entry=$(/usr/bin/stat -c '%u:%g:%a' -- "$1") || return 1
@@ -127,7 +128,20 @@ meow_stage_installed_core() {
     return 0
 }
 
-# Debian maintainer-script entry point
-if [ "${1-}" = configure ] && [ -n "${2-}" ]; then
-    meow_stage_installed_core
-fi
+# Package manager post-install entry point
+case "${1-}" in
+    configure)
+        # Debian passes an old version only on upgrade.
+        if [ -n "${2-}" ]; then
+            meow_stage_installed_core
+        fi
+        ;;
+    ''|*[!0-9]*)
+        ;;
+    *)
+        # RPM passes 1 on first install and >1 while replacing an old package.
+        if [ "$#" -eq 1 ] && [ "$1" -gt 1 ] 2>/dev/null; then
+            meow_stage_installed_core
+        fi
+        ;;
+esac

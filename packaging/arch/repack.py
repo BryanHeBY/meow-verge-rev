@@ -74,9 +74,12 @@ def package_postinst():
     return (Path(__file__).resolve().parents[2] / "src-tauri/packages/linux/meow-postinst.sh").read_bytes()
 
 def arch_install(postinst):
-    body, marker, _ = postinst.partition(b"\n# Debian maintainer-script entry point\n")
+    body, marker, _ = postinst.partition(b"\n# Package manager post-install entry point\n")
     if not marker:
-        raise ValueError("missing Debian postinst dispatch boundary")
+        # Existing Debian artifacts written before the shared RPM entry.
+        body, marker, _ = postinst.partition(b"\n# Debian maintainer-script entry point\n")
+    if not marker:
+        raise ValueError("missing package post-install dispatch boundary")
     return body + b"\n\npost_upgrade() {\n    meow_stage_installed_core\n}\n"
 
 def verify_control_entries(tar):

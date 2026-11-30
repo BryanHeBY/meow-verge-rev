@@ -10,7 +10,8 @@
       },
       "rpm": {
         "depends": ["openssl", "libayatana-appindicator-gtk3"],
-        "recommends": ["policycoreutils", "policycoreutils-python-utils"]
+        "recommends": ["policycoreutils", "policycoreutils-python-utils"],
+        "postInstallScript": "./packages/linux/meow-postinst.sh"
       }
     }
   }
