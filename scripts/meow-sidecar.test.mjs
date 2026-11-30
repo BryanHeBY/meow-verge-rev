@@ -135,8 +135,8 @@ test('post-install dispatch stages only upgrades for Debian or RPM', {
   assert.notEqual(block, -1)
   // Exercise only the dispatcher. The body below is a spy and never touches
   // installed paths or a real service.
-  const dispatcher = 'meow_stage_installed_core() { printf stage; }\n' +
-    script.slice(block)
+  const dispatcher =
+    'meow_stage_installed_core() { printf stage; }\n' + script.slice(block)
   for (const [args, expected] of [
     [[], ''],
     [['configure'], ''],
