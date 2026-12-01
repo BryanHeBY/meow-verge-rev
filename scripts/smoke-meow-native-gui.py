@@ -366,14 +366,14 @@ class ColdBoot:
         with os.fdopen(fd, "w") as proof:
             json.dump(contents, proof)
 
-    def ipc(self, method, path, payload, session=None):
+    def ipc(self, method, path, payload, session=None, protocol="2.8"):
         data = {"credentials": self.credentials, "payload": payload}
         if session is not None:
             data["session"] = session
         out = subprocess.check_output([
             "curl", "--silent", "--show-error", "--noproxy", "*", "--unix-socket", str(self.SERVICE),
             "--max-time", "4", "-H", "X-IPC-Magic: " + self.MAGIC,
-            "-H", "X-Meow-Verge-Service-Protocol: 2.8", "-X", method,
+            "-H", "X-Meow-Verge-Service-Protocol: " + protocol, "-X", method,
             "--json", json.dumps(data), "http://localhost" + path,
         ], timeout=5)
         return json.loads(out)
@@ -558,28 +558,35 @@ class ColdBoot:
                     eventually("same GUI controls the verified recovered service",
                                lambda: driver.read(f"{row_visible} && !({tun}).disabled && ({tun}).checked"))
                 except AssertionError:
-                    result = self.ipc("POST", "/clash/recovered-session-v9", None, session={
-                        "generation": self.seed_status["active_generation"], "token": self.token,
-                    })
-                    receipt = result.get("data") or {}
-                    print("REATTACH SERVICE " + json.dumps({
-                        "proofAccepted": result.get("code") == 0,
-                        "matchingProcess": receipt.get("core_pid") == pid,
-                        "matchingOwner": receipt.get("active_generation") == self.seed_status["active_generation"],
-                        "matchingDesired": receipt.get("desired_generation") == self.seed_status["desired_generation"],
-                        "matchingDigest": receipt.get("core_sha256") == self.digest,
-                    }, sort_keys=True), flush=True)
-                    ui = driver.request("POST", driver.session + "/execute/async", {
-                        "script": """const done = arguments[arguments.length - 1];
-                            window.__TAURI_INTERNALS__.invoke('get_runtime_state', {}).then(state => done({
-                                mode: state.mode, service: state.service, boot: state.bootCorePhase,
-                                tunCapable: state.tunCapable, opInFlight: state.opInFlight,
-                                pending: Boolean(state.pendingAction),
-                                connected: state.coreConnectionGeneration != null,
-                            })).catch(() => done({unavailable: true}));""",
-                        "args": [],
-                    })
-                    print("REATTACH UI " + json.dumps(ui, sort_keys=True), flush=True)
+                    try:
+                        result = self.ipc("POST", "/clash/recovered-session-v9", None, session={
+                            "generation": self.seed_status["active_generation"], "token": self.token,
+                        }, protocol="2.9")
+                        receipt = result.get("data") or {}
+                        print("REATTACH SERVICE " + json.dumps({
+                            "proofAccepted": result.get("code") == 0,
+                            "matchingProcess": receipt.get("core_pid") == pid,
+                            "matchingOwner": receipt.get("active_generation") == self.seed_status["active_generation"],
+                            "matchingDesired": receipt.get("desired_generation") == self.seed_status["desired_generation"],
+                            "matchingDigest": receipt.get("core_sha256") == self.digest,
+                        }, sort_keys=True), flush=True)
+                    except Exception as diagnostic_error:
+                        print("REATTACH SERVICE unavailable: " + type(diagnostic_error).__name__, flush=True)
+                    try:
+                        ui = driver.request("POST", driver.session + "/execute/async", {
+                            "script": """const done = arguments[arguments.length - 1];
+                                setTimeout(() => done({unavailable: true}), 2000);
+                                window.__TAURI_INTERNALS__.invoke('get_runtime_state', {}).then(state => done({
+                                    mode: state.mode, service: state.service, boot: state.bootCorePhase,
+                                    tunCapable: state.tunCapable, opInFlight: state.opInFlight,
+                                    pending: Boolean(state.pendingAction),
+                                    connected: state.coreConnectionGeneration != null,
+                                })).catch(() => done({unavailable: true}));""",
+                            "args": [],
+                        })
+                        print("REATTACH UI " + json.dumps(ui, sort_keys=True), flush=True)
+                    except Exception as diagnostic_error:
+                        print("REATTACH UI unavailable: " + type(diagnostic_error).__name__, flush=True)
                     raise
                 assert self.approved_worker_ids(daemon.pid) == [core_key], "reattachment replaced the core"
                 assert self.status()["active_generation"] == self.seed_status["active_generation"]
