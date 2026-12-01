@@ -33,7 +33,7 @@
       "bootCore": {
         "checkingService": "正在检查原生服务。",
         "coreNotReady": "代理内核尚未就绪。",
-        "recovering": "Meow 服务正在恢复上次的会话，应用尚未接管。",
+        "recovering": "正在等待 Meow 内核就绪，无需手动重启。",
         "recoveredUnmanaged": "服务已恢复上次的会话。若需由此应用控制，请选择「重启内核」。",
         "unavailable": "无法确认上次服务会话。请选择「重启内核」开始新的会话。"
       },

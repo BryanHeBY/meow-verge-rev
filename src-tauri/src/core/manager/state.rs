@@ -519,10 +519,10 @@ impl CoreManager {
         desired_generation: u64,
         core_pid: Option<u32>,
         read_only_controller: &reqwest::Client,
-    ) -> Result<bool> {
+    ) -> Result<Option<(u64, u64)>> {
         use crate::core::{boot_observation::BootCorePhase, runstate::RUN_STATE};
         let Ok(_lifecycle) = self.lifecycle_lock.try_lock() else {
-            return Ok(false);
+            return Ok(None);
         };
         let still_current = || {
             *self.get_running_mode() == RunningMode::NotRunning
@@ -533,23 +533,23 @@ impl CoreManager {
                 })
         };
         if !still_current() {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(recovered) = service::verify_saved_recovered_session().await else {
-            return Ok(false);
+            return Ok(None);
         };
         let evidence = &recovered.evidence;
         if evidence.active_generation != owner_generation
             || evidence.desired_generation != desired_generation
             || Some(evidence.core_pid) != core_pid
         {
-            return Ok(false);
+            return Ok(None);
         }
         // The daemon can come up after this desktop recorded ServiceUnavailable.
         // Refresh the same trusted-install and version probe used by ordinary
         // startup. The private proof alone must not promote service health.
         if RUN_STATE.observe_current_health().await != crate::core::runstate::ServiceHealth::Ready {
-            return Ok(false);
+            return Ok(None);
         }
 
         // Prove the controller is usable without touching the shared client.
@@ -567,7 +567,7 @@ impl CoreManager {
             || !recovered.unchanged().await
             || !still_current()
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         // Both the controller and the original proof are staged before any
@@ -579,7 +579,36 @@ impl CoreManager {
         }
         recovered.publish();
         self.publish_ready_service(service::start_owner_monitor);
-        Ok(true)
+        Ok(self
+            .current_core_readiness_generation()
+            .map(|generation| (generation, service::owner_monitor_generation())))
+    }
+
+    /// Restore only a committed ON preference after the read-only handoff.
+    /// Lock order matches preference changes, and a successor core or owner
+    /// must not inherit a late restore from this recovered session.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn restore_proxy_for_recovered_service(&self, readiness: u64, owner: u64) -> Result<()> {
+        let _config_write = Config::lock_config_write().await;
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        let enabled = Config::verge()
+            .await
+            .latest_arc()
+            .enable_system_proxy
+            .unwrap_or_default();
+        if !should_restore_recovered_proxy(
+            handle::Handle::global().is_exiting(),
+            *self.get_running_mode(),
+            enabled,
+            (
+                self.current_core_readiness_generation(),
+                service::owner_monitor_generation(),
+            ),
+            (readiness, owner),
+        ) {
+            return Ok(());
+        }
+        self.apply_proxy_after_start().await
     }
 
     fn publish_ready_service(&self, arm_owner_monitor: impl FnOnce()) {
@@ -640,6 +669,56 @@ impl CoreManager {
         #[cfg(target_os = "macos")]
         crate::utils::resolve::dns::sync_public_dns().await;
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn should_restore_recovered_proxy(
+    exiting: bool,
+    mode: RunningMode,
+    enabled: bool,
+    current: (Option<u64>, u64),
+    recovered: (u64, u64),
+) -> bool {
+    !exiting && mode == RunningMode::Service && enabled && current == (Some(recovered.0), recovered.1)
+}
+
+#[cfg(test)]
+#[test]
+fn recovered_proxy_restore_requires_saved_on_and_the_same_ready_service() {
+    let service = RunningMode::Service;
+    let owned = (Some(7), 3);
+    let recovered = (7, 3);
+    assert!(should_restore_recovered_proxy(false, service, true, owned, recovered));
+    assert!(!should_restore_recovered_proxy(false, service, false, owned, recovered));
+    assert!(!should_restore_recovered_proxy(true, service, true, owned, recovered));
+    assert!(!should_restore_recovered_proxy(
+        false,
+        RunningMode::NotRunning,
+        true,
+        owned,
+        recovered
+    ));
+    assert!(!should_restore_recovered_proxy(
+        false,
+        service,
+        true,
+        (None, 3),
+        recovered
+    ));
+    assert!(!should_restore_recovered_proxy(
+        false,
+        service,
+        true,
+        (Some(8), 3),
+        recovered
+    ));
+    assert!(!should_restore_recovered_proxy(
+        false,
+        service,
+        true,
+        (Some(7), 4),
+        recovered
+    ));
 }
 
 #[cfg(test)]
