@@ -32,3 +32,6 @@ jobs:
           done
           cargo test --locked --features standalone,client,test --lib stop_reaps_the_retained_offline_child_without_waiting_for_ipc -- --nocapture | tee stop.log
           grep -F 'stop_reaps_the_retained_offline_child_without_waiting_for_ipc ... ok' stop.log
+          cargo test --locked --features standalone,client,test --lib core::manager::startup_progress -- --nocapture | tee progress.log
+          grep -F "start_progress_requires_ordered_bounded_frames_and_distinguishes_eof ... ok" progress.log
+          grep -F "waiting_outlasts_handshake_budget_but_initial_silence_does_not ... ok" progress.log
