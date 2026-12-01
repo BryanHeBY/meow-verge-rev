@@ -3,14 +3,14 @@
 use crate::core::process::ProcessIdentity;
 use tokio::{sync::oneshot, time::Instant};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::core) struct LaunchIdentity {
     pub(in crate::core) owner_key: String,
     pub(in crate::core) owner_generation: u64,
     pub(in crate::core) desired_generation: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::core) struct ExpectedChild {
     pub(in crate::core) launch: LaunchIdentity,
     pub(in crate::core) pid: u32,

@@ -98,11 +98,22 @@ pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Sender, pipe::R
 // Prototype for core 194ef34. Not registered by the production watchdog:
 // an older core must never receive this descriptor or command.
 #[cfg(test)]
-mod tun_cancel_candidate {
+pub(in crate::core) mod tun_cancel_candidate {
     use super::*;
     use crate::core::manager::retained_stop::{ExpectedChild, LaunchIdentity, ObservedChild, authorize_reap};
     use crate::core::process::process_identity;
     use tokio::io::AsyncWriteExt as _;
+
+    // Construction is private to the watchdog transport after a positive
+    // bounded transcript, EOF, and wait on the same owned child.
+    #[derive(Debug)]
+    pub(in crate::core) struct ScopedTunOffReceipt(ExpectedChild);
+
+    impl ScopedTunOffReceipt {
+        pub(in crate::core) fn target(&self) -> &ExpectedChild {
+            &self.0
+        }
+    }
 
     pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Receiver, pipe::Sender)> {
         let (writer, reader) = pipe::pipe()?;
@@ -149,7 +160,7 @@ mod tun_cancel_candidate {
         expected: &ExpectedChild,
         launch: &LaunchIdentity,
         deadline: Instant,
-    ) -> io::Result<()> {
+    ) -> io::Result<ScopedTunOffReceipt> {
         tokio::time::timeout_at(deadline, async {
             // Readiness may already have consumed a partial offer.
             complete_prefix(progress, b"waiting\nwaiting-tun\n").await?;
@@ -175,7 +186,7 @@ mod tun_cancel_candidate {
             if !child.wait().await?.success() {
                 return Err(io::Error::other("owned child did not exit gracefully"));
             }
-            Ok(())
+            Ok(ScopedTunOffReceipt(expected.clone()))
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "scoped TUN cancellation was not confirmed"))?
@@ -257,7 +268,7 @@ async fn prove_pre_resource_stop(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::core) mod tests {
     use super::{Duration, Instant, bootstrap_deadline};
     use std::io::ErrorKind;
     use tokio::io::{AsyncWriteExt as _, duplex};
@@ -348,6 +359,48 @@ mod tests {
                 _ => panic!("unexpected scoped TUN child fixture"),
             }
         });
+    }
+
+    pub(in crate::core) async fn acquire_receipt_with_fixture<F, Fut>(
+        launch: super::super::retained_stop::LaunchIdentity,
+        before_command: F,
+    ) -> anyhow::Result<super::tun_cancel_candidate::ScopedTunOffReceipt>
+    where
+        F: FnOnce(super::super::retained_stop::ExpectedChild) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<()>>,
+    {
+        use super::super::retained_stop::ExpectedChild;
+        use crate::core::process::process_identity;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "core::manager::startup_progress::tests::scoped_tun_protocol_fixture_child",
+                "--",
+            ])
+            .env("MVR_TEST_SCOPED_TUN_CHILD", "clean")
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null());
+        let (progress_writer, progress_reader) = super::attach(&mut command)?;
+        let (cancel_reader, cancel_writer) = super::tun_cancel_candidate::attach(&mut command)?;
+        let mut child = command.spawn()?;
+        drop((progress_writer, cancel_reader));
+        let pid = child.id().ok_or_else(|| anyhow::anyhow!("missing fixture PID"))?;
+        let expected = ExpectedChild {
+            pid,
+            process: process_identity(pid)?.ok_or_else(|| anyhow::anyhow!("fixture process not found"))?,
+            launch,
+        };
+        before_command(expected.clone()).await?;
+        Ok(super::tun_cancel_candidate::cancel_pending_tun(
+            &mut child,
+            &mut super::TrackedProgress::new(progress_reader),
+            cancel_writer,
+            &expected,
+            &expected.launch,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await?)
     }
 
     #[tokio::test]
