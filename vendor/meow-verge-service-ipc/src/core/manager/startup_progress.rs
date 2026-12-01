@@ -94,6 +94,78 @@ pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Sender, pipe::R
     Ok((writer, reader))
 }
 
+// Prototype for core 194ef34. Not registered by the production watchdog:
+// an older core must never receive this descriptor or command.
+#[cfg(test)]
+mod tun_cancel_candidate {
+    use super::*;
+    use crate::core::manager::retained_stop::{ExpectedChild, LaunchIdentity, ObservedChild, authorize_reap};
+    use crate::core::process::process_identity;
+    use tokio::io::AsyncWriteExt as _;
+
+    pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Receiver, pipe::Sender)> {
+        let (writer, reader) = pipe::pipe()?;
+        let fd = reader.as_raw_fd();
+        if fd < 3 {
+            return Err(io::Error::other("startup cancel pipe overlaps standard I/O"));
+        }
+        command.arg("--startup-cancel-fd").arg(fd.to_string());
+        // SAFETY: only the owned read endpoint crosses exec; do not modify
+        // the parent descriptor's flags or inherit the command writer.
+        unsafe {
+            command.pre_exec(move || {
+                if platform_lib::fcntl(fd, platform_lib::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok((reader, writer))
+    }
+
+    /// This transfer can never signal or kill a process. If bootstrapping
+    /// raced the offer, the core closes its command reader and no receipt
+    /// is granted even if a pipe write reached its buffer.
+    pub(super) async fn cancel_pending_tun(
+        child: &mut tokio::process::Child,
+        progress: &mut TrackedProgress,
+        mut writer: pipe::Sender,
+        expected: &ExpectedChild,
+        launch: &LaunchIdentity,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        tokio::time::timeout_at(deadline, async {
+            expect_frame(progress, b"waiting\n").await?;
+            expect_frame(progress, b"waiting-tun\n").await?;
+            let pid = child.id().ok_or_else(|| io::Error::other("owned child has exited"))?;
+            let identity = process_identity(pid)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("cannot witness owned child"))?;
+            authorize_reap(
+                expected,
+                launch,
+                ObservedChild::Held {
+                    pid,
+                    process: &identity,
+                },
+            )
+            .map_err(|_| io::Error::other("pending TUN target no longer identifies the owned child"))?;
+            writer.write_all(b"cancel-tun\n").await?;
+            drop(writer);
+            expect_frame(progress, b"cancelled-tun\n").await?;
+            if !matches!(progress.read_u8().await, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof) {
+                return Err(io::Error::other("pending TUN proof must end at EOF"));
+            }
+            if !child.wait().await?.success() {
+                return Err(io::Error::other("owned child did not exit gracefully"));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "scoped TUN cancellation was not confirmed"))?
+    }
+}
+
 async fn expect_frame(reader: &mut (impl AsyncRead + Unpin), expected: &[u8]) -> io::Result<()> {
     let mut frame = [0; 16];
     for n in 0..frame.len() {
@@ -215,6 +287,103 @@ mod tests {
                 pipe_writer.write_all(b"bootstrapping\n").unwrap();
             }
         });
+    }
+
+    #[test]
+    fn scoped_tun_protocol_fixture_child() {
+        use std::{io::Write as _, os::fd::FromRawFd as _};
+        let Ok(mode) = std::env::var("MVR_TEST_SCOPED_TUN_CHILD") else {
+            return;
+        };
+        let mut args = std::env::args().skip_while(|arg| arg != "--").skip(1);
+        let mut read = |name| {
+            assert_eq!(args.next().as_deref(), Some(name));
+            args.next().unwrap().parse::<i32>().unwrap()
+        };
+        let progress = read("--startup-progress-fd");
+        let cancel = read("--startup-cancel-fd");
+        let mut output = unsafe { std::fs::File::from_raw_fd(progress) };
+        let input = unsafe { std::os::fd::OwnedFd::from_raw_fd(cancel) };
+        output.write_all(b"waiting\n").unwrap();
+        if mode == "legacy" {
+            output.write_all(b"bootstrapping\n").unwrap();
+        } else {
+            output.write_all(b"waiting-tun\n").unwrap();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use tokio::io::AsyncReadExt as _;
+            let mut input = tokio::net::unix::pipe::Receiver::from_owned_fd(input).unwrap();
+            let mut command = Vec::new();
+            input.read_to_end(&mut command).await.unwrap();
+            match mode.as_str() {
+                "clean" => {
+                    assert_eq!(command, b"cancel-tun\n");
+                    output.write_all(b"cancelled-tun\n").unwrap();
+                }
+                "late" => {
+                    assert_eq!(command, b"cancel-tun\n");
+                    output.write_all(b"bootstrapping\n").unwrap();
+                }
+                "stale" | "legacy" => assert!(command.is_empty()),
+                _ => panic!("unexpected scoped TUN child fixture"),
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn scoped_tun_command_requires_offer_identity_and_complete_receipt() -> anyhow::Result<()> {
+        use super::super::retained_stop::{ExpectedChild, LaunchIdentity};
+        use crate::core::process::process_identity;
+        use tokio::process::Command;
+        for (mode, success) in [("clean", true), ("late", false), ("legacy", false), ("stale", false)] {
+            let launch = || LaunchIdentity {
+                owner_key: "fixture".into(),
+                owner_generation: 1,
+                desired_generation: 2,
+            };
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .args([
+                    "--exact",
+                    "core::manager::startup_progress::tests::scoped_tun_protocol_fixture_child",
+                    "--",
+                ])
+                .env("MVR_TEST_SCOPED_TUN_CHILD", mode)
+                .kill_on_drop(true)
+                .stdout(std::process::Stdio::null());
+            let (progress_writer, progress_reader) = super::attach(&mut command)?;
+            let (cancel_reader, cancel_writer) = super::tun_cancel_candidate::attach(&mut command)?;
+            let mut child = command.spawn()?;
+            drop((progress_writer, cancel_reader));
+            let pid = child.id().unwrap();
+            let mut process = process_identity(pid)?.unwrap();
+            if mode == "stale" {
+                process.started_at += 1;
+            }
+            let target = ExpectedChild {
+                pid,
+                process,
+                launch: launch(),
+            };
+            let mut progress = super::TrackedProgress::new(progress_reader);
+            let result = super::tun_cancel_candidate::cancel_pending_tun(
+                &mut child,
+                &mut progress,
+                cancel_writer,
+                &target,
+                &launch(),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(result.is_ok(), success, "{mode}: {result:?}");
+            let exit = tokio::time::timeout(Duration::from_secs(2), child.wait()).await??;
+            assert!(exit.success(), "{mode} child should not be signalled");
+        }
+        Ok(())
     }
 
     #[tokio::test]
