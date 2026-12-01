@@ -11,6 +11,8 @@ pub enum IpcCommand {
     Status,
     #[strum(serialize = "/clash/recovered-session-v9")]
     RecoveredSessionEvidence,
+    #[strum(serialize = "/clash/scoped-offline-tun-v10")]
+    ScopedOfflineTunOff,
     #[strum(serialize = "/clash/logs")]
     GetClashLogs,
 

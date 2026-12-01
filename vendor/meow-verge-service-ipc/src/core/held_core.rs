@@ -70,8 +70,17 @@ impl HeldCore {
     /// Package build provenance is independent of a client-provided hash.
     /// Until a native-qualified package stamps its digest, do not pass the
     /// optional private descriptor. Matching versions or pathnames are not evidence.
+    pub(super) fn scoped_tun_off_package_is_qualified() -> bool {
+        Self::qualified_scoped_digest().is_some()
+    }
+
+    fn qualified_scoped_digest() -> Option<&'static str> {
+        option_env!("MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256")
+            .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+
     pub(super) fn qualifies_scoped_tun_off(&self) -> bool {
-        self.matches_scoped_package_digest(option_env!("MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256"))
+        self.matches_scoped_package_digest(Self::qualified_scoped_digest())
     }
 
     fn matches_scoped_package_digest(&self, qualified: Option<&str>) -> bool {

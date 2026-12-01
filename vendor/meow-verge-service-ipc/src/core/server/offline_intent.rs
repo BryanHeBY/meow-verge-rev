@@ -37,16 +37,7 @@ async fn admit(
     Ok(active)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "service opcode and package gate await installed validation")]
-pub(super) enum QualifiedOffResult {
-    Applied,
-    RetryWithReadyController,
-}
-
-/// This operation is deliberately not registered before package qualification.
-/// It uses the separate immutable watchdog channel; legacy stop is never a fallback.
-#[allow(dead_code, reason = "service opcode and package gate await installed validation")]
+/// Uses the separate immutable watchdog channel; legacy stop is never a fallback.
 pub(super) async fn request_qualified_off(
     owner: &AuthenticatedOwner,
     session: &OwnerSessionProof,
@@ -54,7 +45,7 @@ pub(super) async fn request_qualified_off(
     requested_pid: u32,
     requested_ticks: u64,
     deadline: Instant,
-) -> Result<QualifiedOffResult> {
+) -> Result<crate::ScopedOfflineTunOutcome> {
     use crate::core::desired::{ScopedPersistenceFault, complete_scoped_tun_off, stage_scoped_tun_off};
     use crate::core::manager::qualified_off::{Outcome, Request};
     let _lifecycle = tokio::time::timeout_at(deadline, OWNER_LIFECYCLE_LOCK.lock()).await?;
@@ -99,11 +90,11 @@ pub(super) async fn request_qualified_off(
                 .map_err(|_| anyhow::anyhow!("offline TUN owner session cannot be authenticated"))?;
             ensure!(current == active, "offline TUN owner changed before OFF commit");
             complete_scoped_tun_off(&current, &receipt, ScopedPersistenceFault::None).await?;
-            Ok(QualifiedOffResult::Applied)
+            Ok(crate::ScopedOfflineTunOutcome::Applied)
         }
         Outcome::RouteWon(proof) => {
             reconcile_authenticated_route_won(owner, session, &active, &proof, ScopedPersistenceFault::None).await?;
-            Ok(QualifiedOffResult::RetryWithReadyController)
+            Ok(crate::ScopedOfflineTunOutcome::RetryWithReadyController)
         }
         Outcome::NotApplied => anyhow::bail!("scoped TUN OFF was not applied; explicit recovery required"),
     }
@@ -210,7 +201,6 @@ async fn commit_confirmed_inhibit(
 // The boot worker must be allowed to release OWNER_LIFECYCLE_LOCK after
 // seeing cancellation. Register OFF independently, then let its transaction
 // take that lock only for exact-child reaping and the desired-state CAS.
-#[cfg(test)]
 async fn run_tracked_offline_intent(
     epoch: u64,
     operation: impl std::future::Future<Output = kode_bridge::Result<kode_bridge::ipc_http_server::HttpResponse>>
@@ -240,6 +230,50 @@ async fn run_tracked_offline_intent(
     }
     rx.await
         .map_err(|error| kode_bridge::KodeBridgeError::custom(error.to_string()))?
+}
+
+pub(super) async fn handle_qualified_off(
+    ctx: kode_bridge::RequestContext,
+) -> kode_bridge::Result<kode_bridge::ipc_http_server::HttpResponse> {
+    use super::{authenticate_request, bad_request, ok_json, service_error, service_unavailable};
+    use crate::{AuthenticatedSessionRequest, ProtocolVersion, SERVICE_PROTOCOL_HEADER};
+    let version = ctx
+        .headers
+        .get(SERVICE_PROTOCOL_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(ProtocolVersion::parse_header);
+    if !version.is_some_and(|v| {
+        v.epoch == ProtocolVersion::current().epoch && v.revision >= crate::MIN_SERVICE_REVISION_FOR_SCOPED_OFFLINE_TUN
+    }) {
+        return service_error(crate::core::auth::ServiceError::protocol_mismatch());
+    }
+    let (request, owner) =
+        match authenticate_request::<AuthenticatedSessionRequest<crate::ScopedOfflineTunTarget>>(&ctx) {
+            std::ops::ControlFlow::Continue(authenticated) => authenticated,
+            std::ops::ControlFlow::Break(response) => return response,
+        };
+    if !request.payload.validate() {
+        return bad_request("offline TUN OFF requires exact desired generation, PID and start ticks");
+    }
+    let epoch = super::OWNER_OPERATIONS.lock().epoch;
+    run_tracked_offline_intent(epoch, async move {
+        let target = request.payload;
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        match request_qualified_off(
+            &owner,
+            &request.session,
+            target.expected_generation,
+            target.core_pid,
+            target.process_start_ticks,
+            deadline,
+        )
+        .await
+        {
+            Ok(outcome) => ok_json(outcome),
+            Err(_) => service_unavailable("Offline TUN OFF was not applied; retry after checking service state"),
+        }
+    })
+    .await
 }
 
 // Hold the revision-10 envelope in test scope until a core advertises a
