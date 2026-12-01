@@ -447,10 +447,33 @@ pub(super) async fn persist_boot_inhibit(active: &ActiveOwnerState, expected_gen
     Ok(state)
 }
 
+#[cfg(all(target_os = "linux", test))]
+fn marker_from_target(target: &crate::core::manager::retained_stop::ExpectedChild) -> Result<PendingScopedTunOff> {
+    Ok(PendingScopedTunOff {
+        owner_generation: target.launch.owner_generation,
+        desired_generation: target.launch.desired_generation,
+        pid: target.pid,
+        started_at: target.process.started_at,
+        executable_inode: target.process.executable_inode.context("owned child inode required")?,
+    })
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopedPersistenceFault {
+    None,
+    BeforeWrite,
+    BeforeDirectorySync,
+}
+
 // The guarded transport is not routed yet. Exercise the exact storage
 // transaction through the isolated service paths before enabling a writer.
 #[cfg(all(target_os = "linux", test))]
-async fn stage_scoped_tun_off(active: &ActiveOwnerState, marker: PendingScopedTunOff) -> Result<()> {
+async fn stage_scoped_tun_off(
+    active: &ActiveOwnerState,
+    marker: PendingScopedTunOff,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
     let _guard = DESIRED_STATE_LOCK.lock().await;
     ensure_owner_read_fence(Some(active)).await?;
     let mut state = load_owner_desired_state(&active.owner_key).await?;
@@ -465,21 +488,22 @@ async fn stage_scoped_tun_off(active: &ActiveOwnerState, marker: PendingScopedTu
         "scoped TUN OFF admission no longer matches durable intent"
     );
     state.pending_scoped_tun_off = Some(marker);
-    persist_scoped_tun_off_state(active, state).await
+    persist_scoped_tun_off_state(active, state, fault).await
 }
 
 #[cfg(all(target_os = "linux", test))]
 async fn complete_scoped_tun_off(
     active: &ActiveOwnerState,
-    marker: &PendingScopedTunOff,
-    confirmed: bool,
+    receipt: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunOffReceipt,
+    fault: ScopedPersistenceFault,
 ) -> Result<()> {
     let _guard = DESIRED_STATE_LOCK.lock().await;
     ensure_owner_read_fence(Some(active)).await?;
     let mut state = load_owner_desired_state(&active.owner_key).await?;
+    let marker = marker_from_target(receipt.target())?;
     anyhow::ensure!(
-        confirmed
-            && state.pending_scoped_tun_off.as_ref() == Some(marker)
+        receipt.target().launch.owner_key == active.owner_key
+            && state.pending_scoped_tun_off.as_ref() == Some(&marker)
             && state.generation == marker.desired_generation
             && active.generation == marker.owner_generation,
         "scoped TUN OFF receipt is missing or stale"
@@ -490,11 +514,15 @@ async fn complete_scoped_tun_off(
         .context("boot desired generation exhausted")?;
     state.core_should_be_running = false;
     state.pending_scoped_tun_off = None;
-    persist_scoped_tun_off_state(active, state).await
+    persist_scoped_tun_off_state(active, state, fault).await
 }
 
 #[cfg(all(target_os = "linux", test))]
-async fn persist_scoped_tun_off_state(active: &ActiveOwnerState, mut state: DesiredState) -> Result<()> {
+async fn persist_scoped_tun_off_state(
+    active: &ActiveOwnerState,
+    mut state: DesiredState,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
     let path = service_paths()?.for_owner_key(&active.owner_key).desired_state_path();
     state.updated_at = unix_timestamp_secs();
     // Also fence this process if rename succeeds but the directory sync
@@ -505,7 +533,12 @@ async fn persist_scoped_tun_off_state(active: &ActiveOwnerState, mut state: Desi
     }
     fail_closed.persistence_error = Some("Scoped TUN OFF durability uncertain".into());
     *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), fail_closed));
+    anyhow::ensure!(fault != ScopedPersistenceFault::BeforeWrite, "injected pre-write error");
     write_json_atomic(&path, &state).await?;
+    anyhow::ensure!(
+        fault != ScopedPersistenceFault::BeforeDirectorySync,
+        "injected post-rename error"
+    );
     tokio::fs::File::open(path.parent().context("desired state has no parent directory")?)
         .await?
         .sync_all()
@@ -667,38 +700,58 @@ mod owner_tests {
             },
         )
         .await?;
-        let marker = PendingScopedTunOff {
+        use crate::core::manager::{
+            retained_stop::LaunchIdentity, startup_progress::tests::acquire_receipt_with_fixture,
+        };
+        use ScopedPersistenceFault::*;
+        let launch = LaunchIdentity {
+            owner_key: owner.key.clone(),
             owner_generation: active.generation,
             desired_generation: 7,
-            pid: 23,
-            started_at: 105,
-            executable_inode: (3, 11),
         };
-        let stale = PendingScopedTunOff {
-            desired_generation: 6,
-            ..marker.clone()
-        };
-        assert!(stage_scoped_tun_off(&active, stale).await.is_err());
-        assert!(load_owner_desired_state(&owner.key).await?.boot_rearm_allowed());
-        stage_scoped_tun_off(&active, marker.clone()).await?;
-        assert!(stage_scoped_tun_off(&active, marker.clone()).await.is_err());
-        // A disk read bypasses the optimistic cache and models a service restart.
-        let recovered = read_owner_desired_state_resilient(&path).await;
-        assert!(!recovered.boot_rearm_allowed());
-        assert!(recovered.core_should_be_running);
-        assert_eq!(recovered.pending_scoped_tun_off.as_ref(), Some(&marker));
-        assert!(complete_scoped_tun_off(&active, &marker, false).await.is_err());
-        let wrong_child = PendingScopedTunOff {
-            pid: 24,
-            ..marker.clone()
-        };
-        assert!(complete_scoped_tun_off(&active, &wrong_child, true).await.is_err());
-        complete_scoped_tun_off(&active, &marker, true).await?;
-        let applied = read_owner_desired_state_resilient(&path).await;
-        assert!(!applied.core_should_be_running);
-        assert_eq!(applied.generation, 8);
-        assert!(applied.pending_scoped_tun_off.is_none());
-        assert!(complete_scoped_tun_off(&active, &marker, true).await.is_err());
+        let active_ref = &active;
+        let path_ref = &path;
+        let receipt = acquire_receipt_with_fixture(launch, |target| async move {
+            let marker = marker_from_target(&target)?;
+            let stale = PendingScopedTunOff {
+                desired_generation: 6,
+                ..marker.clone()
+            };
+            assert!(stage_scoped_tun_off(active_ref, stale, None).await.is_err());
+            assert!(
+                load_owner_desired_state(&active_ref.owner_key)
+                    .await?
+                    .boot_rearm_allowed()
+            );
+            stage_scoped_tun_off(active_ref, marker.clone(), None).await?;
+            assert!(stage_scoped_tun_off(active_ref, marker.clone(), None).await.is_err());
+            // Reload from disk, never from the optimistic cache.
+            let recovered = read_owner_desired_state_resilient(path_ref).await;
+            assert!(!recovered.boot_rearm_allowed());
+            assert!(recovered.core_should_be_running);
+            assert_eq!(recovered.pending_scoped_tun_off.as_ref(), Some(&marker));
+            Ok(())
+        })
+        .await?;
+        assert!(complete_scoped_tun_off(&active, &receipt, BeforeWrite).await.is_err());
+        let prior = read_owner_desired_state_resilient(&path).await;
+        assert!(prior.core_should_be_running);
+        assert!(!prior.boot_rearm_allowed());
+        assert!(
+            complete_scoped_tun_off(&active, &receipt, BeforeDirectorySync)
+                .await
+                .is_err()
+        );
+        let live = load_owner_desired_state(&owner.key).await?;
+        assert!(live.core_should_be_running);
+        assert!(!live.boot_rearm_allowed());
+        assert!(live.persistence_error.is_some());
+        // The rename already happened, but the caller received an error.
+        let after_rename = read_owner_desired_state_resilient(&path).await;
+        assert!(!after_rename.core_should_be_running);
+        assert_eq!(after_rename.generation, 8);
+        complete_scoped_tun_off(&active, &receipt, None).await?;
+        assert!(complete_scoped_tun_off(&active, &receipt, None).await.is_err());
         clear_active_owner().await?;
         Ok(())
     }

@@ -330,7 +330,7 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
 mod launch_args;
 mod pending_ipc;
 #[cfg(target_os = "linux")]
-mod startup_progress;
+pub(super) mod startup_progress;
 
 fn core_args(config: &ClashConfig, readiness: StartupReadiness) -> Vec<String> {
     let mut args = launch_args::core_argv(
