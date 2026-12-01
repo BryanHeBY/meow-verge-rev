@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { meowSidecarFilename, verifyMeowSource } from './meow-sidecar.mjs'
+import { meowSidecarFilename, scopedTunPackageEnv, verifyMeowSource } from './meow-sidecar.mjs'
 
 const target = 'x86_64-unknown-linux-gnu'
 
@@ -170,5 +170,24 @@ test('no desktop webview capability grants app updater permissions', async () =>
         typeof permission === 'string' ? permission : permission.identifier
       assert.equal(id.startsWith('updater:'), false, `${file}: ${id}`)
     }
+  }
+})
+
+test('scoped TUN package digest is derived only for the exact qualified core build', async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'mvr-scoped-pin-'))
+  t.after(() => fsp.rm(root, { recursive: true, force: true }))
+  const env = { MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256: 'untrusted-override', PATH: '/fixture' }
+  const sidecar = path.join(root, 'sidecar')
+  const revision = '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e'
+  assert.deepEqual(await scopedTunPackageEnv({ revision: '488124b', sidecar, env }), { PATH: '/fixture' })
+  await fsp.writeFile(sidecar, 'abc')
+  assert.deepEqual(await scopedTunPackageEnv({ revision, sidecar, env }), {
+    PATH: '/fixture',
+    MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  })
+  const alias = path.join(root, 'link')
+  if (process.platform !== 'win32') {
+    await fsp.symlink(sidecar, alias)
+    await assert.rejects(scopedTunPackageEnv({ revision, sidecar: alias, env }))
   }
 })
