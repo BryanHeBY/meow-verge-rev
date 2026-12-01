@@ -167,6 +167,47 @@ async function writeFixture(dataRoot, peer) {
   await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify(profile))
 }
 
+export function createFixturePeer() {
+  const receipts = { connections: 0, connect: 0, request: 0, rejected: 0 }
+  const proxy = createServer((socket) => {
+    receipts.connections += 1
+    let pending = ''
+    let stage = 'connect'
+    socket.setTimeout(3000, () => socket.destroy())
+    socket.on('error', () => {})
+    const reject = () => {
+      receipts.rejected += 1
+      socket.destroy()
+    }
+    socket.on('data', (data) => {
+      pending += data.toString('latin1')
+      if (pending.length > 8192) return reject()
+      for (let end; (end = pending.indexOf('\r\n\r\n')) !== -1;) {
+        const [line, ...headers] = pending.slice(0, end).split('\r\n')
+        pending = pending.slice(end + 4)
+        if (stage === 'connect') {
+          const authority = `${DEST}:80`
+          if (line !== `CONNECT ${authority} HTTP/1.1` ||
+              !headers.some((header) => header.toLowerCase() === `host: ${authority}`)) return reject()
+          receipts.connect += 1
+          stage = 'request'
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        } else if (stage === 'request') {
+          if (line !== `GET ${PROOF} HTTP/1.1` ||
+              !headers.some((header) => header.toLowerCase() === `host: ${DEST}`)) return reject()
+          receipts.request += 1
+          stage = 'done'
+          socket.end('HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+          return
+        } else {
+          return reject()
+        }
+      }
+    })
+  })
+  return { proxy, receipts }
+}
+
 function directFixtureRequest() {
   return new Promise((resolve, reject) => {
     const socket = createConnection({ host: DEST, port: 80 })
@@ -208,20 +249,7 @@ async function main() {
   const packagedDigest = await digest(join(installDir, 'verge-meow.exe'))
 
 
-  let receipts = 0
-  const proxy = createServer((socket) => {
-    let request = ''
-    socket.setTimeout(3000, () => socket.destroy())
-    socket.on('error', () => {})
-    socket.on('data', (data) => {
-      request += data.toString('ascii')
-      if (request.length > 8192) return socket.destroy()
-      if (!request.includes('\r\n\r\n')) return
-      if (!request.startsWith(`GET http://${DEST}${PROOF} HTTP/`)) return socket.destroy()
-      receipts += 1
-      socket.end('HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
-    })
-  })
+  const { proxy, receipts } = createFixturePeer()
   let app
   let fixtureRouteOwner
   let appOutput = ''
@@ -297,7 +325,9 @@ async function main() {
       return directFixtureRequest()
     })
     assertFixtureRouteIsolation(baseline, await capture(), owned)
-    assert.ok(receipts >= 1, 'local synthetic proxy must see the requested fixture')
+    assert.ok(receipts.connect >= 1 && receipts.request >= 1,
+      'local synthetic peer observed CONNECT authority and tunneled origin-form request')
+    console.log('VERIFIED synthetic CONNECT and origin-form request counts', JSON.stringify(receipts))
     console.log('VERIFIED Windows TCP through the test-owned host route received local HTTP 204')
     // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
     await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
@@ -312,7 +342,7 @@ async function main() {
   } catch (error) {
     if (app) await recordUiEvidence(app, 'failure')
     console.error('Installed desktop UI Automation evidence:', JSON.stringify({
-      pid: app?.pid, exitCode: app?.exitCode,
+      pid: app?.pid, exitCode: app?.exitCode, fixturePeer: receipts,
       namedControls: app ? await nativeUi(app, 'snapshot').catch(() => null) : null,
       appLog: await privateDiagnosticTail(join(dataDir, 'logs', 'latest.log')),
       output: appOutput.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]'),
