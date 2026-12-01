@@ -24,3 +24,6 @@ pub use profile::*;
 pub use proxy::*;
 pub use tun::*;
 pub use window::*;
+
+#[cfg(target_os = "linux")]
+pub(crate) use config::patch_scoped_offline_tun_off;

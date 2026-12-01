@@ -50,6 +50,7 @@ pub struct RunState {
     pub core_connection_generation: Option<u64>,
     pub boot_core_phase: Option<crate::core::boot_observation::BootCorePhase>,
     pub(crate) service_tun_observed: bool,
+    pub(crate) scoped_offline_tun_offer: Option<[u8; 64]>,
     pub is_admin: bool,
     /// A privileged operation is currently in flight, so `health` may be stale.
     pub op_in_flight: bool,
@@ -149,6 +150,10 @@ impl RunState {
             core_connection_generation: self.core_connection_generation.map(|generation| generation.to_string()),
             boot_core_phase: self.boot_core_phase,
             service_tun_observed: self.tun_is_visible_in_tray(false).then_some(true),
+            scoped_offline_tun_offer: self
+                .scoped_offline_tun_offer
+                .as_ref()
+                .map(|offer| String::from_utf8_lossy(offer).into_owned()),
             service: self.health.kind(),
             service_unavailable_reason: self.health.reason(),
             pending_action: self.pending,
@@ -172,6 +177,8 @@ pub struct RunStateView {
     /// A service-owned controller proved TUN is on; no app session or write permission.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tun_observed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoped_offline_tun_offer: Option<String>,
     pub service: ServiceHealthKind,
     pub service_unavailable_reason: Option<String>,
     pub pending_action: Option<PendingAction>,
@@ -224,6 +231,7 @@ mod tests {
             core_connection_generation: None,
             boot_core_phase: None,
             service_tun_observed: false,
+            scoped_offline_tun_offer: None,
             is_admin,
             op_in_flight,
         }

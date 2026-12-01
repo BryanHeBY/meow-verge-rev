@@ -127,8 +127,11 @@ export const commands = {
   /**  获取Verge配置 */
   getVergeConfig: () => __TAURI_INVOKE<IVerge_Serialize>('get_verge_config'),
   /**  修改Verge配置 */
-  patchVergeConfig: (payload: IVerge_Deserialize) =>
-    __TAURI_INVOKE<null>('patch_verge_config', { payload }),
+  patchVergeConfig: (
+    payload: IVerge_Deserialize,
+    expectedScopedOffer: string | null,
+  ) =>
+    __TAURI_INVOKE<null>('patch_verge_config', { payload, expectedScopedOffer }),
   testDelay: (url: string) => __TAURI_INVOKE<number>('test_delay', { url }),
   getAppDir: () => __TAURI_INVOKE<string>('get_app_dir'),
   copyIconFile: (path: string, iconInfo: IconInfo) =>
@@ -976,6 +979,7 @@ export type RunStateView_Deserialize = {
   bootCorePhase?: BootCorePhase | null
   /**  A service-owned controller proved TUN is on; no app session or write permission. */
   serviceTunObserved?: boolean | null
+  scopedOfflineTunOffer?: string | null
   service: ServiceHealthKind
   serviceUnavailableReason?: string | null
   pendingAction?: PendingAction | null
@@ -993,6 +997,7 @@ export type RunStateView_Serialize = {
   bootCorePhase?: BootCorePhase
   /**  A service-owned controller proved TUN is on; no app session or write permission. */
   serviceTunObserved?: boolean
+  scopedOfflineTunOffer?: string
   service: ServiceHealthKind
   serviceUnavailableReason: string | null
   pendingAction: PendingAction | null

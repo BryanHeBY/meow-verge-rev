@@ -36,6 +36,13 @@ export function nativeTunPresentation(
   }
   return {
     canToggle: availability.canToggleTun && activeCore,
+    canTurnOffOffline:
+      platform === 'linux' &&
+      state?.bootCorePhase === 'recovering' &&
+      state.mode === 'NotRunning' &&
+      !state.opInFlight &&
+      typeof state.scopedOfflineTunOffer === 'string' &&
+      state.scopedOfflineTunOffer.length === 64,
     ownedCoreReady:
       availability.canToggleTun && activeCore && state?.mode === 'Service',
     // A recovered service can forward traffic before this app owns a

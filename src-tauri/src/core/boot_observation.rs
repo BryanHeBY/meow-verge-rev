@@ -20,6 +20,7 @@ pub(super) struct BootCoreObservation {
     pub(super) desired_generation: u64,
     pub(super) phase: BootCorePhase,
     pub(super) tun_verified: bool,
+    pub(super) scoped_off_offer: Option<[u8; 64]>,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -47,6 +48,7 @@ fn classify_boot(status: &ServiceStatusSnapshot) -> Option<BootCoreObservation> 
         desired_generation: status.desired_generation,
         phase,
         tun_verified: false,
+        scoped_off_offer: None,
     })
 }
 
@@ -62,6 +64,53 @@ async fn read_owned_status() -> anyhow::Result<ServiceStatusSnapshot> {
     response
         .data
         .ok_or_else(|| anyhow::anyhow!("service did not return owner status"))
+}
+
+#[cfg(target_os = "linux")]
+async fn saved_scoped_off_session(
+    status: &ServiceStatusSnapshot,
+) -> anyhow::Result<(
+    clash_verge_service_ipc::OwnerCredentials,
+    clash_verge_service_ipc::OwnerSessionProof,
+)> {
+    anyhow::ensure!(
+        status.scoped_offline_tun_offer.is_some(),
+        "No qualified pending TUN offer; retry after the controller is ready"
+    );
+    let credentials = super::owner_identity::current_owner_credentials()?;
+    let for_load = credentials.clone();
+    let saved = tokio::task::spawn_blocking(move || clash_verge_service_ipc::load_linux_session_proof(&for_load))
+        .await??
+        .ok_or_else(|| anyhow::anyhow!("The retained service session could not be authenticated"))?;
+    anyhow::ensure!(
+        Some(saved.proof().generation) == status.active_generation,
+        "The retained service session changed"
+    );
+    Ok((credentials, saved.proof().clone()))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn disable_qualified_pending_tun(expected_offer: &str) -> anyhow::Result<()> {
+    use clash_verge_service_ipc::{ScopedOfflineTunOutcome, ScopedOfflineTunTarget};
+    let status = read_owned_status().await?;
+    let (credentials, session) = saved_scoped_off_session(&status).await?;
+    let offer = status.scoped_offline_tun_offer.ok_or_else(|| {
+        anyhow::anyhow!("Pending TUN offer is no longer available; retry after the controller is ready")
+    })?;
+    let response =
+        clash_verge_service_ipc::scoped_offline_tun_off(&credentials, &session, ScopedOfflineTunTarget { offer })
+            .await?;
+    anyhow::ensure!(
+        response.code == 0,
+        "Offline TUN OFF was not applied; retry after checking the current service state"
+    );
+    match response.data {
+        Some(ScopedOfflineTunOutcome::Applied) => Ok(()),
+        Some(ScopedOfflineTunOutcome::RetryWithReadyController) => {
+            anyhow::bail!("The network returned before TUN could be turned off. Retry once the controller is ready.")
+        }
+        None => anyhow::bail!("The service did not confirm TUN OFF"),
+    }
 }
 
 // This client has no write API at its call sites and cannot fall back to the
@@ -258,6 +307,7 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             .unwrap_or(BootCoreObservation {
                 phase: BootCorePhase::Unavailable,
                 tun_verified: false,
+                scoped_off_offer: None,
                 ..observed
             });
         if sample.phase == BootCorePhase::RecoveredUnmanaged
@@ -265,6 +315,15 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
         {
             sample.tun_verified = verify_running_tun(client, &status).await;
         }
+        sample.scoped_off_offer =
+            if sample.phase == BootCorePhase::Recovering && saved_scoped_off_session(&status).await.is_ok() {
+                status
+                    .scoped_offline_tun_offer
+                    .as_deref()
+                    .and_then(|offer| offer.as_bytes().try_into().ok())
+            } else {
+                None
+            };
         RUN_STATE.publish_boot_observation_update(epoch, sample);
         // Reattachment is about the existing owner/child, not whether that
         // child has TUN active. The dedicated proof and /version still gate it.
@@ -303,6 +362,7 @@ fn only_existing_owner_leases_suppress_automatic_start() -> anyhow::Result<()> {
         desired_generation: 4,
         phase: BootCorePhase::Recovering,
         tun_verified: false,
+        scoped_off_offer: None,
     });
     assert_eq!(classify_boot(&status), waiting);
     status.service_state = ServiceLifecycleState::Running;
@@ -318,6 +378,7 @@ fn only_existing_owner_leases_suppress_automatic_start() -> anyhow::Result<()> {
             desired_generation: 4,
             phase: BootCorePhase::RecoveredUnmanaged,
             tun_verified: false,
+            scoped_off_offer: None,
         })
     );
     status.desired_generation = 5;

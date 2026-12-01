@@ -113,8 +113,12 @@ export const TunServiceControls = ({
     isLoading ? null : runState,
   )
   const active =
+    // Display the user's pending ON intent, not an active TUN claim.
+    (presentation.canTurnOffOffline && Boolean(verge?.enable_tun_mode)) ||
     presentation.observedServiceTunActive ||
     Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
+  const canTurnOffOffline =
+    presentation.canTurnOffOffline && Boolean(verge?.enable_tun_mode)
   const requestAction = availability.install
     ? 'install'
     : availability.reinstall
@@ -132,9 +136,9 @@ export const TunServiceControls = ({
       <SwitchRow
         label={t('settings.sections.proxyControl.fields.tunMode')}
         active={active}
-        highlight={active}
+        highlight={active && !canTurnOffOffline}
         disabled={
-          working || !verge || (!presentation.canToggle && !requestAction)
+          working || !verge || (!presentation.canToggle && !canTurnOffOffline && !requestAction)
         }
         infoTitle={t('settings.sections.proxyControl.tooltips.tunMode')}
         onInfoClick={
@@ -169,6 +173,13 @@ export const TunServiceControls = ({
         }
         onToggle={async (enabled) => {
           if (working || !verge) return false
+          if (!enabled && canTurnOffOffline) {
+            const offer = runState.scopedOfflineTunOffer
+            if (!offer) return false
+            await patchVerge({ enable_tun_mode: false }, offer)
+            await mutateSystemState()
+            return
+          }
           if (!presentation.canToggle) {
             if (enabled && requestAction) setRequested(requestAction)
             return false

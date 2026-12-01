@@ -34,6 +34,26 @@ pub async fn patch_verge(patch: &IVerge, not_save_file: bool) -> Result<()> {
     Ok(())
 }
 
+/// An opaque UI hint does not grant write authority; the service verifies it.
+#[cfg(target_os = "linux")]
+pub(crate) async fn patch_scoped_offline_tun_off(patch: &IVerge, expected_offer: &str) -> Result<()> {
+    {
+        let _config_write = Config::lock_config_write().await;
+        let only_tun_off = IVerge {
+            enable_tun_mode: Some(false),
+            ..IVerge::default()
+        };
+        anyhow::ensure!(
+            serde_json::to_value(patch)? == serde_json::to_value(only_tun_off)?,
+            "Offline TUN OFF must be applied on its own"
+        );
+        crate::core::boot_observation::disable_qualified_pending_tun(expected_offer).await?;
+        Config::disable_tun_and_persist().await?;
+    }
+    super::reconcile_tun_availability().await;
+    Ok(())
+}
+
 /// Apply a patch without post-update reconciliation.
 pub(super) async fn apply_verge_patch(patch: &IVerge, not_save_file: bool) -> Result<()> {
     let config_write = Config::lock_config_write().await;
