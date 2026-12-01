@@ -10,11 +10,39 @@ function Test-BrandPalette($Sampled, $Clear, $Yellow, $Blue, $Dark) {
   $Sampled -ge 180 -and $Clear -ge ($Sampled * 0.07) -and
     $Yellow -ge ($Sampled * 0.22) -and $Blue -le ($Sampled * 0.02) -and $Dark -ge 1
 }
+function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
+  # Use the built-in Windows cryptographic provider; the child can lack
+  # Microsoft.PowerShell.Utility's Get-FileHash, and the file may be large.
+  $sha256 = [System.Security.Cryptography.SHA256CryptoServiceProvider]::new()
+  try {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+      $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+    } finally { $stream.Dispose() }
+  } finally { $sha256.Dispose() }
+  if ($actual -ne $Expected) { throw 'Installed MVR does not match the packaged binary under test' }
+  $actual
+}
 if ($SelfTest) {
   if (!(Test-BrandPalette 256 44 129 0 2) -or (Test-BrandPalette 256 54 56 73 0) -or
       (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
     throw 'Shell palette must accept the approved cat and reject the legacy blue, opaque, and rimless fixtures'
   }
+  $hashFixture = [IO.Path]::GetTempFileName()
+  try {
+    [IO.File]::WriteAllBytes($hashFixture, [Text.Encoding]::ASCII.GetBytes('abc'))
+    $knownSha = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    if ((Get-VerifiedFileSha256 $hashFixture $knownSha) -ne $knownSha) {
+      throw 'Expected the complete known SHA-256 digest'
+    }
+    [IO.File]::WriteAllBytes($hashFixture, [Text.Encoding]::ASCII.GetBytes('abd'))
+    try {
+      $null = Get-VerifiedFileSha256 $hashFixture $knownSha
+      throw 'SHA-256 check accepted different bytes'
+    } catch {
+      if ($_.Exception.Message -ne 'Installed MVR does not match the packaged binary under test') { throw }
+    }
+  } finally { [IO.File]::Delete($hashFixture) }
   'ok'
   return
 }
@@ -25,8 +53,7 @@ if ($AppProcessId -le 0) { throw 'Expected the exact package fixture process ID'
 $expectedExe = Join-Path $env:ProgramFiles 'Meow Verge Rev\meow-verge-rev.exe'
 $process = Get-Process -Id $AppProcessId
 if ($process.Path -ne $expectedExe) { throw 'Expected the installed Meow Verge Rev process' }
-$sha = (Get-FileHash -LiteralPath $expectedExe -Algorithm SHA256).Hash
-if ($sha -ne $ExpectedSha256) { throw 'Installed MVR does not match the packaged binary under test' }
+$sha = Get-VerifiedFileSha256 $expectedExe $ExpectedSha256
 
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
