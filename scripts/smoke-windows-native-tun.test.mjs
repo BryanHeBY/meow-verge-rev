@@ -18,6 +18,7 @@ const baseline = {
 test('the saved MVR overlay and synthetic profile disable automatic route and DNS hijack', () => {
   const { gui, profile } = isolatedFixtureConfig(12345)
   for (const config of [gui, profile]) {
+    assert.equal(Object.hasOwn(config, 'allow-lan'), false, 'exercise the product default')
     assert.equal(config.tun['auto-route'], false)
     assert.deepEqual(config.tun['dns-hijack'], [])
     assert.equal(Object.hasOwn(config.tun, 'route-address'), false)

@@ -142,9 +142,9 @@ async function listen(server) {
 export function isolatedFixtureConfig(peer) {
   const tun = { device: DEVICE, stack: 'system', 'auto-route': false, 'dns-hijack': [] }
   return {
-    gui: { mode: 'rule', ipv6: false, 'allow-lan': false, tun },
+    gui: { mode: 'rule', ipv6: false, tun },
     profile: {
-      mode: 'rule', 'allow-lan': false, 'log-level': 'warning',
+      mode: 'rule', 'log-level': 'warning',
       proxies: [{ name: 'CI-local-proxy', type: 'http', server: '127.0.0.1', port: peer }],
       'proxy-groups': [{ name: 'CI-fixture', type: 'select', proxies: ['CI-local-proxy'] }],
       rules: [`IP-CIDR,${FIXTURE_PREFIX},CI-fixture,no-resolve`, 'MATCH,DIRECT'],
@@ -163,6 +163,7 @@ async function writeFixture(dataRoot, peer) {
   const { gui, profile } = isolatedFixtureConfig(peer)
   // MVR overlays saved config.yaml TUN fields over the profile. Seed both
   // explicitly: an absent config.yaml would make the default globally route.
+  // Leave allow-lan absent in both maps to exercise the actual product default.
   await writeFile(join(dataRoot, 'config.yaml'), JSON.stringify(gui))
   await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify(profile))
 }
@@ -247,6 +248,7 @@ async function main() {
   await run(join(process.cwd(), release, files[0]), ['/S'], { timeout: 180_000 })
   const executable = join(installDir, 'meow-verge-rev.exe')
   const packagedDigest = await digest(join(installDir, 'verge-meow.exe'))
+  const expectedAppDigest = process.env.MVR_EXPECTED_PACKAGED_APP_SHA256 ?? ''
 
 
   const { proxy, receipts } = createFixturePeer()
@@ -254,6 +256,8 @@ async function main() {
   let fixtureRouteOwner
   let appOutput = ''
   try {
+    assert.match(expectedAppDigest, /^[a-f0-9]{64}$/, 'expected exact packaged application digest')
+    assert.equal(await digest(executable), expectedAppDigest, 'installed app matches the NSIS payload')
     if (process.env.MVR_EXPECTED_PACKAGED_CORE_SHA256) {
       assert.equal(packagedDigest, process.env.MVR_EXPECTED_PACKAGED_CORE_SHA256,
         'the installed core must match the archived package evidence')
@@ -329,6 +333,21 @@ async function main() {
       'local synthetic peer observed CONNECT authority and tunneled origin-form request')
     console.log('VERIFIED synthetic CONNECT and origin-form request counts', JSON.stringify(receipts))
     console.log('VERIFIED Windows TCP through the test-owned host route received local HTTP 204')
+    // Preserve the original Home TUN flow. Visit Settings only after traffic is proved.
+    const { stdout: brandingOutput } = await run('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+        join(process.cwd(), 'scripts', 'windows-installed-branding-lan.ps1'),
+        '-AppProcessId', String(app.pid), '-ExpectedSha256', expectedAppDigest],
+      { timeout: 90_000 })
+    const branding = JSON.parse(brandingOutput)
+    assert.equal(branding.exeSha256.toLowerCase(), expectedAppDigest)
+    assert.equal(branding.allowLanVisible, true)
+    assert.equal(branding.allowLanEnabled, true)
+    assert.equal(branding.allowLanOff, true)
+    assert.equal(branding.launchIcon.length, 4)
+    console.log('VERIFIED installed Desktop icon at both shell sizes and default-off Allow LAN UI',
+      JSON.stringify(branding))
+    assertFixtureRouteIsolation(baseline, await capture(), owned)
     // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
     await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
     await poll('native application and TUN cleanup', async () => {

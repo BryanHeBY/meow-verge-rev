@@ -28,6 +28,16 @@ foreach ($name in $names) {
     }
 }
 
+if ($nativeTun) {
+    $appPayload = @($payload | Where-Object Name -EQ 'meow-verge-rev.exe')
+    if ($appPayload.Count -ne 1) { throw 'Expected exactly one embedded Meow Verge Rev app' }
+    $appHash = (Get-FileHash -LiteralPath $appPayload[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($appHash -ne (Get-FileHash -LiteralPath (Join-Path $release 'meow-verge-rev.exe')).Hash.ToLowerInvariant()) {
+        throw 'Embedded Meow Verge Rev app does not match the compiler output'
+    }
+    "packedAppSha256=$appHash" >> $env:GITHUB_OUTPUT
+}
+
 if ($env:MVR_TUN_ARCHIVE_RECIPIENT) {
     if (!$nativeTun -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $env:GITHUB_REF -cnotmatch '^refs/heads/test/windows-native-tun-') {

@@ -200,11 +200,17 @@ jobs:
         shell: powershell
         run: ./scripts/windows-native-tun-uia.ps1 -Action self-test
 
-      - name: Verify installed Windows x64 TUN UI, traffic and cleanup
+      - name: Check Windows Shell icon verifier fixtures
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        shell: powershell
+        run: ./scripts/windows-installed-branding-lan.ps1 -SelfTest
+
+      - name: Verify installed Windows x64 TUN UI, traffic, branding, Allow LAN and cleanup
         id: native_tun_smoke
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
         timeout-minutes: 13
         env:
+          MVR_EXPECTED_PACKAGED_APP_SHA256: ${{ steps.verify_windows_package.outputs.packedAppSha256 }}
           MVR_EXPECTED_PACKAGED_CORE_SHA256: ${{ steps.verify_windows_package.outputs.packedCoreSha256 }}
         run: node scripts/smoke-windows-native-tun.mjs
 

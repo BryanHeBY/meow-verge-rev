@@ -1,0 +1,175 @@
+[CmdletBinding(DefaultParameterSetName = 'Package')]
+param(
+  [Parameter(Mandatory, ParameterSetName = 'Package')][int]$AppProcessId,
+  [Parameter(Mandatory, ParameterSetName = 'Package')]
+  [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedSha256,
+  [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch]$SelfTest
+)
+$ErrorActionPreference = 'Stop'
+function Test-BrandPalette($Sampled, $Clear, $Yellow, $Blue, $Dark) {
+  $Sampled -ge 180 -and $Clear -ge ($Sampled * 0.07) -and
+    $Yellow -ge ($Sampled * 0.22) -and $Blue -le ($Sampled * 0.02) -and $Dark -ge 1
+}
+if ($SelfTest) {
+  if (!(Test-BrandPalette 256 44 129 0 2) -or (Test-BrandPalette 256 54 56 73 0) -or
+      (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
+    throw 'Shell palette must accept the approved cat and reject the legacy blue, opaque, and rimless fixtures'
+  }
+  'ok'
+  return
+}
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+  throw 'This packaged Windows check is limited to the disposable GitHub Actions runner'
+}
+if ($AppProcessId -le 0) { throw 'Expected the exact package fixture process ID' }
+$expectedExe = Join-Path $env:ProgramFiles 'Meow Verge Rev\meow-verge-rev.exe'
+$process = Get-Process -Id $AppProcessId
+if ($process.Path -ne $expectedExe) { throw 'Expected the installed Meow Verge Rev process' }
+$sha = (Get-FileHash -LiteralPath $expectedExe -Algorithm SHA256).Hash
+if ($sha -ne $ExpectedSha256) { throw 'Installed MVR does not match the packaged binary under test' }
+
+Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class MvrDesktopIcon {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct FileInfo {
+        public IntPtr Icon;
+        public int IconIndex;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SHGetFileInfo(string path, uint fileAttributes, out FileInfo info,
+        uint size, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr icon);
+}
+'@
+function Read-BrandIcon([string]$Path, [string]$Surface, [bool]$Small, [bool]$Shortcut) {
+  $flags = [uint32]0x100 # SHGFI_ICON; resolve the actual file, not type defaults
+  if ($Small) { $flags = $flags -bor 1 } # SHGFI_SMALLICON
+  if ($Shortcut) { $flags = $flags -bor 0x20 } # SHGFI_ADDOVERLAYS; keep the ordinary link badge
+  $info = [MvrDesktopIcon+FileInfo]::new()
+  $ok = [MvrDesktopIcon]::SHGetFileInfo($Path, 0, [ref]$info,
+    [uint32][Runtime.InteropServices.Marshal]::SizeOf($info), $flags)
+  if ($ok -eq [IntPtr]::Zero -or $info.Icon -eq [IntPtr]::Zero) {
+    throw "Failed to resolve shell icon: $Surface"
+  }
+  try {
+    $icon = [System.Drawing.Icon]::FromHandle($info.Icon)
+    try { $pixels = $icon.ToBitmap() } finally { $icon.Dispose() }
+    try {
+      $clear = $yellow = $blue = $dark = $sampled = 0
+      for ($y = 0; $y -lt $pixels.Height; $y++) {
+        for ($x = 0; $x -lt $pixels.Width; $x++) {
+          # The launcher shortcut arrow is legitimate. Exclude its corner
+          # from both the comparison surfaces, not from the acquired icon.
+          if ($x -lt ($pixels.Width * 0.4) -and $y -ge ($pixels.Height * 0.6)) { continue }
+          $sampled++
+          $p = $pixels.GetPixel($x, $y)
+          if ($p.A -eq 0) { $clear++; continue }
+          if ($p.A -lt 220) { continue }
+          if ($p.R -ge 145 -and $p.G -ge 90 -and $p.R -gt ($p.B + 45) -and $p.G -gt ($p.B + 25)) { $yellow++ }
+          if ($p.B -gt ($p.R + 25) -and $p.B -gt ($p.G + 12)) { $blue++ }
+          if ($p.R -lt 75 -and $p.G -lt 75 -and $p.B -lt 75) { $dark++ }
+        }
+      }
+      if (!(Test-BrandPalette $sampled $clear $yellow $blue $dark)) {
+        throw "Not the transparent yellow dark-border icon: $Surface ($($pixels.Width)x$($pixels.Height), clear=$clear, yellow=$yellow, blue=$blue, dark=$dark)"
+      }
+      [pscustomobject]@{ surface = $Surface; width = $pixels.Width; height = $pixels.Height;
+        transparent = $clear; yellow = $yellow; blue = $blue; dark = $dark; sampled = $sampled }
+    } finally { $pixels.Dispose() }
+  } finally { [void][MvrDesktopIcon]::DestroyIcon($info.Icon) }
+}
+
+$desktopPaths = @(
+  [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory),
+  [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonDesktopDirectory)
+)
+$desktopLinks = @($desktopPaths | Where-Object { $_ } | ForEach-Object {
+  $file = Join-Path $_ 'Meow Verge Rev.lnk'
+  if (Test-Path -LiteralPath $file -PathType Leaf) { $file }
+} | Select-Object -Unique)
+if ($desktopLinks.Count -ne 1) { throw 'Expected one actual installed Meow Verge Rev Desktop shortcut' }
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($desktopLinks[0])
+if ($shortcut.TargetPath -ne $expectedExe) { throw 'Desktop shortcut does not target the exact installed app' }
+$selector = $shortcut.IconLocation
+if ($selector -and $selector.Trim() -ne ',0') {
+  $parts = $selector -split ',(?=[^,]*$)', 2
+  if ($parts.Count -ne 2 -or $parts[1].Trim() -ne '0' -or
+      [Environment]::ExpandEnvironmentVariables($parts[0].Trim().Trim('"')) -ne $expectedExe) {
+    throw 'Desktop shortcut overrides the installed application icon'
+  }
+}
+$counts = @()
+foreach ($small in @($true, $false)) {
+  $sizeName = if ($small) { 'small' } else { 'large' }
+  $exeIcon = Read-BrandIcon $expectedExe ("exe:$sizeName") $small $false
+  $linkIcon = Read-BrandIcon $desktopLinks[0] ("desktop-link:$sizeName") $small $true
+  if ($exeIcon.width -ne $linkIcon.width -or $exeIcon.height -ne $linkIcon.height -or
+      [Math]::Abs(($exeIcon.yellow / $exeIcon.sampled) - ($linkIcon.yellow / $linkIcon.sampled)) -gt 0.12) {
+    throw "Desktop shortcut and EXE differ in shell icon at $sizeName size"
+  }
+  $counts += $exeIcon, $linkIcon
+}
+if ($counts[0].width -eq $counts[2].width -and $counts[0].height -eq $counts[2].height) {
+  throw 'Expected both distinct Windows shell icon sizes'
+}
+
+function Wait-ForValue([string]$Label, [scriptblock]$Read) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  do {
+    $value = & $Read
+    if ($null -ne $value) { return $value }
+    Start-Sleep -Milliseconds 200
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw "Timed out awaiting $Label"
+}
+$root = Wait-ForValue 'the exact installed UI window' {
+  $process.Refresh()
+  if (!$process.MainWindowHandle) { return }
+  $element = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+  if ($element.Current.ProcessId -ne $AppProcessId) { throw 'Wrong native UI owner' }
+  $element
+}
+function Get-VisibleNamed([string]$Name) {
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+  $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+    Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }
+}
+$settings = Wait-ForValue 'the unique Settings navigation item' {
+  $matches = @(Get-VisibleNamed 'Settings' | Where-Object {
+    $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Hyperlink,
+      [System.Windows.Automation.ControlType]::Button)
+  })
+  if ($matches.Count -gt 1) { throw 'Ambiguous Settings navigation' }
+  if ($matches.Count -eq 1) { $matches[0] }
+}
+$invoke = $null
+if (!$settings.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+  throw 'Settings navigation lacks native InvokePattern'
+}
+$invoke.Invoke()
+$allowLan = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
+  $matches = @(Get-VisibleNamed 'Allow LAN' | Where-Object {
+    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox
+  })
+  if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN switch' }
+  if ($matches.Count -eq 1) { $matches[0] }
+}
+$toggle = $null
+if (!$allowLan.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+  throw 'Allow LAN is not exposed as a real switch'
+}
+if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+  throw 'Packaged Allow LAN is not Off'
+}
+# Do not invoke, Toggle, or probe this listener. This check does not expose LAN.
+[pscustomobject]@{ exeSha256 = $sha; launchIcon = $counts; allowLanVisible = $true;
+  allowLanEnabled = $true; allowLanOff = $true } | ConvertTo-Json -Compress -Depth 5
