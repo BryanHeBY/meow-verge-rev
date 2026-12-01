@@ -25,6 +25,37 @@ pub async fn service_status_snapshot(owner: &AuthenticatedOwner) -> Result<Servi
         desired.core_should_be_running,
         core_pid,
     );
+    #[cfg(target_os = "linux")]
+    let scoped_offline_tun_offer = match (&active_owner, &core) {
+        (Some(active), Some(snapshot))
+            if desired.boot_rearm_allowed()
+                && desired.persistence_error.is_none()
+                && snapshot.retained_boot_core
+                && snapshot.pending_boot_ipc =>
+        {
+            let has_offer = crate::core::manager::CORE_MANAGER
+                .try_lock()
+                .is_ok_and(|manager| manager.has_qualified_off_offer());
+            if has_offer {
+                crate::core::server::offline_intent::collect_scoped_offer(active, desired.generation, snapshot.core_pid)
+                    .await
+                    .ok()
+                    .map(|(token, _)| token)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let scoped_offline_tun_offer = None;
+    #[cfg(target_os = "linux")]
+    let scoped_offline_tun_disabled = active_owner
+        .as_ref()
+        .is_some_and(|active| is_active && desired.scoped_tun_off_is_authoritative(active))
+        .then_some(true);
+    #[cfg(not(target_os = "linux"))]
+    let scoped_offline_tun_disabled = None;
     ensure_owner_read_fence(active_owner.as_ref()).await?;
 
     Ok(ServiceStatusSnapshot {
@@ -40,6 +71,8 @@ pub async fn service_status_snapshot(owner: &AuthenticatedOwner) -> Result<Servi
         desired_generation: desired.generation,
         desired_updated_at: desired.updated_at,
         desired_persistence_error: desired.persistence_error,
+        scoped_offline_tun_offer,
+        scoped_offline_tun_disabled,
     })
 }
 

@@ -17,7 +17,17 @@ pub async fn get_verge_config() -> CmdResult<SharedDraft<IVerge>> {
 /// 修改Verge配置
 #[tauri::command]
 #[specta::specta]
-pub async fn patch_verge_config(payload: IVerge) -> CmdResult {
+pub async fn patch_verge_config(payload: IVerge, expected_scoped_offer: Option<String>) -> CmdResult {
+    #[cfg(target_os = "linux")]
+    if let Some(offer) = expected_scoped_offer {
+        return feat::patch_scoped_offline_tun_off(&payload, &offer)
+            .await
+            .stringify_err();
+    }
+    #[cfg(not(target_os = "linux"))]
+    if expected_scoped_offer.is_some() {
+        return Err("Offline TUN OFF is Linux-only".into());
+    }
     let operation = system_proxy_operation(&payload);
     let result = match operation {
         Some(operation) => notification::asking_for(operation, Box::pin(feat::patch_verge(&payload, false))).await,

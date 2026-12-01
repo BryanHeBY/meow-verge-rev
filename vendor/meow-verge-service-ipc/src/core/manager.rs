@@ -87,7 +87,9 @@ pub struct ChildGuard {
     child: Option<Child>,
     readers: Vec<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
-    startup_progress: Option<tokio::net::unix::pipe::Receiver>,
+    startup_progress: Option<startup_progress::TrackedProgress>,
+    #[cfg(target_os = "linux")]
+    scoped_tun_cancel: Option<tokio::net::unix::pipe::Sender>,
 }
 
 #[derive(Debug)]
@@ -116,15 +118,23 @@ impl ChildGuard {
 
     async fn await_ipc(&mut self, path: String, owner: OwnerIdentity, readiness: StartupReadiness) -> Result<()> {
         #[cfg(target_os = "linux")]
-        let progress = self.startup_progress.take();
-        let child = self.inner().context("core process is unavailable during startup")?;
+        let progress = self.startup_progress.as_mut();
+        #[cfg(target_os = "linux")]
+        let allow_offer = self.scoped_tun_cancel.is_some();
+        let child = self
+            .child
+            .as_mut()
+            .context("core process is unavailable during startup")?;
         let pid = child.id();
         let secure = async {
             #[cfg(target_os = "linux")]
             let deadline = match progress {
                 Some(reader) => {
                     debug_assert_eq!(readiness, StartupReadiness::RetainedBoot);
-                    Some(startup_progress::bootstrap_deadline(reader, CORE_IPC_READY_TIMEOUT).await?)
+                    Some(
+                        startup_progress::bootstrap_deadline_for_launch(reader, CORE_IPC_READY_TIMEOUT, allow_offer)
+                            .await?,
+                    )
                 }
                 None if readiness == StartupReadiness::Bounded => readiness.ipc_deadline(),
                 None => anyhow::bail!("retained boot child has no startup progress pipe"),
@@ -144,6 +154,26 @@ impl ChildGuard {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    async fn resume_scoped_ipc(&mut self, path: String, owner: OwnerIdentity) -> Result<()> {
+        let reader = self
+            .startup_progress
+            .as_mut()
+            .context("missing retained progress transcript")?;
+        let child = self.child.as_mut().context("core process is unavailable")?;
+        let pid = child.id();
+        let ready = async {
+            let deadline =
+                startup_progress::bootstrap_deadline_for_launch(reader.replay(), CORE_IPC_READY_TIMEOUT, true).await?;
+            secure_core_ipc_socket(path, owner, pid, Some(deadline)).await
+        };
+        tokio::select! {
+            biased;
+            status = child.wait() => Err(InitialCoreExit(status?).into()),
+            result = ready => result,
+        }
+    }
+
     // A Linux child may already own TUN routes before the controller socket
     // or runtime record is secured. Let this owned child undo its state before
     // escalating; authorization/readiness failure still fails closed.
@@ -158,10 +188,14 @@ impl ChildGuard {
 
     /// Stops the core and drains its output; a zero `grace` kills at once.
     async fn terminate(&mut self, grace: Duration) -> Result<()> {
+        self.terminate_with_status(grace).await.map(|_| ())
+    }
+
+    async fn terminate_with_status(&mut self, grace: Duration) -> Result<Option<std::process::ExitStatus>> {
         let Some(child) = self.child.as_mut() else {
             self.drain_output().await;
             info!("No running core process found");
-            return Ok(());
+            return Ok(None);
         };
         let child_id = child.id();
         let result = stop_child(child, grace)
@@ -172,11 +206,11 @@ impl ChildGuard {
                 reader.abort();
             }
         }
-        result?;
+        let status = result?;
         self.child.take();
         self.drain_output().await;
         info!("Core ({:?}) stopped", child_id);
-        Ok(())
+        Ok(Some(status))
     }
 
     async fn drain_output(&mut self) {
@@ -220,7 +254,7 @@ async fn await_core_start_readiness(
 }
 
 /// SIGTERM, then SIGKILL after `grace`; Windows has no SIGTERM.
-async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
+async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(not(unix))]
     let _ = grace;
     // `id()` is `None` once reaped, so the PID cannot have been reused.
@@ -233,7 +267,7 @@ async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
             match tokio::time::timeout(grace, child.wait()).await {
                 Ok(Ok(status)) => {
                     info!("Core ({pid}) exited after SIGTERM: {status}");
-                    return Ok(());
+                    return Ok(status);
                 }
                 Ok(Err(error)) => warn!("Failed to wait for core ({pid}) after SIGTERM: {error}"),
                 Err(_) => warn!("Core ({pid}) did not exit within {grace:?} of SIGTERM, sending SIGKILL"),
@@ -245,7 +279,8 @@ async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
             );
         }
     }
-    child.kill().await
+    child.kill().await?;
+    child.wait().await
 }
 
 impl Drop for ChildGuard {
@@ -322,7 +357,9 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
 mod launch_args;
 mod pending_ipc;
 #[cfg(target_os = "linux")]
-mod startup_progress;
+pub(super) mod qualified_off;
+#[cfg(target_os = "linux")]
+pub(super) mod startup_progress;
 
 fn core_args(config: &ClashConfig, readiness: StartupReadiness) -> Vec<String> {
     let mut args = launch_args::core_argv(
@@ -387,6 +424,15 @@ pub struct CoreManager {
     status: Arc<parking_lot::RwLock<CoreStatusSnapshot>>,
     running_config: Option<ClashConfig>,
     watchdog_shutdown: Option<oneshot::Sender<Option<Instant>>>,
+    #[cfg(target_os = "linux")]
+    next_boot_launch: Option<retained_stop::LaunchIdentity>,
+    #[cfg(target_os = "linux")]
+    retained_stop: Option<tokio::sync::mpsc::Sender<retained_stop::Request>>,
+    #[cfg(target_os = "linux")]
+    qualified_off: Option<tokio::sync::mpsc::Sender<qualified_off::Request>>,
+    #[cfg(target_os = "linux")]
+    qualified_off_offer: Option<Arc<std::sync::atomic::AtomicBool>>,
+
     watchdog_handle: Option<JoinHandle<Result<()>>>,
     failed_child: Arc<Mutex<Option<ChildGuard>>>,
     execution: Option<Arc<crate::execution::CoreExecutionGuard>>,
@@ -435,6 +481,14 @@ impl CoreManager {
             status: Arc::clone(&CORE_STATUS),
             running_config: None,
             watchdog_shutdown: None,
+            #[cfg(target_os = "linux")]
+            next_boot_launch: None,
+            #[cfg(target_os = "linux")]
+            retained_stop: None,
+            #[cfg(target_os = "linux")]
+            qualified_off: None,
+            #[cfg(target_os = "linux")]
+            qualified_off_offer: None,
             watchdog_handle: None,
             failed_child: Arc::new(Mutex::new(None)),
             execution: None,
@@ -477,12 +531,62 @@ impl CoreManager {
     pub(super) async fn start_boot_core(
         &mut self,
         config: ClashConfig,
-        owner: OwnerIdentity,
+        owner: &crate::core::desired::ActiveOwnerState,
+        desired_generation: u64,
         cancelled: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         let prepared = held_core::prepare(&config.core_config).await?;
-        self.start_core_with_cancel(config, owner, prepared, Some(cancelled))
-            .await
+        self.next_boot_launch = Some(retained_stop::LaunchIdentity {
+            owner_key: owner.owner_key.clone(),
+            owner_generation: owner.generation,
+            desired_generation,
+        });
+        let result = self
+            .start_core_with_cancel(config, owner.identity.clone(), prepared, Some(cancelled))
+            .await;
+        // If startup failed before watchdog hand-off, discard the launch scope.
+        self.next_boot_launch = None;
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn reap_retained_for_intent(
+        &self,
+        expected: retained_stop::ExpectedChild,
+        deadline: tokio::time::Instant,
+    ) -> std::result::Result<retained_stop::ScopedReap, retained_stop::ReapError> {
+        use retained_stop::{ReapError, Request, wait_for_reap};
+        let sender = self.retained_stop.as_ref().ok_or(ReapError::Unknown)?;
+        let (reply, receipt) = oneshot::channel();
+        tokio::time::timeout_at(
+            deadline,
+            sender.send(Request {
+                expected,
+                kill_by: deadline,
+                reply: Some(reply),
+            }),
+        )
+        .await
+        .map_err(|_| ReapError::TimedOut)?
+        .map_err(|_| ReapError::Unknown)?;
+        wait_for_reap(receipt, deadline).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_qualified_off_offer(&self) -> bool {
+        self.qualified_off_sender().is_some()
+            && self
+                .qualified_off_offer
+                .as_ref()
+                .is_some_and(|offer| offer.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn qualified_off_sender(&self) -> Option<tokio::sync::mpsc::Sender<qualified_off::Request>> {
+        self.qualified_off
+            .as_ref()
+            .filter(|sender| !sender.is_closed())
+            .cloned()
     }
 
     async fn start_core_with_cancel(
@@ -666,6 +770,38 @@ impl CoreManager {
         let failed_child_arc = Arc::clone(&self.failed_child);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let watchdog_config = watchdog_config();
+        #[cfg(target_os = "linux")]
+        let qualified = child_guard.scoped_tun_cancel.is_some();
+        #[cfg(target_os = "linux")]
+        let mut qualified_off = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.qualified_off = None;
+            self.qualified_off_offer = None;
+        }
+        #[cfg(target_os = "linux")]
+        let scoped_stop = match self.next_boot_launch.take() {
+            Some(launch) if startup == StartupReadiness::RetainedBoot && qualified => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(1);
+                self.retained_stop = None;
+                self.qualified_off = Some(sender);
+                self.qualified_off_offer = child_guard
+                    .startup_progress
+                    .as_ref()
+                    .map(startup_progress::TrackedProgress::scoped_offer_witness);
+                qualified_off = Some((launch, receiver));
+                None
+            }
+            Some(launch) if startup == StartupReadiness::RetainedBoot => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(1);
+                self.retained_stop = Some(sender);
+                Some((launch, receiver))
+            }
+            _ => {
+                self.retained_stop = None;
+                None
+            }
+        };
 
         let handle = tokio::spawn(async move {
             let _execution = execution;
@@ -679,13 +815,152 @@ impl CoreManager {
             if startup == StartupReadiness::RetainedBoot {
                 let mut pending = child_guard.take().expect("initial watchdog child");
                 use pending_ipc::PendingIpc;
-                match pending_ipc::wait(
-                    pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
-                    &mut shutdown_rx,
-                )
-                .await
-                {
+                #[cfg(target_os = "linux")]
+                let pid = pending.id();
+                #[cfg(target_os = "linux")]
+                let transition = if let Some((launch, mut requests)) = qualified_off {
+                    let mut replay = false;
+                    loop {
+                        let path = config.core_config.core_ipc_path.clone();
+                        let ready_owner = owner.clone();
+                        let readiness = pending_ipc::wait(
+                            async {
+                                if replay {
+                                    pending.resume_scoped_ipc(path, ready_owner).await
+                                } else {
+                                    pending.await_ipc(path, ready_owner, startup).await
+                                }
+                            },
+                            &mut shutdown_rx,
+                        );
+                        let selected = qualified_off::select(readiness, &mut requests, &launch, pid).await;
+                        match selected {
+                            std::ops::ControlFlow::Continue(transition) => break transition,
+                            std::ops::ControlFlow::Break(request) => {
+                                match qualified_off::act(&mut pending, request, &launch).await {
+                                    qualified_off::Next::Exited => {
+                                        pending.drain_output().await;
+                                        shared_status.write().stopped();
+                                        remove_core_runtime_record().await;
+                                        return Ok(());
+                                    }
+                                    qualified_off::Next::RouteWon => {
+                                        drop(requests);
+                                        let readiness = secure_core_ipc_socket(
+                                            config.core_config.core_ipc_path.clone(),
+                                            owner.clone(),
+                                            pending.id(),
+                                            Some(tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT),
+                                        );
+                                        break pending_ipc::wait(readiness, &mut shutdown_rx).await;
+                                    }
+                                    qualified_off::Next::Resume => {
+                                        drop(requests);
+                                        let readiness = pending
+                                            .resume_scoped_ipc(config.core_config.core_ipc_path.clone(), owner.clone());
+                                        break pending_ipc::wait(readiness, &mut shutdown_rx).await;
+                                    }
+                                    qualified_off::Next::Retry => {
+                                        replay = true;
+                                        continue;
+                                    }
+                                    qualified_off::Next::Uncertain => {
+                                        // No generic Term/kill fallback for an OFF attempt.
+                                        // Leave the owned process available for independent recovery/stop.
+                                        *failed_child_arc.lock().await = Some(pending);
+                                        set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                        return Err(anyhow!("scoped TUN outcome requires explicit recovery"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some((launch, mut requests)) = scoped_stop {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
+                    use retained_stop::{ObservedChild, ReapError, ScopedReap, authorize_reap};
+                    use std::ops::ControlFlow;
+                    let decision =
+                        retained_stop::await_readiness_or_scoped_stop(readiness, &mut requests, |request| {
+                            if tokio::time::Instant::now() >= request.kill_by {
+                                request.finish(Err(ReapError::TimedOut));
+                                return false;
+                            }
+                            let observation = pid
+                                .and_then(|pid| process_identity(pid).ok().flatten().map(|identity| (pid, identity)));
+                            let candidate = observation.as_ref().map_or(ObservedChild::Unknown, |(pid, process)| {
+                                ObservedChild::Held { pid: *pid, process }
+                            });
+                            match authorize_reap(&request.expected, &launch, candidate) {
+                                Ok(None) => true,
+                                Ok(Some(receipt)) => {
+                                    request.finish(Ok(receipt));
+                                    false
+                                }
+                                Err(error) => {
+                                    request.finish(Err(error));
+                                    false
+                                }
+                            }
+                        })
+                        .await;
+                    match decision {
+                        ControlFlow::Continue(transition) => transition,
+                        ControlFlow::Break(mut request) => {
+                            // No async work takes place between accepting the
+                            // held child and beginning termination through it.
+                            let exit = match pending
+                                .terminate_with_status(term_grace(Some(request.kill_by.into_std())))
+                                .await
+                            {
+                                Ok(exit) => exit,
+                                Err(error) => {
+                                    request.finish(Err(ReapError::TerminationFailed));
+                                    *failed_child_arc.lock().await = Some(pending);
+                                    set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                    return Err(error.context("could not reap the scoped retained core"));
+                                }
+                            };
+                            let stopped_before_resources = match (exit, pending.startup_progress.as_mut()) {
+                                (Some(exit), Some(progress)) => {
+                                    progress.prove_stopped_before_resources(exit, request.kill_by).await
+                                }
+                                _ => false,
+                            };
+                            shared_status.write().stopped();
+                            remove_core_runtime_record().await;
+                            request.finish(Ok(if stopped_before_resources {
+                                ScopedReap::PreResourceStopped
+                            } else {
+                                ScopedReap::Reaped
+                            }));
+                            // The receipt is a reap only. The future IPC
+                            // caller still owns socket/routing/proxy cleanup.
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
+                    readiness.await
+                };
+                #[cfg(not(target_os = "linux"))]
+                let transition = {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
+                    readiness.await
+                };
+
+                match transition {
                     PendingIpc::Ready(Ok(())) => {
+                        #[cfg(target_os = "linux")]
+                        drop(pending.scoped_tun_cancel.take());
                         shared_status.write().pending_boot_ipc = false;
                         set_core_lifecycle_state(ServiceLifecycleState::Running);
                         child_guard = Some(pending);
@@ -919,22 +1194,10 @@ impl CoreManager {
     async fn after_stop(&mut self, core_ipc_path: Option<String>) {
         self.execution.take();
         #[cfg(unix)]
+        if let Some(core_ipc_path) = core_ipc_path
+            && let Err(error) = cleanup_owned_core_socket(std::path::Path::new(&core_ipc_path)).await
         {
-            use std::path::Path;
-            use tokio::fs;
-
-            if let Some(core_ipc_path) = core_ipc_path {
-                let target = Path::new(&core_ipc_path);
-                info!("Removing socket file {:?}", target);
-                if !target.exists() {
-                    info!("{:?} does not exist, no need to remove", target);
-                } else {
-                    match fs::remove_file(target).await {
-                        Ok(_) => info!("Successfully removed {:?}", target),
-                        Err(e) => warn!("Failed to remove {:?}: {}", target, e),
-                    }
-                }
-            }
+            warn!("Failed to clean up core socket: {error:#}");
         }
         #[cfg(not(unix))]
         {
@@ -942,6 +1205,69 @@ impl CoreManager {
         }
         LOG_RING.clear_logs();
     }
+}
+
+/// Remove only the service-prepared endpoint of an already reaped child.
+/// The caller must still hold the owner lifecycle lock and authenticate its
+/// tracked child; absence of the socket is not process reaping evidence.
+#[cfg(unix)]
+async fn cleanup_owned_core_socket(target: &std::path::Path) -> Result<()> {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::FileTypeExt as _;
+
+    match tokio::fs::symlink_metadata(target).await {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.file_type().is_socket(),
+                "refusing to unlink a non-socket core endpoint"
+            );
+        }
+        Err(error) if error.kind() == NotFound => return Ok(()),
+        Err(error) => return Err(error).context("failed to inspect the stopped core socket"),
+    }
+    match tokio::fs::remove_file(target).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == NotFound => Ok(()),
+        Err(error) => Err(error).context("failed to unlink the stopped core socket"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn scope_cancel_pipe(
+    command: &mut Command,
+    startup: StartupReadiness,
+    qualified_held_core: bool,
+) -> std::io::Result<(
+    Option<tokio::net::unix::pipe::Receiver>,
+    Option<tokio::net::unix::pipe::Sender>,
+)> {
+    if startup == StartupReadiness::RetainedBoot && qualified_held_core {
+        let (reader, writer) = startup_progress::tun_cancel_candidate::attach(command)?;
+        Ok((Some(reader), Some(writer)))
+    } else {
+        Ok((None, None))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn scoped_cancel_pipe_requires_retained_start_and_qualified_held_core() -> std::io::Result<()> {
+    for (mode, qualified, attached) in [
+        (StartupReadiness::Bounded, false, false),
+        (StartupReadiness::Bounded, true, false),
+        (StartupReadiness::RetainedBoot, false, false),
+        (StartupReadiness::RetainedBoot, true, true),
+    ] {
+        let mut command = Command::new("never-spawn");
+        let (reader, writer) = scope_cancel_pipe(&mut command, mode, qualified)?;
+        assert_eq!(reader.is_some(), attached);
+        assert_eq!(writer.is_some(), attached);
+        assert_eq!(
+            command.as_std().get_args().any(|arg| arg == "--startup-cancel-fd"),
+            attached
+        );
+    }
+    Ok(())
 }
 
 async fn run_with_logging(
@@ -989,6 +1315,14 @@ async fn run_with_logging(
     } else {
         (None, None)
     };
+    // The approved ELF is still held; the package's independent protocol
+    // qualification must match it before a cancel descriptor can cross exec.
+    #[cfg(target_os = "linux")]
+    let (cancel_reader, cancel_writer) = scope_cancel_pipe(
+        &mut command,
+        startup,
+        prepared.as_ref().is_some_and(HeldCore::qualifies_scoped_tun_off),
+    )?;
     #[cfg(not(target_os = "linux"))]
     let _ = startup;
 
@@ -1020,12 +1354,14 @@ async fn run_with_logging(
     };
 
     #[cfg(target_os = "linux")]
-    drop(progress_writer);
+    drop((progress_writer, cancel_reader));
     let mut child_guard = ChildGuard {
         child: Some(child),
         readers: Vec::new(),
         #[cfg(target_os = "linux")]
-        startup_progress: progress_reader,
+        startup_progress: progress_reader.map(startup_progress::TrackedProgress::new),
+        #[cfg(target_os = "linux")]
+        scoped_tun_cancel: cancel_writer,
     };
     #[cfg(target_os = "linux")]
     if let Some(held) = prepared.as_ref() {
@@ -1383,6 +1719,33 @@ pub static CORE_MANAGER: Lazy<Arc<Mutex<CoreManager>>> = Lazy::new(|| Arc::new(M
 #[cfg(all(test, unix))]
 mod tests {
     #[cfg(target_os = "linux")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn core_socket_cleanup_refuses_a_replacement_and_handles_absence() -> anyhow::Result<()> {
+        let directory = std::env::temp_dir().join(format!("mvr-socket-cleanup-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let target = directory.join("owned.sock");
+        super::cleanup_owned_core_socket(&target).await?;
+        let listener = std::os::unix::net::UnixListener::bind(&target)?;
+        drop(listener);
+        super::cleanup_owned_core_socket(&target).await?;
+        assert!(!target.exists());
+
+        let unrelated = directory.join("unrelated");
+        std::fs::write(&unrelated, b"keep")?;
+        std::os::unix::fs::symlink(&unrelated, &target)?;
+        assert!(super::cleanup_owned_core_socket(&target).await.is_err());
+        assert_eq!(std::fs::read(&target)?, b"keep");
+        std::fs::remove_file(&target)?;
+        std::fs::write(&target, b"keep too")?;
+        assert!(super::cleanup_owned_core_socket(&target).await.is_err());
+        assert_eq!(std::fs::read(&target)?, b"keep too");
+        std::fs::remove_file(&target)?;
+        std::fs::remove_file(&unrelated)?;
+        std::fs::remove_dir(&directory)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn boot_cancel_wins_over_ready_ipc_and_blocks_late_publication() {
         use super::{await_core_start_readiness, check_boot_start_allowed};
@@ -1437,6 +1800,8 @@ while read -r input; do :; done"#,
             readers: Vec::new(),
             #[cfg(target_os = "linux")]
             startup_progress: None,
+            #[cfg(target_os = "linux")]
+            scoped_tun_cancel: None,
         };
 
         assert_eq!(
@@ -1494,7 +1859,9 @@ while read -r input; do :; done"#,
             child: Some(child),
             readers: Vec::new(),
             #[cfg(target_os = "linux")]
-            startup_progress: (startup == StartupReadiness::RetainedBoot).then_some(progress_receiver),
+            startup_progress: (startup == StartupReadiness::RetainedBoot)
+                .then(|| startup_progress::TrackedProgress::new(progress_receiver)),
+            scoped_tun_cancel: None,
         };
         let directory = std::env::temp_dir().join(format!("proxy-core-stop-{}", std::process::id()));
         let config = ClashConfig {
@@ -1542,6 +1909,90 @@ while read -r input; do :; done"#,
         assert!(format!("{error:#}").contains("fixture native proxy clear failed"));
         assert!(process_identity(pid)?.is_none());
         assert!(manager.watchdog_handle.is_none());
+        assert!(manager.status.read().core_pid.is_none());
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test"))]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn retained_watchdog_refuses_a_stale_request_then_reaps_the_held_child() -> anyhow::Result<()> {
+        use super::{retained_stop::*, *};
+        use tokio::io::AsyncWriteExt as _;
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "core::manager::tests::proxy_cleanup_fixture_child"])
+            .env("CVS_PROXY_CLEANUP_FIXTURE_CHILD", "1")
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = child.id().context("fixture child PID")?;
+        let identity = process_identity(pid)?.context("fixture child identity")?;
+        let (mut progress_writer, progress_receiver) = tokio::net::unix::pipe::pipe()?;
+        progress_writer.write_all(b"waiting\n").await?;
+        let guard = ChildGuard {
+            child: Some(child),
+            readers: Vec::new(),
+            startup_progress: Some(startup_progress::TrackedProgress::new(progress_receiver)),
+            scoped_tun_cancel: None,
+        };
+        let launch = |desired_generation| LaunchIdentity {
+            owner_key: "isolated-fixture".into(),
+            owner_generation: 5,
+            desired_generation,
+        };
+        let mut manager = CoreManager::new();
+        manager.next_boot_launch = Some(launch(7));
+        {
+            let mut status = manager.status.write();
+            status.started(Some(pid));
+            status.pending_boot_ipc = true;
+        }
+        let reservation = Arc::new(crate::execution::CoreExecutionGuard::acquire()?);
+        manager.start_watchdog(
+            guard,
+            ClashConfig::default(),
+            OwnerIdentity::Unix {
+                uid: unsafe { platform_lib::geteuid() },
+                gid: unsafe { platform_lib::getegid() },
+            },
+            reservation,
+            StartupReadiness::RetainedBoot,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let stale = ExpectedChild {
+            launch: launch(6),
+            pid,
+            process: identity.clone(),
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(stale, deadline).await,
+            Err(ReapError::StaleLaunch)
+        );
+        let replaced = ExpectedChild {
+            launch: launch(7),
+            pid,
+            process: crate::core::process::ProcessIdentity {
+                started_at: identity.started_at + 1,
+                ..identity.clone()
+            },
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(replaced, deadline).await,
+            Err(ReapError::StaleChild)
+        );
+        assert_eq!(process_identity(pid)?, Some(identity.clone()));
+        let expected = ExpectedChild {
+            launch: launch(7),
+            pid,
+            process: identity,
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(expected, deadline).await,
+            Ok(ScopedReap::Reaped)
+        );
+        manager.stop_watchdog(None).await?;
+        assert!(process_identity(pid)?.is_none());
         assert!(manager.status.read().core_pid.is_none());
         Ok(())
     }
@@ -1624,3 +2075,6 @@ mod windows_pipe_tests {
         assert!(!sddl.contains(";;;AU)"));
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(super) mod retained_stop;

@@ -2,6 +2,25 @@ import type { RunState, ServiceInstallOutcome } from './cmds'
 
 export type NativeServiceAction = 'install' | 'reinstall' | 'remove'
 
+export function runtimeReportsActiveTun(config: unknown): boolean {
+  if (typeof config !== 'object' || config === null || !('tun' in config))
+    return false
+  const { tun } = config
+  return (
+    typeof tun === 'object' &&
+    tun !== null &&
+    'enable' in tun &&
+    tun.enable === true
+  )
+}
+
+export function separateTunIntentAndActivity(
+  desired: boolean,
+  observed: boolean,
+) {
+  return { checked: desired, highlighted: observed }
+}
+
 export function nativeTunPresentation(
   platform: string,
   state?: RunState | null,
@@ -36,6 +55,13 @@ export function nativeTunPresentation(
   }
   return {
     canToggle: availability.canToggleTun && activeCore,
+    canTurnOffOffline:
+      platform === 'linux' &&
+      state?.bootCorePhase === 'recovering' &&
+      state.mode === 'NotRunning' &&
+      !state.opInFlight &&
+      typeof state.scopedOfflineTunOffer === 'string' &&
+      state.scopedOfflineTunOffer.length === 64,
     ownedCoreReady:
       availability.canToggleTun && activeCore && state?.mode === 'Service',
     // A recovered service can forward traffic before this app owns a

@@ -340,6 +340,23 @@ pub async fn get_clash_log_snapshot(credentials: &OwnerCredentials) -> Result<Re
     protected_call(Verb::Get, IpcCommand::GetClashLogSnapshot, credentials, None, (), None).await
 }
 
+#[cfg(target_os = "linux")]
+pub async fn scoped_offline_tun_off(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    target: crate::ScopedOfflineTunTarget,
+) -> Result<Response<crate::ScopedOfflineTunOutcome>> {
+    protected_call(
+        Verb::Post,
+        IpcCommand::ScopedOfflineTunOff,
+        credentials,
+        Some(session),
+        target,
+        Some(LIFECYCLE_TIMEOUT),
+    )
+    .await
+}
+
 pub async fn stop_clash(credentials: &OwnerCredentials, session: &OwnerSessionProof) -> Result<Response<()>> {
     protected_call(
         Verb::Delete,

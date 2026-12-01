@@ -20,6 +20,7 @@ pub(super) struct BootCoreObservation {
     pub(super) desired_generation: u64,
     pub(super) phase: BootCorePhase,
     pub(super) tun_verified: bool,
+    pub(super) scoped_off_offer: Option<[u8; 64]>,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -47,6 +48,7 @@ fn classify_boot(status: &ServiceStatusSnapshot) -> Option<BootCoreObservation> 
         desired_generation: status.desired_generation,
         phase,
         tun_verified: false,
+        scoped_off_offer: None,
     })
 }
 
@@ -62,6 +64,61 @@ async fn read_owned_status() -> anyhow::Result<ServiceStatusSnapshot> {
     response
         .data
         .ok_or_else(|| anyhow::anyhow!("service did not return owner status"))
+}
+
+#[cfg(target_os = "linux")]
+async fn saved_scoped_off_session(
+    status: &ServiceStatusSnapshot,
+) -> anyhow::Result<(
+    clash_verge_service_ipc::OwnerCredentials,
+    clash_verge_service_ipc::OwnerSessionProof,
+)> {
+    anyhow::ensure!(
+        status.scoped_offline_tun_offer.is_some(),
+        "No qualified pending TUN offer; retry after the controller is ready"
+    );
+    let credentials = super::owner_identity::current_owner_credentials()?;
+    let for_load = credentials.clone();
+    let saved = tokio::task::spawn_blocking(move || clash_verge_service_ipc::load_linux_session_proof(&for_load))
+        .await??
+        .ok_or_else(|| anyhow::anyhow!("The retained service session could not be authenticated"))?;
+    anyhow::ensure!(
+        Some(saved.proof().generation) == status.active_generation,
+        "The retained service session changed"
+    );
+    Ok((credentials, saved.proof().clone()))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn require_clicked_offer(status: &ServiceStatusSnapshot, expected: &str) -> anyhow::Result<String> {
+    let recovering = classify_boot(status).is_some_and(|state| state.phase == BootCorePhase::Recovering);
+    anyhow::ensure!(
+        recovering && status.scoped_offline_tun_offer.as_deref() == Some(expected),
+        "The pending TUN offer changed; inspect the current service state and retry"
+    );
+    Ok(expected.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn disable_qualified_pending_tun(expected_offer: &str) -> anyhow::Result<()> {
+    use clash_verge_service_ipc::{ScopedOfflineTunOutcome, ScopedOfflineTunTarget};
+    let status = read_owned_status().await?;
+    let (credentials, session) = saved_scoped_off_session(&status).await?;
+    let offer = require_clicked_offer(&status, expected_offer)?;
+    let response =
+        clash_verge_service_ipc::scoped_offline_tun_off(&credentials, &session, ScopedOfflineTunTarget { offer })
+            .await?;
+    anyhow::ensure!(
+        response.code == 0,
+        "Offline TUN OFF was not applied; retry after checking the current service state"
+    );
+    match response.data {
+        Some(ScopedOfflineTunOutcome::Applied) => Ok(()),
+        Some(ScopedOfflineTunOutcome::RetryWithReadyController) => {
+            anyhow::bail!("The network returned before TUN could be turned off. Retry once the controller is ready.")
+        }
+        None => anyhow::bail!("The service did not confirm TUN OFF"),
+    }
 }
 
 // This client has no write API at its call sites and cannot fall back to the
@@ -133,19 +190,21 @@ pub(crate) async fn observe_before_auto_start() -> bool {
     let Some(epoch) = RUN_STATE.boot_observation_epoch() else {
         return true;
     };
-    publish_boot_status(epoch, read_owned_status().await.ok().as_ref()) != BootObservationAdmission::Absent
+    let status = read_owned_status().await.ok();
+    honor_authoritative_service_off(status.as_ref()).await != ScopedOffBoot::NotObserved
+        || publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) async fn observe_at_desktop_boot() -> bool {
+pub(crate) async fn observe_at_desktop_boot() -> (bool, bool) {
     use super::runstate::{BootObservationAdmission, RUN_STATE};
     use std::time::Duration;
 
     if !super::service::privileged_service_supported() {
-        return false;
+        return (false, false);
     }
     let Some(epoch) = RUN_STATE.boot_observation_epoch() else {
-        return true;
+        return (true, false);
     };
     let initial = read_owned_status().await;
     let status = if initial.is_err()
@@ -162,7 +221,15 @@ pub(crate) async fn observe_at_desktop_boot() -> bool {
     } else {
         initial.ok()
     };
-    publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent
+    let scoped_off = honor_authoritative_service_off(status.as_ref()).await;
+    if scoped_off != ScopedOffBoot::NotObserved {
+        (true, scoped_off == ScopedOffBoot::LocalSavePending)
+    } else {
+        (
+            publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent,
+            false,
+        )
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -184,6 +251,48 @@ where
     })
     .await
     .ok()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn service_off_controls_boot(status: &ServiceStatusSnapshot) -> bool {
+    status.is_active
+        && status.active_generation.is_some()
+        && !status.desired_core_should_be_running
+        && status.scoped_offline_tun_disabled == Some(true)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
+enum ScopedOffBoot {
+    NotObserved,
+    Suppress,
+    LocalSavePending,
+}
+
+#[cfg(target_os = "linux")]
+async fn honor_authoritative_service_off(status: Option<&ServiceStatusSnapshot>) -> ScopedOffBoot {
+    let Some(status) = status.filter(|status| service_off_controls_boot(status)) else {
+        return ScopedOffBoot::NotObserved;
+    };
+    let Ok(_config) = crate::config::Config::try_lock_config_write() else {
+        return ScopedOffBoot::Suppress;
+    };
+    // Explicit newer intent wins; an unreadable status does not authorize
+    // the automatic startup we are currently deciding whether to suppress.
+    if !read_owned_status().await.is_ok_and(|fresh| {
+        service_off_controls_boot(&fresh)
+            && fresh.active_generation == status.active_generation
+            && fresh.desired_generation == status.desired_generation
+    }) {
+        return ScopedOffBoot::Suppress;
+    }
+    if crate::config::Config::verge().await.latest_arc().enable_tun_mode == Some(true)
+        && let Err(error) = crate::config::Config::disable_tun_and_persist().await
+    {
+        tracing::warn!(%error, "Service TUN is OFF; local preference sync still pending");
+        return ScopedOffBoot::LocalSavePending;
+    }
+    ScopedOffBoot::Suppress
 }
 
 #[cfg(target_os = "linux")]
@@ -253,11 +362,19 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             RUN_STATE.clear_boot_tun_verification(epoch, observed);
             continue;
         };
+        if service_off_controls_boot(&status)
+            && status.active_generation == Some(observed.generation)
+            && observed.desired_generation.checked_add(1) == Some(status.desired_generation)
+        {
+            RUN_STATE.retire_boot_observation_after_scoped_off(epoch, observed);
+            break;
+        }
         let mut sample = classify_boot(&status)
             .filter(|sample| sample.same_lease(observed))
             .unwrap_or(BootCoreObservation {
                 phase: BootCorePhase::Unavailable,
                 tun_verified: false,
+                scoped_off_offer: None,
                 ..observed
             });
         if sample.phase == BootCorePhase::RecoveredUnmanaged
@@ -265,6 +382,15 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
         {
             sample.tun_verified = verify_running_tun(client, &status).await;
         }
+        sample.scoped_off_offer =
+            if sample.phase == BootCorePhase::Recovering && saved_scoped_off_session(&status).await.is_ok() {
+                status
+                    .scoped_offline_tun_offer
+                    .as_deref()
+                    .and_then(|offer| offer.as_bytes().try_into().ok())
+            } else {
+                None
+            };
         RUN_STATE.publish_boot_observation_update(epoch, sample);
         // Reattachment is about the existing owner/child, not whether that
         // child has TUN active. The dedicated proof and /version still gate it.
@@ -303,6 +429,7 @@ fn only_existing_owner_leases_suppress_automatic_start() -> anyhow::Result<()> {
         desired_generation: 4,
         phase: BootCorePhase::Recovering,
         tun_verified: false,
+        scoped_off_offer: None,
     });
     assert_eq!(classify_boot(&status), waiting);
     status.service_state = ServiceLifecycleState::Running;
@@ -318,6 +445,7 @@ fn only_existing_owner_leases_suppress_automatic_start() -> anyhow::Result<()> {
             desired_generation: 4,
             phase: BootCorePhase::RecoveredUnmanaged,
             tun_verified: false,
+            scoped_off_offer: None,
         })
     );
     status.desired_generation = 5;
@@ -361,5 +489,47 @@ async fn registered_service_socket_may_appear_after_the_first_probe() -> anyhow:
         result.as_ref().and_then(classify_boot).map(|status| status.phase),
         Some(BootCorePhase::Recovering)
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_offline_hint_and_authority_never_follow_replacement_status() -> anyhow::Result<()> {
+    let mut status: ServiceStatusSnapshot = serde_json::from_value(serde_json::json!({
+        "is_active": true, "active_generation": 7, "service_state": "RecoveringCore",
+        "core_pid": 123, "core_started_at": 1, "last_core_exit_reason": null,
+        "restart_count": 0, "last_recovery_at": null, "desired_core_should_be_running": true,
+        "desired_generation": 4, "desired_updated_at": 0
+    }))?;
+    let old_offer = "a".repeat(64);
+    let new_offer = "b".repeat(64);
+    assert!(
+        require_clicked_offer(&status, &old_offer).is_err(),
+        "legacy helper cannot be used"
+    );
+    status.scoped_offline_tun_offer = Some(new_offer.clone());
+    assert!(
+        require_clicked_offer(&status, &old_offer).is_err(),
+        "stale click cannot adopt replacement"
+    );
+    assert_eq!(require_clicked_offer(&status, &new_offer)?, new_offer);
+    status.service_state = ServiceLifecycleState::Running;
+    assert!(
+        require_clicked_offer(&status, &new_offer).is_err(),
+        "ready controller path is explicit"
+    );
+    assert!(!service_off_controls_boot(&status));
+    status.desired_core_should_be_running = false;
+    assert!(
+        !service_off_controls_boot(&status),
+        "generic stop differs from typed OFF"
+    );
+    status.scoped_offline_tun_disabled = Some(true);
+    assert!(
+        service_off_controls_boot(&status),
+        "typed durable service OFF overrides stale local ON"
+    );
+    status.is_active = false;
+    assert!(!service_off_controls_boot(&status));
     Ok(())
 }

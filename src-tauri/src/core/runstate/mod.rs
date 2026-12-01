@@ -232,6 +232,7 @@ impl<E: RunStateEnv> RunStateStore<E> {
             super::boot_observation::BootCoreObservation {
                 phase,
                 tun_verified: false,
+                scoped_off_offer: None,
                 ..expected
             },
         );
@@ -263,15 +264,40 @@ impl<E: RunStateEnv> RunStateStore<E> {
     ) {
         if let Some(sample) = self
             .boot_observation(epoch)
-            .filter(|sample| sample.same_lease(expected) && sample.tun_verified)
+            .filter(|sample| sample.same_lease(expected) && (sample.tun_verified || sample.scoped_off_offer.is_some()))
         {
             self.publish_boot_observation_update(
                 epoch,
                 super::boot_observation::BootCoreObservation {
                     tun_verified: false,
+                    scoped_off_offer: None,
                     ..sample
                 },
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn retire_boot_observation_after_scoped_off(
+        &self,
+        epoch: u64,
+        expected: super::boot_observation::BootCoreObservation,
+    ) {
+        let changed = {
+            let mut slot = self.boot_observation.lock();
+            if slot.epoch == epoch
+                && slot.mutations == 0
+                && slot.sample.is_some_and(|current| current.same_lease(expected))
+            {
+                slot.sample = None;
+                slot.epoch = slot.epoch.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.announce();
         }
     }
 
@@ -689,6 +715,9 @@ impl<E: RunStateEnv> RunStateStore<E> {
             core_connection_generation: runtime.ready_generation,
             boot_core_phase: boot_sample.map(|sample| sample.phase),
             service_tun_observed: boot_sample.is_some_and(|sample| sample.tun_verified),
+            scoped_offline_tun_offer: boot_sample
+                .filter(|sample| sample.phase == super::boot_observation::BootCorePhase::Recovering)
+                .and_then(|sample| sample.scoped_off_offer),
             is_admin: self.env.is_elevated(),
             op_in_flight: self.operation_running.load(Ordering::Acquire),
         }
@@ -750,6 +779,7 @@ mod tests {
             desired_generation: 6,
             phase: BootCorePhase::Recovering,
             tun_verified: false,
+            scoped_off_offer: None,
         };
         let epoch = store.boot_observation_epoch().expect("idle observation");
         assert_eq!(
@@ -779,6 +809,7 @@ mod tests {
             BootCoreObservation {
                 phase: BootCorePhase::RecoveredUnmanaged,
                 tun_verified: true,
+                scoped_off_offer: None,
                 ..sample
             },
         );
@@ -852,6 +883,7 @@ mod tests {
             desired_generation: 6,
             phase: BootCorePhase::Recovering,
             tun_verified: false,
+            scoped_off_offer: None,
         };
         let pre_start = store.boot_observation_epoch().expect("idle before Start");
         {
@@ -918,6 +950,7 @@ mod tests {
             desired_generation: 2,
             phase: BootCorePhase::Recovering,
             tun_verified: false,
+            scoped_off_offer: None,
         };
         let epoch = store.boot_observation_epoch().expect("idle before observation");
         assert_eq!(
@@ -952,6 +985,7 @@ mod tests {
             desired_generation: 4,
             phase: BootCorePhase::Recovering,
             tun_verified: false,
+            scoped_off_offer: None,
         };
         let idle = store.boot_observation_epoch().expect("idle observation");
         assert_eq!(

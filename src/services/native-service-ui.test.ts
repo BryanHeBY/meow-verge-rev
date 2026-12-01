@@ -5,6 +5,8 @@ import {
   nativeServiceAvailability,
   nativeTunPresentation,
   runNativeServiceAction,
+  runtimeReportsActiveTun,
+  separateTunIntentAndActivity,
 } from './native-service-ui'
 
 const state = (
@@ -120,6 +122,7 @@ describe('native Linux Service controls', () => {
       }),
     ).toEqual({
       canToggle: true,
+      canTurnOffOffline: false,
       ownedCoreReady: true,
       observedServiceTunActive: false,
       status: null,
@@ -283,4 +286,50 @@ describe('native Linux Service controls', () => {
     expect(enableTun).toHaveBeenCalledOnce()
     expect(ops.restart).not.toHaveBeenCalled()
   })
+})
+
+describe('offline TUN OFF offer', () => {
+  it('enables only OFF for qualified Linux recovery without claiming readiness', () => {
+    const pending = state('ready', {
+      mode: 'NotRunning',
+      bootCorePhase: 'recovering',
+      scopedOfflineTunOffer: 'a'.repeat(64),
+    })
+    expect(nativeTunPresentation('linux', pending)).toMatchObject({
+      canTurnOffOffline: true,
+      canToggle: false,
+      ownedCoreReady: false,
+      observedServiceTunActive: false,
+    })
+    for (const patch of [
+      { scopedOfflineTunOffer: undefined },
+      { opInFlight: true },
+      { bootCorePhase: 'recoveredUnmanaged' as const },
+    ]) {
+      expect(
+        nativeTunPresentation('linux', { ...pending, ...patch })
+          .canTurnOffOffline,
+      ).toBe(false)
+    }
+    expect(nativeTunPresentation('win32', pending).canTurnOffOffline).toBe(
+      false,
+    )
+  })
+})
+
+it('keeps requested and runtime-observed TUN state independent in either mismatch', () => {
+  expect(
+    separateTunIntentAndActivity(
+      false,
+      runtimeReportsActiveTun({ tun: { enable: true } }),
+    ),
+  ).toEqual({ checked: false, highlighted: true })
+  expect(
+    separateTunIntentAndActivity(
+      true,
+      runtimeReportsActiveTun({ tun: { enable: false } }),
+    ),
+  ).toEqual({ checked: true, highlighted: false })
+  expect(runtimeReportsActiveTun({})).toBe(false)
+  expect(runtimeReportsActiveTun({ tun: { enable: 'true' } })).toBe(false)
 })

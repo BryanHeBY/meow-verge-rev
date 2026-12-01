@@ -19,6 +19,7 @@ pub(super) struct BootRestore {
     generation: u64,
     config: ClashConfig,
     cancelled: watch::Sender<bool>,
+    settled: watch::Sender<bool>,
 }
 
 static PENDING: Mutex<Option<Arc<BootRestore>>> = Mutex::new(None);
@@ -28,7 +29,7 @@ pub(super) async fn arm() -> Result<Option<Arc<BootRestore>>> {
         return Ok(None);
     };
     let state = load_owner_desired_state(&active.owner_key).await?;
-    if !state.core_should_be_running {
+    if !state.boot_rearm_allowed() {
         return Ok(None);
     }
     let Some(mut config) = state.last_clash_config else {
@@ -42,6 +43,7 @@ pub(super) async fn arm() -> Result<Option<Arc<BootRestore>>> {
         generation: state.generation,
         config,
         cancelled: watch::channel(false).0,
+        settled: watch::channel(false).0,
     });
     *PENDING.lock() = Some(pending.clone());
     set_core_lifecycle_state(ServiceLifecycleState::RecoveringCore);
@@ -70,6 +72,35 @@ pub(super) fn cancel(expected: Option<&ActiveOwnerState>) {
     }
 }
 
+/// Captures only the formerly authorized owner and exact desired generation.
+/// Its completion covers launch admission, not whether a retained child was reaped.
+pub(super) fn cancel_launch_for_intent(
+    owner: &ActiveOwnerState,
+    desired_generation: u64,
+) -> Option<watch::Receiver<bool>> {
+    let pending = PENDING.lock();
+    let launch = pending.as_ref()?;
+    if !same_owner(owner, &launch.active) || desired_generation != launch.generation {
+        return None;
+    }
+    let completion = launch.settled.subscribe();
+    launch.cancelled.send_replace(true);
+    Some(completion)
+}
+
+/// Await outside the owner lifecycle lock: a cancelling boot task can already
+/// be queued for that lock and needs to recheck the fence before it finishes.
+pub(super) async fn await_cancelled_launch(
+    mut completion: watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    tokio::time::timeout_at(deadline, completion.wait_for(|settled| *settled))
+        .await
+        .context("timed out waiting for the boot launch to settle")?
+        .context("boot launch ended before reporting settlement")?;
+    Ok(())
+}
+
 impl BootRestore {
     async fn still_desired(&self) -> Result<bool> {
         if *self.cancelled.borrow() || ensure_owner_read_fence(Some(&self.active)).await.is_err() {
@@ -77,7 +108,7 @@ impl BootRestore {
         }
         let state = load_owner_desired_state(&self.active.owner_key).await?;
         Ok(desired_generation_is_current(
-            state.core_should_be_running,
+            state.boot_rearm_allowed(),
             state.generation,
             self.generation,
         ))
@@ -95,6 +126,9 @@ impl BootRestore {
                 warn!("Boot core restore failed: {error:#}");
             }
         }
+        // PENDING must not go from matching to absent until the same launch
+        // can no longer start or publish. This send also wakes existing tickets.
+        self.settled.send_replace(true);
     }
 
     async fn recover(&self) -> Result<()> {
@@ -133,7 +167,7 @@ impl BootRestore {
             refresh_boot_digest(&mut config.core_config.expected_core_sha256, digest)?;
             let mut manager = CORE_MANAGER.lock().await;
             let result = manager
-                .start_boot_core(config, self.active.identity.clone(), &mut cancelled)
+                .start_boot_core(config, &self.active, self.generation, &mut cancelled)
                 .await;
             drop(manager);
             match result {
@@ -243,6 +277,63 @@ mod tests {
         refresh_boot_digest, retryable_initial_exit, supported_persisted_path, unconsumed_route_hint,
     };
     use std::path::Path;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cancelling_intent_cannot_touch_a_different_lease_or_generation() -> anyhow::Result<()> {
+        let active = super::ActiveOwnerState {
+            owner_key: "boot-intent-regression".into(),
+            identity: crate::OwnerIdentity::Unix { uid: 10, gid: 20 },
+            app_data_root: "/synthetic".into(),
+            generation: 12,
+            session_token_hash: "synthetic-fixture".into(),
+            start_request_hash: None,
+            start_proxy_outcome: None,
+        };
+        let launch = std::sync::Arc::new(super::BootRestore {
+            active: active.clone(),
+            generation: 7,
+            config: crate::ClashConfig::default(),
+            cancelled: tokio::sync::watch::channel(false).0,
+            settled: tokio::sync::watch::channel(false).0,
+        });
+        {
+            let mut pending = super::PENDING.lock();
+            anyhow::ensure!(pending.is_none(), "unexpected concurrent boot fixture");
+            *pending = Some(launch.clone());
+        }
+        let mut other = active.clone();
+        other.generation += 1;
+        let wrong_owner = super::cancel_launch_for_intent(&other, 7);
+        let wrong_intent = super::cancel_launch_for_intent(&active, 8);
+        let still_running = !*launch.cancelled.borrow();
+        let ticket = super::cancel_launch_for_intent(&active, 7);
+        // Restore the isolated global fixture before any assertion or await.
+        super::PENDING.lock().take();
+        assert!(wrong_owner.is_none());
+        assert!(wrong_intent.is_none());
+        assert!(still_running);
+        assert!(*launch.cancelled.borrow());
+        let ticket = ticket.expect("exact cancellation yields a settlement ticket");
+        let soon = tokio::time::Instant::now();
+        assert!(super::await_cancelled_launch(ticket.clone(), soon).await.is_err());
+        // Delayed completion and receiver creation may race. The same ticket
+        // identifies the old launch; a later request cannot satisfy it.
+        launch.settled.send_replace(true);
+        super::await_cancelled_launch(ticket, soon + std::time::Duration::from_secs(1)).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn durable_new_intent_fences_preexisting_boot_attempt_even_when_enabled_again() {
+        let boot_generation = 7;
+        assert!(desired_generation_is_current(true, 7, boot_generation));
+        // OFF then ON may leave the final requested state enabled, but the old
+        // attempt must still not publish a child with the superseded config.
+        assert!(!desired_generation_is_current(false, 8, boot_generation));
+        assert!(!desired_generation_is_current(true, 9, boot_generation));
+        assert!(desired_generation_is_current(true, 9, 9));
+    }
 
     #[test]
     fn boot_refresh_adopts_only_the_matching_verified_package_identity() {

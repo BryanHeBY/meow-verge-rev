@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(super) mod offline_intent;
+
 use crate::core::auth::{
     AuthenticatedOwner, ServiceError, authenticate_owner, hash_session_token, ipc_request_context_to_auth_context,
 };
@@ -869,6 +872,44 @@ async fn start_core_request(ctx: kode_bridge::RequestContext, verified: bool) ->
     .await
 }
 
+fn scoped_offline_tun_route_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::held_core::HeldCore::scoped_tun_off_package_is_qualified()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn installed_protocol_info() -> ProtocolInfo {
+    let mut info = ProtocolInfo::current();
+    if !scoped_offline_tun_route_supported() {
+        info.protocol.revision = info
+            .protocol
+            .revision
+            .min(crate::MIN_SERVICE_REVISION_FOR_SCOPED_OFFLINE_TUN - 1);
+    }
+    info
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn scoped_offline_route_and_advertised_revision_require_package_qualification() -> anyhow::Result<()> {
+    let router = create_ipc_router()?;
+    let has_route = router
+        .find_handler_and_params(&http::Method::POST, IpcCommand::ScopedOfflineTunOff.as_ref())
+        .is_some();
+    let stamped = option_env!("MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256")
+        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(has_route, stamped);
+    assert_eq!(installed_protocol_info().supports_scoped_offline_tun_off(), stamped);
+    assert!(installed_protocol_info().supports_recovered_session());
+    assert!(installed_protocol_info().supports_verified_core_launch());
+    Ok(())
+}
+
 fn create_ipc_router() -> Result<Router> {
     let router = Router::new()
         .get(IpcCommand::Magic.as_ref(), |ctx| async move {
@@ -878,7 +919,7 @@ fn create_ipc_router() -> Result<Router> {
         })
         .get(IpcCommand::GetVersion.as_ref(), |ctx| async move {
             ipc_request_context_to_auth_context(&ctx)?;
-            ok_json(ProtocolInfo::current())
+            ok_json(installed_protocol_info())
         })
         .post(IpcCommand::InspectInstallation.as_ref(), |ctx| async move {
             ipc_request_context_to_auth_context(&ctx)?;
@@ -1107,6 +1148,16 @@ fn create_ipc_router() -> Result<Router> {
             Err(_) => service_unavailable("Recovered core verification timed out"),
         }
     });
+
+    #[cfg(target_os = "linux")]
+    let router = if scoped_offline_tun_route_supported() {
+        router.post(
+            IpcCommand::ScopedOfflineTunOff.as_ref(),
+            offline_intent::handle_qualified_off,
+        )
+    } else {
+        router
+    };
 
     Ok(router)
 }

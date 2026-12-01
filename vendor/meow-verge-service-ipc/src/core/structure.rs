@@ -73,6 +73,11 @@ impl ProtocolInfo {
             && self.protocol.revision >= crate::MIN_SERVICE_REVISION_FOR_VERIFIED_CORE_LAUNCH
     }
 
+    pub const fn supports_scoped_offline_tun_off(&self) -> bool {
+        self.protocol.epoch == ProtocolVersion::current().epoch
+            && self.protocol.revision >= crate::MIN_SERVICE_REVISION_FOR_SCOPED_OFFLINE_TUN
+    }
+
     /// Whether this service supports in-place runtime staging.
     /// Unlike `supports_client`, this is a capability gate rather than a compatibility gate.
     pub const fn supports_runtime_staging(&self) -> bool {
@@ -114,6 +119,26 @@ pub struct AuthenticatedRequest<T> {
 pub struct OwnerSessionProof {
     pub generation: u64,
     pub token: String,
+}
+
+/// A TUN-only request can never target another generation or a recycled PID.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedOfflineTunTarget {
+    pub offer: String,
+}
+
+impl ScopedOfflineTunTarget {
+    pub fn validate(&self) -> bool {
+        self.offer.len() == 64 && self.offer.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedOfflineTunOutcome {
+    Applied,
+    RetryWithReadyController,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,6 +372,10 @@ pub struct ServiceStatusSnapshot {
     pub desired_updated_at: u64,
     #[serde(default)]
     pub desired_persistence_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_offline_tun_offer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_offline_tun_disabled: Option<bool>,
 }
 
 #[cfg(feature = "response")]

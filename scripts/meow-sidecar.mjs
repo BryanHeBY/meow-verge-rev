@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { constants } from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -36,6 +37,29 @@ export function rustHost() {
 
 function readGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+const qualifiedScopedTunRevisions = new Set([
+  '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
+])
+
+/** Trusted helper build input, not a user/runtime capability override. */
+export async function scopedTunPackageEnv({ revision, sidecar, env = process.env }) {
+  const result = { ...env }
+  delete result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
+  if (!qualifiedScopedTunRevisions.has(revision)) return result
+  const file = await fsp.open(sidecar, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    if (!(await file.stat()).isFile()) throw new Error('The qualified Meow package asset is not a regular file')
+    const digest = createHash('sha256')
+    for await (const chunk of file.createReadStream({ autoClose: false })) {
+      digest.update(chunk)
+    }
+    result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 = digest.digest('hex')
+    return result
+  } finally {
+    await file.close()
+  }
 }
 
 export async function verifyMeowSource(root) {

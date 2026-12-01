@@ -26,6 +26,35 @@ pub struct DesiredState {
     pub updated_at: u64,
     #[serde(default)]
     pub persistence_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_scoped_tun_off: Option<PendingScopedTunOff>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    applied_scoped_tun_off_owner: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PendingScopedTunOff {
+    owner_generation: u64,
+    desired_generation: u64,
+    pid: u32,
+    started_at: u64,
+    executable_inode: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl DesiredState {
+    pub(super) fn boot_rearm_allowed(&self) -> bool {
+        self.core_should_be_running && self.pending_scoped_tun_off.is_none()
+    }
+    pub(super) fn scoped_tun_off_is_authoritative(&self, active: &ActiveOwnerState) -> bool {
+        !self.core_should_be_running
+            && self.pending_scoped_tun_off.is_none()
+            && self.persistence_error.is_none()
+            && self.applied_scoped_tun_off_owner == Some(active.generation)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +125,12 @@ pub async fn load_owner_desired_state(owner_key: &str) -> Result<DesiredState> {
 pub async fn persist_owner_core_started(owner: &AuthenticatedOwner, config: &ClashConfig) -> Result<DesiredState> {
     update_owner_desired_state(&owner.key, |state| {
         state.core_should_be_running = true;
+        #[cfg(target_os = "linux")]
+        {
+            // An explicit new start supersedes the old scoped attempt.
+            state.pending_scoped_tun_off = None;
+            state.applied_scoped_tun_off_owner = None;
+        }
         state.last_clash_config = Some(config.clone());
         state.last_writer_config = Some(config.log_config.clone());
     })
@@ -109,6 +144,11 @@ pub async fn persist_owner_core_stopped(owner: &AuthenticatedOwner) -> Result<De
 pub async fn persist_owner_core_stopped_by_key(owner_key: &str) -> Result<DesiredState> {
     update_owner_desired_state(owner_key, |state| {
         state.core_should_be_running = false;
+        #[cfg(target_os = "linux")]
+        {
+            state.pending_scoped_tun_off = None;
+            state.applied_scoped_tun_off_owner = None;
+        }
     })
     .await
 }
@@ -254,6 +294,13 @@ pub async fn restore_desired_state() -> Result<()> {
         return Ok(());
     }
 
+    #[cfg(target_os = "linux")]
+    if !state.boot_rearm_allowed() {
+        // An interrupted OFF cannot be acknowledged after a restart, but
+        // it also must not automatically start a replacement child.
+        return Ok(());
+    }
+
     let Some(mut config) = state.last_clash_config else {
         let proxy_result = CORE_MANAGER.lock().await.proxy_scope().finish().await;
         persist_owner_core_stopped_by_key(&active_owner.owner_key).await?;
@@ -370,6 +417,187 @@ async fn update_owner_desired_state(owner_key: &str, update: impl FnOnce(&mut De
     }
     *LIVE_DESIRED_STATE.write() = Some((owner_key.to_owned(), state.clone()));
     Ok(state)
+}
+
+/// Records a boot inhibit for the authenticated owner without changing the owner lease.
+/// The IPC transaction must hold the owner lifecycle lock and settle the old launch
+/// before calling this function. An error is not an applied acknowledgement.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the staged offline intent transaction, not exposed over IPC yet"
+    )
+)]
+pub(super) async fn persist_boot_inhibit(active: &ActiveOwnerState, expected_generation: u64) -> Result<DesiredState> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let path = service_paths()?.for_owner_key(&active.owner_key).desired_state_path();
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    anyhow::ensure!(
+        state.generation == expected_generation,
+        "boot desired generation changed"
+    );
+    anyhow::ensure!(state.core_should_be_running, "no saved core boot intent is active");
+    anyhow::ensure!(state.persistence_error.is_none(), "existing boot intent is not durable");
+    state.generation = state
+        .generation
+        .checked_add(1)
+        .context("boot desired generation exhausted")?;
+    state.core_should_be_running = false;
+    state.updated_at = unix_timestamp_secs();
+    write_json_atomic(&path, &state).await?;
+    let directory = path.parent().context("boot desired state has no parent directory")?;
+    // The file contents are synced by write_json_atomic; the rename also has
+    // to survive a crash before the caller can acknowledge the inhibit.
+    // In particular, a sync error after rename still means no acknowledgement;
+    // the settled old attempt must not be rearmed while commit is uncertain.
+    tokio::fs::File::open(directory).await?.sync_all().await?;
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), state.clone()));
+    Ok(state)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+fn marker_from_target(target: &crate::core::manager::retained_stop::ExpectedChild) -> Result<PendingScopedTunOff> {
+    Ok(PendingScopedTunOff {
+        owner_generation: target.launch.owner_generation,
+        desired_generation: target.launch.desired_generation,
+        pid: target.pid,
+        started_at: target.process.started_at,
+        executable_inode: target.process.executable_inode.context("owned child inode required")?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScopedPersistenceFault {
+    None,
+    #[cfg(test)]
+    BeforeWrite,
+    #[cfg(test)]
+    BeforeDirectorySync,
+}
+
+// Lifecycle lock must be held by the authenticated service transaction.
+// Storage independently checks the same active owner plus durable generation.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn stage_scoped_tun_off(
+    active: &ActiveOwnerState,
+    target: &crate::core::manager::retained_stop::ExpectedChild,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let marker = marker_from_target(target)?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    anyhow::ensure!(
+        target.launch.owner_key == active.owner_key
+            && state.boot_rearm_allowed()
+            && state.persistence_error.is_none()
+            && marker.owner_generation == active.generation
+            && marker.desired_generation == state.generation
+            && marker.pid != 0
+            && marker.started_at != 0
+            && marker.executable_inode.1 != 0,
+        "scoped TUN OFF admission no longer matches durable intent"
+    );
+    state.pending_scoped_tun_off = Some(marker);
+    persist_scoped_tun_off_state(active, state, fault).await
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn complete_scoped_tun_off(
+    active: &ActiveOwnerState,
+    receipt: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunOffReceipt,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    let marker = marker_from_target(receipt.target())?;
+    anyhow::ensure!(
+        receipt.target().launch.owner_key == active.owner_key
+            && state.pending_scoped_tun_off.as_ref() == Some(&marker)
+            && state.generation == marker.desired_generation
+            && active.generation == marker.owner_generation,
+        "scoped TUN OFF receipt is missing or stale"
+    );
+    state.generation = state
+        .generation
+        .checked_add(1)
+        .context("boot desired generation exhausted")?;
+    state.core_should_be_running = false;
+    state.pending_scoped_tun_off = None;
+    state.applied_scoped_tun_off_owner = Some(active.generation);
+    state.persistence_error = None;
+    persist_scoped_tun_off_state(active, state, fault).await
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn reconcile_scoped_route_won(
+    active: &ActiveOwnerState,
+    proof: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunRouteWon,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    let target = proof.target();
+    let marker = marker_from_target(target)?;
+    anyhow::ensure!(
+        target.launch.owner_key == active.owner_key
+            && active.generation == marker.owner_generation
+            && state.generation == marker.desired_generation
+            && state.core_should_be_running
+            && state.pending_scoped_tun_off.as_ref() == Some(&marker),
+        "route-won proof is missing or stale"
+    );
+    // Clear only our exact transient fence; the existing desired ON intent
+    // and generation remain unchanged. Do not disturb live ownership.
+    state.pending_scoped_tun_off = None;
+    state.persistence_error = None;
+    persist_scoped_tun_off_state(active, state, fault).await
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+async fn persist_scoped_tun_off_state(
+    active: &ActiveOwnerState,
+    mut state: DesiredState,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
+    let path = service_paths()?.for_owner_key(&active.owner_key).desired_state_path();
+    state.updated_at = unix_timestamp_secs();
+    // Also fence this process if rename succeeds but the directory sync
+    // fails. Durability failure must never authorize a command or report OFF.
+    let mut fail_closed = load_owner_desired_state(&active.owner_key).await?;
+    if fail_closed.pending_scoped_tun_off.is_none() {
+        fail_closed.pending_scoped_tun_off = state.pending_scoped_tun_off.clone();
+    }
+    fail_closed.persistence_error = Some("Scoped TUN OFF durability uncertain".into());
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), fail_closed));
+    #[cfg(not(test))]
+    let ScopedPersistenceFault::None = fault;
+    #[cfg(test)]
+    anyhow::ensure!(fault != ScopedPersistenceFault::BeforeWrite, "injected pre-write error");
+    write_json_atomic(&path, &state).await?;
+    #[cfg(test)]
+    anyhow::ensure!(
+        fault != ScopedPersistenceFault::BeforeDirectorySync,
+        "injected post-rename error"
+    );
+    tokio::fs::File::open(path.parent().context("desired state has no parent directory")?)
+        .await?
+        .sync_all()
+        .await?;
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), state));
+    Ok(())
 }
 
 // Desired state is best-effort; authorization state remains strict.
@@ -508,6 +736,230 @@ fn unix_timestamp_secs() -> u64 {
 #[cfg(test)]
 mod owner_tests {
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn scoped_tun_off_crash_fence_and_matching_receipt() -> anyhow::Result<()> {
+        exercise_scoped_tun_off_crash_fence(None).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "requires throwaway native Linux network namespace and exact core binary"]
+    async fn native_scoped_tun_off_owned_child_and_durable_state() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use std::{fs, os::unix::fs::MetadataExt as _, path::PathBuf};
+        let outer: u64 = std::env::var("MVR_SCOPED_TUN_OUTER_NETNS")?.parse()?;
+        anyhow::ensure!(
+            fs::metadata("/proc/self/ns/net")?.ino() != outer,
+            "refusing to run in outer network namespace"
+        );
+        let core = PathBuf::from(std::env::var_os("MVR_SCOPED_TUN_NATIVE_CORE").context("missing exact core path")?)
+            .canonicalize()?;
+        let fixture =
+            PathBuf::from(std::env::var_os("MVR_SCOPED_TUN_WORK").context("missing isolated fixture directory")?)
+                .canonicalize()?;
+        let config = fixture.join("config.yaml");
+        let socket = fixture.join("controller.sock");
+        std::fs::write(
+            &config,
+            "log-level: info\nmode: direct\ndns:\n  enable: false\ntun:\n  enable: true\n  device: meow-wait\n  auto-route: global\n  dns-hijack: []\nrules:\n  - MATCH,DIRECT\n",
+        )?;
+        let mut cmd = tokio::process::Command::new(core);
+        cmd.arg("-d")
+            .arg(&fixture)
+            .arg("-f")
+            .arg(config)
+            .arg("--ext-ctl-unix")
+            .arg(&socket)
+            .arg("--wait-for-physical-route");
+        exercise_scoped_tun_off_crash_fence(Some(cmd)).await?;
+        anyhow::ensure!(!socket.exists(), "cancelled child opened controller IPC");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn route_won_clears_only_its_pending_marker_and_preserves_desired_on() -> anyhow::Result<()> {
+        use super::*;
+        use crate::core::manager::{
+            retained_stop::LaunchIdentity, startup_progress::tests::acquire_route_won_with_fixture,
+        };
+        use ScopedPersistenceFault::*;
+        let owner = test_owner(91_504);
+        let token = "75".repeat(32);
+        let active = commit_active_owner_session(&owner, &token).await?;
+        let session = crate::OwnerSessionProof {
+            generation: active.generation,
+            token,
+        };
+        use crate::core::server::offline_intent::reconcile_authenticated_route_won;
+        let path = service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        write_json_atomic(
+            &path,
+            &DesiredState {
+                core_should_be_running: true,
+                generation: 19,
+                ..DesiredState::default()
+            },
+        )
+        .await?;
+        let launch = LaunchIdentity {
+            owner_key: owner.key.clone(),
+            owner_generation: active.generation,
+            desired_generation: 19,
+        };
+        let active_ref = &active;
+        let proof = acquire_route_won_with_fixture(launch.clone(), "late-held", |target| async move {
+            stage_scoped_tun_off(active_ref, &target, None).await
+        })
+        .await?;
+        let before = read_owner_desired_state_resilient(&path).await;
+        assert!(!before.boot_rearm_allowed());
+        assert!(before.core_should_be_running);
+        let mut stale_owner = active.clone();
+        stale_owner.generation -= 1;
+        let mut wrong_session = session.clone();
+        wrong_session.token = "76".repeat(32);
+        assert!(
+            reconcile_authenticated_route_won(&owner, &wrong_session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &stale_owner, &proof, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, BeforeWrite)
+                .await
+                .is_err()
+        );
+        assert!(!read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        reconcile_authenticated_route_won(&owner, &session, &active, &proof, None).await?;
+        let restored = read_owner_desired_state_resilient(&path).await;
+        assert!(restored.boot_rearm_allowed());
+        assert_eq!(restored.generation, 19);
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        let early = acquire_route_won_with_fixture(launch, "early-held", |target| async move {
+            stage_scoped_tun_off(active_ref, &target, None).await
+        })
+        .await?;
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        reconcile_authenticated_route_won(&owner, &session, &active, &early, None).await?;
+        assert!(read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        let guard = LaunchIdentity {
+            owner_key: owner.key.clone(),
+            owner_generation: active.generation,
+            desired_generation: 19,
+        };
+        let uncertain = acquire_route_won_with_fixture(guard, "early-uncertain", |target| async move {
+            assert!(
+                stage_scoped_tun_off(active_ref, &target, BeforeDirectorySync)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?;
+        assert!(!read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        reconcile_authenticated_route_won(&owner, &session, &active, &uncertain, None).await?;
+        assert!(read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        clear_active_owner().await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exercise_scoped_tun_off_crash_fence(native: Option<tokio::process::Command>) -> anyhow::Result<()> {
+        use super::*;
+        let owner = test_owner(91_503);
+        let active = commit_active_owner_session(&owner, &"74".repeat(32)).await?;
+        let path = service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        write_json_atomic(
+            &path,
+            &DesiredState {
+                core_should_be_running: true,
+                generation: 7,
+                ..DesiredState::default()
+            },
+        )
+        .await?;
+        use crate::core::manager::{
+            retained_stop::LaunchIdentity, startup_progress::tests::acquire_receipt_with_fixture,
+        };
+        use ScopedPersistenceFault::*;
+        let launch = LaunchIdentity {
+            owner_key: owner.key.clone(),
+            owner_generation: active.generation,
+            desired_generation: 7,
+        };
+        let active_ref = &active;
+        let path_ref = &path;
+        let receipt = acquire_receipt_with_fixture(launch, native, |target| async move {
+            let marker = marker_from_target(&target)?;
+            let mut stale = target.clone();
+            stale.launch.desired_generation = 6;
+            assert!(stage_scoped_tun_off(active_ref, &stale, None).await.is_err());
+            let mut other_owner = target.clone();
+            other_owner.launch.owner_key.push_str("-other");
+            assert!(stage_scoped_tun_off(active_ref, &other_owner, None).await.is_err());
+            assert!(
+                load_owner_desired_state(&active_ref.owner_key)
+                    .await?
+                    .boot_rearm_allowed()
+            );
+            stage_scoped_tun_off(active_ref, &target, None).await?;
+            assert!(stage_scoped_tun_off(active_ref, &target, None).await.is_err());
+            // Reload from disk, never from the optimistic cache.
+            let recovered = read_owner_desired_state_resilient(path_ref).await;
+            assert!(!recovered.boot_rearm_allowed());
+            assert!(recovered.core_should_be_running);
+            assert_eq!(recovered.pending_scoped_tun_off.as_ref(), Some(&marker));
+            Ok(())
+        })
+        .await?;
+        assert!(complete_scoped_tun_off(&active, &receipt, BeforeWrite).await.is_err());
+        let prior = read_owner_desired_state_resilient(&path).await;
+        assert!(prior.core_should_be_running);
+        assert!(!prior.boot_rearm_allowed());
+        assert!(
+            complete_scoped_tun_off(&active, &receipt, BeforeDirectorySync)
+                .await
+                .is_err()
+        );
+        let live = load_owner_desired_state(&owner.key).await?;
+        assert!(live.core_should_be_running);
+        assert!(!live.boot_rearm_allowed());
+        assert!(live.persistence_error.is_some());
+        // The rename already happened, but the caller received an error.
+        let after_rename = read_owner_desired_state_resilient(&path).await;
+        assert!(!after_rename.core_should_be_running);
+        assert_eq!(after_rename.generation, 8);
+        complete_scoped_tun_off(&active, &receipt, None).await?;
+        let disk = read_owner_desired_state_resilient(&path).await;
+        assert!(disk.scoped_tun_off_is_authoritative(&active));
+        let status = crate::core::status::service_status_snapshot(&owner).await?;
+        assert_eq!(status.scoped_offline_tun_disabled, Some(true));
+        let mut newer = active.clone();
+        newer.generation += 1;
+        assert!(!disk.scoped_tun_off_is_authoritative(&newer));
+
+        assert!(complete_scoped_tun_off(&active, &receipt, None).await.is_err());
+        clear_active_owner().await?;
+        Ok(())
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn missing_restore_configuration_is_not_reported_as_settling() -> anyhow::Result<()> {
@@ -614,6 +1066,60 @@ mod owner_tests {
         let last = commit_active_owner_session(&a, &"93".repeat(32)).await?;
         assert!(super::ensure_owner_read_fence(Some(&first)).await.is_err());
         super::ensure_owner_read_fence(Some(&last)).await?;
+        clear_active_owner().await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial]
+    async fn boot_inhibit_durably_advances_and_preserves_the_lease() -> anyhow::Result<()> {
+        let owner = test_owner(93_201);
+        let token = "8a".repeat(32);
+        let active = commit_active_owner_session(&owner, &token).await?;
+        let initial = persist_owner_core_started(&owner, &ClashConfig::default()).await?;
+        assert!(
+            super::persist_boot_inhibit(&active, initial.generation + 1)
+                .await
+                .is_err()
+        );
+        let mut stale_lease = active.clone();
+        stale_lease.generation -= 1;
+        assert!(
+            super::persist_boot_inhibit(&stale_lease, initial.generation)
+                .await
+                .is_err()
+        );
+        let updated = super::persist_boot_inhibit(&active, initial.generation).await?;
+        let path = crate::service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        let disk: super::DesiredState = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert_eq!(disk.generation, initial.generation + 1);
+        assert_eq!(updated.generation, disk.generation);
+        assert!(!disk.core_should_be_running);
+        assert!(disk.last_clash_config.is_some());
+        assert_eq!(load_active_owner().await?, Some(active));
+        clear_active_owner().await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial]
+    async fn unwritable_boot_inhibit_does_not_publish_or_acknowledge() -> anyhow::Result<()> {
+        let owner = test_owner(93_202);
+        let active = commit_active_owner_session(&owner, &"8b".repeat(32)).await?;
+        let initial = persist_owner_core_started(&owner, &ClashConfig::default()).await?;
+        let path = crate::service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        let before = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        assert!(super::persist_boot_inhibit(&active, initial.generation).await.is_err());
+        let live = load_owner_desired_state(&owner.key).await?;
+        assert_eq!(live.generation, initial.generation);
+        assert!(live.core_should_be_running);
+        assert_eq!(load_active_owner().await?, Some(active));
+        std::fs::remove_dir(&path)?;
+        std::fs::write(&path, before)?;
         clear_active_owner().await?;
         Ok(())
     }

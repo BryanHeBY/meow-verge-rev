@@ -215,8 +215,11 @@ export async function getVergeConfig(): Promise<IVergeConfig> {
   return commands.getVergeConfig()
 }
 
-export async function patchVergeConfig(payload: IVergeConfig) {
-  return commands.patchVergeConfig(payload)
+export async function patchVergeConfig(
+  payload: IVergeConfig,
+  scopedOffer?: string,
+) {
+  return commands.patchVergeConfig(payload, scopedOffer ?? null)
 }
 
 export async function setDnsOverride(
