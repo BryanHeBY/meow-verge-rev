@@ -711,6 +711,37 @@ mod tests {
         Ok(serde_yaml_ng::from_str(yaml)?)
     }
 
+    #[tokio::test]
+    async fn allow_lan_override_reopens_with_the_saved_bind_scope() -> anyhow::Result<()> {
+        use std::net::IpAddr;
+
+        use crate::{config::IClashTemp, utils::help};
+
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TestDir(std::env::temp_dir().join(format!("mvr-allow-lan-{}", nanoid::nanoid!())));
+        std::fs::create_dir(&dir.0)?;
+        let saved = dir.0.join("clash.yaml");
+        let mut config = IClashTemp(mapping("allow-lan: false\nipv6: false\nbind-address: '*'")?);
+        let scope = |config: &IClashTemp| ListenerBindScope::from_mapping(&config.0).map(|scope| scope.addresses);
+        assert_eq!(scope(&config)?, [IpAddr::from(Ipv4Addr::LOCALHOST)]);
+        for (enabled, address) in [(true, Ipv4Addr::UNSPECIFIED), (false, Ipv4Addr::LOCALHOST)] {
+            config.patch_config(&mapping(&format!("allow-lan: {enabled}"))?);
+            help::save_yaml_str(&saved, &serde_yaml_ng::to_string(&config.0)?, None).await?;
+            // Reopen the application's YAML representation with a fresh mapping,
+            // then derive listener addresses without activating any listener.
+            config = IClashTemp(help::read_mapping(&saved).await?);
+            assert_eq!(config.0["allow-lan"].as_bool(), Some(enabled));
+            assert_eq!(scope(&config)?, [IpAddr::from(address)]);
+        }
+        Ok(())
+    }
+
     /// The wildcard claim only reaches conflicts through the enumerated guards.
     #[cfg(target_os = "macos")]
     #[test]
