@@ -66,9 +66,29 @@ for binary in "$@"; do
 done
 # The app's Linux registration probe supports OpenRC. Provide only the marker,
 # then run the real Unix daemon directly inside the fixture.
-if [[ $lan_mode != sidecar ]]; then
-    mkdir -p /run/openrc /etc/init.d
+mkdir -p /run/openrc /etc/init.d
+[[ ! -e /run/systemd/system ]] || die "fixture must use its isolated OpenRC evidence"
+if [[ $lan_mode == sidecar ]]; then
+    [[ ! -e /etc/init.d/meow-verge-service && ! -L /etc/init.d/meow-verge-service ]] ||
+        die "Sidecar fixture requires genuine absent registration"
+else
     install -m755 /dev/null /etc/init.d/meow-verge-service
+fi
+
+if [[ -n $lan_mode ]]; then
+    mkdir -m755 /tmp/lib /tmp/lib-work
+    mount -t overlay overlay -o lowerdir=/usr/lib,upperdir=/tmp/lib,workdir=/tmp/lib-work /usr/lib
+    [[ $(findmnt -rn --first-only --mountpoint /usr/lib -o FSTYPE) == overlay ]] ||
+        die "expected fixture-only /usr/lib overlay"
+    [[ $(findmnt -rn --first-only --mountpoint /usr/lib -o PROPAGATION) == private ]] ||
+        die "resource overlay must be private"
+    resources="/usr/lib/Meow Verge Rev/resources"
+    mkdir -p "$resources"
+    for file in Country.mmdb ASN.mmdb geoip.dat geosite.dat; do
+        source="$package$resources/$file"
+        [[ -s "$source" && -f "$source" && ! -L "$source" ]] || die "missing built native resource $file"
+        install -m644 "$source" "$resources/$file"
+    done
 fi
 if [[ -e /etc/resolv.conf || -L /etc/resolv.conf ]]; then
     unlink /etc/resolv.conf

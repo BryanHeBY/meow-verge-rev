@@ -27,10 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = c289fdea32eab7a09f4e7e3b90befb209d77799b
-          test "$(git rev-parse HEAD~6)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          test "$(git rev-parse HEAD^)" = 9e229b333e57ee8f8b11d95666dcea14d269b2df
+          test "$(git rev-parse HEAD~7)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
           expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
-          test "$(git diff --name-only HEAD~6 HEAD)" = "$expected"
+          test "$(git diff --name-only HEAD~7 HEAD)" = "$expected"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -84,6 +84,12 @@ jobs:
           install -m755 "${candidates[0]}" "$tree/usr/bin/meow-verge-rev"
           for name in verge-meow meow-verge-service meow-verge-service-install meow-verge-service-uninstall; do
             install -m755 "src-tauri/sidecar/$name-$TARGET" "$tree/usr/bin/$name"
+          done
+          resources="$tree/usr/lib/Meow Verge Rev/resources"
+          mkdir -p "$resources"
+          for file in Country.mmdb ASN.mmdb geoip.dat geosite.dat; do
+            test -s "src-tauri/resources/$file"
+            install -m644 "src-tauri/resources/$file" "$resources/$file"
           done
           for binary in "$tree"/usr/bin/*; do
             readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
