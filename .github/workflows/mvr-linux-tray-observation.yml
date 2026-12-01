@@ -38,3 +38,5 @@ jobs:
           cargo test --locked -p clash-verge --features clippy --lib boot -- --nocapture | tee "$RUNNER_TEMP/tray-state.log"
           grep -F 'borrowed_service_boot_status_never_confers_readiness_or_pac ... ok' "$RUNNER_TEMP/tray-state.log"
           grep -F 'only_existing_owner_leases_suppress_automatic_start ... ok' "$RUNNER_TEMP/tray-state.log"
+          cargo test --locked -p clash-verge --features clippy --lib owned_restart_readiness_invalidates_tray_without_changing_tun_preference -- --nocapture | tee "$RUNNER_TEMP/tray-restart.log"
+          grep -F 'owned_restart_readiness_invalidates_tray_without_changing_tun_preference ... ok' "$RUNNER_TEMP/tray-restart.log"
