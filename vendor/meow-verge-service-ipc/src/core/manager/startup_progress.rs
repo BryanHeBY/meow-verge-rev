@@ -1,7 +1,15 @@
 //! Linux-only progress from the verified child on a private inherited pipe.
 //! This does not grant readiness: the caller still secures the real controller.
 const MAX_TRACKED_PROGRESS: usize = b"waiting\nwaiting-tun\nbootstrapping\n".len();
-use std::{io, os::fd::AsRawFd as _, time::Duration};
+use std::{
+    io,
+    os::fd::AsRawFd as _,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     net::unix::pipe,
@@ -15,6 +23,7 @@ pub(super) struct TrackedProgress {
     reader: pipe::Receiver,
     prefix: Vec<u8>,
     overflow: bool,
+    scoped_offer: Arc<AtomicBool>,
 }
 
 impl TrackedProgress {
@@ -23,7 +32,12 @@ impl TrackedProgress {
             reader,
             prefix: Vec::with_capacity(MAX_TRACKED_PROGRESS),
             overflow: false,
+            scoped_offer: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(super) fn scoped_offer_witness(&self) -> Arc<AtomicBool> {
+        self.scoped_offer.clone()
     }
 
     pub(super) async fn prove_stopped_before_resources(
@@ -67,6 +81,10 @@ impl AsyncRead for TrackedProgress {
                 } else {
                     self.overflow = true;
                 }
+                self.scoped_offer.store(
+                    !read.is_empty() && !self.overflow && self.prefix == b"waiting\nwaiting-tun\n",
+                    Ordering::Release,
+                );
                 std::task::Poll::Ready(Ok(()))
             }
             other => other,
@@ -490,6 +508,23 @@ pub(in crate::core) mod tests {
             Instant::now() + Duration::from_secs(2),
         )
         .await?)
+    }
+
+    #[tokio::test]
+    async fn status_witness_only_tracks_the_exact_current_offer() -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut writer, reader) = tokio::net::unix::pipe::pipe()?;
+        let mut progress = super::TrackedProgress::new(reader);
+        let witness = progress.scoped_offer_witness();
+        assert!(!witness.load(Ordering::Acquire));
+        writer.write_all(b"waiting\nwaiting-tun\nbootstrapping\n").await?;
+        let mut offer = [0; b"waiting\nwaiting-tun\n".len()];
+        progress.read_exact(&mut offer).await?;
+        assert!(witness.load(Ordering::Acquire));
+        assert_eq!(progress.read_u8().await?, b'b');
+        assert!(!witness.load(Ordering::Acquire));
+        Ok(())
     }
 
     #[tokio::test]

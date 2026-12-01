@@ -410,6 +410,9 @@ pub struct CoreManager {
     retained_stop: Option<tokio::sync::mpsc::Sender<retained_stop::Request>>,
     #[cfg(target_os = "linux")]
     qualified_off: Option<tokio::sync::mpsc::Sender<qualified_off::Request>>,
+    #[cfg(target_os = "linux")]
+    qualified_off_offer: Option<Arc<std::sync::atomic::AtomicBool>>,
+
     watchdog_handle: Option<JoinHandle<Result<()>>>,
     failed_child: Arc<Mutex<Option<ChildGuard>>>,
     execution: Option<Arc<crate::execution::CoreExecutionGuard>>,
@@ -464,6 +467,8 @@ impl CoreManager {
             retained_stop: None,
             #[cfg(target_os = "linux")]
             qualified_off: None,
+            #[cfg(target_os = "linux")]
+            qualified_off_offer: None,
             watchdog_handle: None,
             failed_child: Arc::new(Mutex::new(None)),
             execution: None,
@@ -545,6 +550,15 @@ impl CoreManager {
         .map_err(|_| ReapError::TimedOut)?
         .map_err(|_| ReapError::Unknown)?;
         wait_for_reap(receipt, deadline).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_qualified_off_offer(&self) -> bool {
+        self.qualified_off_sender().is_some()
+            && self
+                .qualified_off_offer
+                .as_ref()
+                .is_some_and(|offer| offer.load(std::sync::atomic::Ordering::Acquire))
     }
 
     #[cfg(target_os = "linux")]
@@ -743,6 +757,7 @@ impl CoreManager {
         #[cfg(target_os = "linux")]
         {
             self.qualified_off = None;
+            self.qualified_off_offer = None;
         }
         #[cfg(target_os = "linux")]
         let scoped_stop = match self.next_boot_launch.take() {
@@ -750,6 +765,10 @@ impl CoreManager {
                 let (sender, receiver) = tokio::sync::mpsc::channel(1);
                 self.retained_stop = None;
                 self.qualified_off = Some(sender);
+                self.qualified_off_offer = child_guard
+                    .startup_progress
+                    .as_ref()
+                    .map(startup_progress::TrackedProgress::scoped_offer_witness);
                 qualified_off = Some((launch, receiver));
                 None
             }

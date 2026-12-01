@@ -122,17 +122,15 @@ pub struct OwnerSessionProof {
 }
 
 /// A TUN-only request can never target another generation or a recycled PID.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedOfflineTunTarget {
-    pub expected_generation: u64,
-    pub core_pid: u32,
-    pub process_start_ticks: u64,
+    pub offer: String,
 }
 
 impl ScopedOfflineTunTarget {
-    pub fn validate(self) -> bool {
-        self.expected_generation != 0 && self.core_pid != 0 && self.process_start_ticks != 0
+    pub fn validate(&self) -> bool {
+        self.offer.len() == 64 && self.offer.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
 }
 
@@ -374,6 +372,8 @@ pub struct ServiceStatusSnapshot {
     pub desired_updated_at: u64,
     #[serde(default)]
     pub desired_persistence_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_offline_tun_offer: Option<String>,
 }
 
 #[cfg(feature = "response")]

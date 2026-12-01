@@ -37,36 +37,36 @@ async fn admit(
     Ok(active)
 }
 
-/// Uses the separate immutable watchdog channel; legacy stop is never a fallback.
-pub(super) async fn request_qualified_off(
-    owner: &AuthenticatedOwner,
-    session: &OwnerSessionProof,
+fn scoped_offer_token(active: &ActiveOwnerState, target: &ExpectedChild) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&(
+        "mvr-linux-scoped-offline-tun-offer-v10",
+        &active.session_token_hash,
+        &target.launch.owner_key,
+        target.launch.owner_generation,
+        target.launch.desired_generation,
+        target.pid,
+        target.process.started_at,
+        target.process.executable_inode,
+    ))?;
+    Ok(Sha256::digest(identity).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(in crate::core) async fn collect_scoped_offer(
+    active: &ActiveOwnerState,
     desired_generation: u64,
-    requested_pid: u32,
-    requested_ticks: u64,
-    deadline: Instant,
-) -> Result<crate::ScopedOfflineTunOutcome> {
-    use crate::core::desired::{ScopedPersistenceFault, complete_scoped_tun_off, stage_scoped_tun_off};
-    use crate::core::manager::qualified_off::{Outcome, Request};
-    let _lifecycle = tokio::time::timeout_at(deadline, OWNER_LIFECYCLE_LOCK.lock()).await?;
-    let active = admit(owner, session, desired_generation).await?;
-    let snapshot = core_status_snapshot();
+    pending_pid: Option<u32>,
+) -> Result<(String, ExpectedChild)> {
     let record = read_core_runtime_record().await?.context("no retained owned child")?;
     ensure!(
-        snapshot.retained_boot_core
-            && snapshot.pending_boot_ipc
-            && snapshot.core_pid == Some(requested_pid)
-            && requested_pid == record.pid
-            && requested_ticks == record.identity.started_at,
-        "the requested retained child is no longer pending; retry through the ready controller"
+        Some(record.pid) == pending_pid && record.identity.executable_inode.is_some(),
+        "retained child no longer matches"
     );
-    let manager = tokio::time::timeout_at(deadline, CORE_MANAGER.lock()).await?;
-    let mailbox = manager
-        .qualified_off_sender()
-        .context("the retained package is not qualified")?;
-    drop(manager);
-    // Reserve before durable intent. A full/closed mailbox cannot write a marker.
-    let slot = tokio::time::timeout_at(deadline, mailbox.reserve()).await??;
+    let identity = crate::core::process::process_identity(record.pid)?.context("retained process exited")?;
+    ensure!(
+        identity.matches_recorded(&record.identity),
+        "retained process identity changed"
+    );
     let target = ExpectedChild {
         launch: LaunchIdentity {
             owner_key: active.owner_key.clone(),
@@ -76,6 +76,35 @@ pub(super) async fn request_qualified_off(
         pid: record.pid,
         process: record.identity,
     };
+    Ok((scoped_offer_token(active, &target)?, target))
+}
+
+/// Uses the separate immutable watchdog channel; legacy stop is never a fallback.
+pub(super) async fn request_qualified_off(
+    owner: &AuthenticatedOwner,
+    session: &OwnerSessionProof,
+    submitted_offer: &str,
+    deadline: Instant,
+) -> Result<crate::ScopedOfflineTunOutcome> {
+    use crate::core::desired::{ScopedPersistenceFault, complete_scoped_tun_off, stage_scoped_tun_off};
+    use crate::core::manager::qualified_off::{Outcome, Request};
+    let _lifecycle = tokio::time::timeout_at(deadline, OWNER_LIFECYCLE_LOCK.lock()).await?;
+    let desired_generation = load_owner_desired_state(&owner.key).await?.generation;
+    let active = admit(owner, session, desired_generation).await?;
+    let snapshot = core_status_snapshot();
+    ensure!(
+        snapshot.retained_boot_core && snapshot.pending_boot_ipc,
+        "the retained child is no longer pending; retry through the ready controller"
+    );
+    let (token, target) = collect_scoped_offer(&active, desired_generation, snapshot.core_pid).await?;
+    ensure!(token == submitted_offer, "the offline TUN offer is stale");
+    let manager = tokio::time::timeout_at(deadline, CORE_MANAGER.lock()).await?;
+    let mailbox = manager
+        .qualified_off_sender()
+        .context("the retained package is not qualified")?;
+    drop(manager);
+    // Reserve before durable intent. A full/closed mailbox cannot write a marker.
+    let slot = tokio::time::timeout_at(deadline, mailbox.reserve()).await??;
     stage_scoped_tun_off(&active, &target, ScopedPersistenceFault::None).await?;
     let (reply, outcome) = tokio::sync::oneshot::channel();
     slot.send(Request {
@@ -253,22 +282,13 @@ pub(super) async fn handle_qualified_off(
             std::ops::ControlFlow::Break(response) => return response,
         };
     if !request.payload.validate() {
-        return bad_request("offline TUN OFF requires exact desired generation, PID and start ticks");
+        return bad_request("offline TUN OFF requires a scoped pending-child offer");
     }
     let epoch = super::OWNER_OPERATIONS.lock().epoch;
     run_tracked_offline_intent(epoch, async move {
         let target = request.payload;
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
-        match request_qualified_off(
-            &owner,
-            &request.session,
-            target.expected_generation,
-            target.core_pid,
-            target.process_start_ticks,
-            deadline,
-        )
-        .await
-        {
+        match request_qualified_off(&owner, &request.session, &target.offer, deadline).await {
             Ok(outcome) => ok_json(outcome),
             Err(_) => service_unavailable("Offline TUN OFF was not applied; retry after checking service state"),
         }
@@ -390,6 +410,78 @@ mod tests {
     use crate::core::desired::{
         DesiredState, clear_active_owner, commit_active_owner_session, load_active_owner, persist_owner_core_started,
     };
+
+    #[test]
+    fn opaque_offer_is_bound_to_owner_session_and_exact_process_generation() -> Result<()> {
+        let active = ActiveOwnerState {
+            owner_key: "fixture".into(),
+            identity: crate::OwnerIdentity::Unix { uid: 99, gid: 99 },
+            app_data_root: "/fixture".into(),
+            generation: 10,
+            session_token_hash: "a".repeat(64),
+            start_request_hash: None,
+            start_proxy_outcome: None,
+        };
+        let target = ExpectedChild {
+            launch: LaunchIdentity {
+                owner_key: "fixture".into(),
+                owner_generation: 10,
+                desired_generation: 42,
+            },
+            pid: 22,
+            process: crate::core::process::ProcessIdentity {
+                executable: "/fixture/core".into(),
+                started_at: 934,
+                executable_inode: Some((3, 9)),
+            },
+        };
+        let original = scoped_offer_token(&active, &target)?;
+        assert!(
+            crate::ScopedOfflineTunTarget {
+                offer: original.clone()
+            }
+            .validate()
+        );
+        let mut other = active.clone();
+        other.session_token_hash = "b".repeat(64);
+        assert_ne!(original, scoped_offer_token(&other, &target)?);
+        for changed in [
+            ExpectedChild {
+                pid: 23,
+                ..target.clone()
+            },
+            ExpectedChild {
+                process: crate::core::process::ProcessIdentity {
+                    started_at: 935,
+                    ..target.process.clone()
+                },
+                ..target.clone()
+            },
+            ExpectedChild {
+                launch: LaunchIdentity {
+                    desired_generation: 43,
+                    ..target.launch.clone()
+                },
+                ..target.clone()
+            },
+            ExpectedChild {
+                process: crate::core::process::ProcessIdentity {
+                    executable_inode: Some((3, 10)),
+                    ..target.process.clone()
+                },
+                ..target.clone()
+            },
+        ] {
+            assert_ne!(original, scoped_offer_token(&active, &changed)?);
+        }
+        assert!(
+            serde_json::from_value::<crate::ScopedOfflineTunTarget>(
+                serde_json::json!({"offer": original, "process_start_ticks": 934})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     #[serial_test::serial]
