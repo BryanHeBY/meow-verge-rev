@@ -166,6 +166,11 @@ jobs:
           MVR_TARGET: ${{ matrix.target }}
         run: ./scripts/verify-windows-native-tun-package.ps1
 
+      - name: Verify installed Windows x64 TUN UI, traffic and cleanup
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        timeout-minutes: 13
+        run: node scripts/smoke-windows-native-tun.mjs
+
       - name: Label the opt-in Windows x64 installer
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
         shell: pwsh

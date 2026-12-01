@@ -15,7 +15,12 @@ export function nativeServiceAvailability(
   const pending = state?.pendingAction
   return {
     supported,
-    canToggleTun: idle && !pending && Boolean(state?.tunCapable),
+    canToggleTun:
+      idle &&
+      !pending &&
+      Boolean(state?.tunCapable) &&
+      (platform !== 'windows' ||
+        (state?.serviceUsable === true && !state.sidecarAllowed)),
     install:
       idle &&
       (!pending || pending === 'install') &&

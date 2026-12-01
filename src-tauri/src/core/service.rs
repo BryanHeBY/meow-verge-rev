@@ -381,7 +381,7 @@ pub(crate) fn privileged_service_supported() -> bool {
     {
         windows_service_package_is_trusted()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", all(windows, feature = "windows-native-tun"))))]
     {
         false
     }

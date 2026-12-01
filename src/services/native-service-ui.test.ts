@@ -52,7 +52,10 @@ describe('native Linux and Windows Service controls', () => {
       remove: false,
     })
     expect(
-      nativeServiceAvailability('windows', state('notInstalled')),
+      nativeServiceAvailability(
+        'windows',
+        state('notInstalled', { isAdmin: true, tunCapable: true }),
+      ),
     ).toMatchObject({
       supported: true,
       canToggleTun: false,
@@ -61,7 +64,7 @@ describe('native Linux and Windows Service controls', () => {
     expect(
       nativeServiceAvailability(
         'windows',
-        state('ready', { serviceUsable: true, tunCapable: true }),
+        state('ready', { serviceUsable: true, tunCapable: true, sidecarAllowed: false }),
       ),
     ).toMatchObject({ supported: true, canToggleTun: true, remove: true })
   })
