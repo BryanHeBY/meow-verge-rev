@@ -44,13 +44,21 @@ const qualifiedScopedTunRevisions = new Set([
 ])
 
 /** Trusted helper build input, not a user/runtime capability override. */
-export async function scopedTunPackageEnv({ revision, sidecar, env = process.env }) {
+export async function scopedTunPackageEnv({
+  revision,
+  sidecar,
+  env = process.env,
+}) {
   const result = { ...env }
   delete result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
   if (!qualifiedScopedTunRevisions.has(revision)) return result
-  const file = await fsp.open(sidecar, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const file = await fsp.open(
+    sidecar,
+    constants.O_RDONLY | constants.O_NOFOLLOW,
+  )
   try {
-    if (!(await file.stat()).isFile()) throw new Error('The qualified Meow package asset is not a regular file')
+    if (!(await file.stat()).isFile())
+      throw new Error('The qualified Meow package asset is not a regular file')
     const digest = createHash('sha256')
     for await (const chunk of file.createReadStream({ autoClose: false })) {
       digest.update(chunk)

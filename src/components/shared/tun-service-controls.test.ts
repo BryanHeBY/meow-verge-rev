@@ -50,14 +50,35 @@ it.each([
   ['ready', true, true, true, 'NotRunning', 'recoveredUnmanaged', true],
   ['ready', true, true, true, 'NotRunning', 'recovering', true],
   ['ready', true, true, false, 'NotRunning', 'recoveredUnmanaged', true],
+  [
+    'ready',
+    true,
+    true,
+    true,
+    'NotRunning',
+    'recovering',
+    false,
+    'a'.repeat(64),
+  ],
+  [
+    'ready',
+    true,
+    true,
+    false,
+    'NotRunning',
+    'recovering',
+    false,
+    'a'.repeat(64),
+  ],
 ] as const)(
   'renders the single CVR TUN row for %s without invoking a privileged command',
-  (service, serviceUsable, tunCapable, enabled, mode, bootCorePhase, serviceTunObserved) => {
+  (service, serviceUsable, tunCapable, enabled, mode, bootCorePhase, serviceTunObserved, scopedOfflineTunOffer?: string) => {
     verge.enable_tun_mode = enabled
     const runState = {
       mode,
       ...(bootCorePhase ? { bootCorePhase } : {}),
       serviceTunObserved,
+      ...(scopedOfflineTunOffer ? { scopedOfflineTunOffer } : {}),
       coreConnectionGeneration: mode === 'NotRunning' ? null : '123',
       service,
       serviceUnavailableReason: null,
@@ -87,10 +108,10 @@ it.each([
     const interactive =
       mode === 'Service' ||
       service === 'notInstalled' ||
-      service === 'versionMismatch'
-    const checked =
-      (mode === 'Service' && enabled) ||
-      (bootCorePhase === 'recoveredUnmanaged' && serviceTunObserved)
+      service === 'versionMismatch' ||
+      (enabled && Boolean(scopedOfflineTunOffer))
+    // The switch reports saved intent. Physical activity is verified separately.
+    const checked = enabled
     const availability = nativeServiceAvailability('linux', runState)
     const gearIcon =
       availability.supported && !bootCorePhase

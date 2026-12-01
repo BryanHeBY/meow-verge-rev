@@ -6,7 +6,12 @@ import path from 'node:path'
 
 import { HttpsProxyAgent } from 'https-proxy-agent'
 
-import { prepareMeowSidecar, rustHost, scopedTunPackageEnv, verifyMeowSource } from './meow-sidecar.mjs'
+import {
+  prepareMeowSidecar,
+  rustHost,
+  scopedTunPackageEnv,
+  verifyMeowSource,
+} from './meow-sidecar.mjs'
 import { log_debug, log_error, log_info, log_success } from './utils.mjs'
 
 /** Prepares platform resources, caching versions and unchanged files unless `--force` is used. */
@@ -224,10 +229,17 @@ async function prepareLinuxService() {
   if (platform !== 'linux' || SIDECAR_HOST !== host) {
     throw new Error('Linux service packages require a native Linux build')
   }
-  if (!preparedMeow) throw new Error('The bundled Meow core must be prepared before the Linux service')
+  if (!preparedMeow)
+    throw new Error(
+      'The bundled Meow core must be prepared before the Linux service',
+    )
   const { revision } = await verifyMeowSource(cwd)
-  if (revision !== preparedMeow.revision) throw new Error('The Meow pin changed before Linux service build')
-  const env = await scopedTunPackageEnv({ revision, sidecar: preparedMeow.sidecar })
+  if (revision !== preparedMeow.revision)
+    throw new Error('The Meow pin changed before Linux service build')
+  const env = await scopedTunPackageEnv({
+    revision,
+    sidecar: preparedMeow.sidecar,
+  })
   const manifest = path.join(cwd, 'vendor/meow-verge-service-ipc/Cargo.toml')
   const targetDir = path.resolve(cwd, process.env.CARGO_TARGET_DIR ?? 'target')
   execFileSync(
@@ -249,10 +261,18 @@ async function prepareLinuxService() {
     { cwd, env, stdio: 'inherit' },
   )
   const after = await verifyMeowSource(cwd)
-  const finalEnv = await scopedTunPackageEnv({ revision: after.revision, sidecar: preparedMeow.sidecar })
-  if (after.revision !== revision ||
-      finalEnv.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 !== env.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256) {
-    throw new Error('The bundled Meow asset changed while building the Linux service')
+  const finalEnv = await scopedTunPackageEnv({
+    revision: after.revision,
+    sidecar: preparedMeow.sidecar,
+  })
+  if (
+    after.revision !== revision ||
+    finalEnv.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 !==
+      env.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
+  ) {
+    throw new Error(
+      'The bundled Meow asset changed while building the Linux service',
+    )
   }
   const sidecars = path.join(cwd, 'src-tauri', 'sidecar')
   await fsp.mkdir(sidecars, { recursive: true })
@@ -282,7 +302,9 @@ const tasks = [
       const { revision } = await verifyMeowSource(cwd)
       const sidecar = await prepareMeowSidecar({ target: SIDECAR_HOST, host })
       if ((await verifyMeowSource(cwd)).revision !== revision) {
-        throw new Error('The prepared Meow asset does not match the original pin')
+        throw new Error(
+          'The prepared Meow asset does not match the original pin',
+        )
       }
       preparedMeow = { sidecar, revision }
     },

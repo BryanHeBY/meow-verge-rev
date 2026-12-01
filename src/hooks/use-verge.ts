@@ -46,13 +46,16 @@ export const useVerge = () => {
 
   // Callers own the error toast (GuardState onCatch / page onError), so the
   // funnel must not add a second one.
-  const patchVerge = useCallback(async (value: Partial<IVergeConfig>, scopedOffer?: string) => {
-    await mutate(() => patchVergeConfig(value, scopedOffer), {
-      id: 'patch-verge-config',
-      revalidate: [['getVergeConfig']],
-      errorNotice: false,
-    })
-  }, [])
+  const patchVerge = useCallback(
+    async (value: Partial<IVergeConfig>, scopedOffer?: string) => {
+      await mutate(() => patchVergeConfig(value, scopedOffer), {
+        id: 'patch-verge-config',
+        revalidate: [['getVergeConfig']],
+        errorNotice: false,
+      })
+    },
+    [],
+  )
 
   return {
     verge,
