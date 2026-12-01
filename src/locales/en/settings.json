@@ -144,6 +144,7 @@
           }
         },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Network Interface",
           "unifiedDelay": "When unified delay is turned on, two delay tests will be performed to eliminate the delay differences between different types of nodes caused by connection handshakes, etc",
           "logLevel": "This parameter is valid only for kernel log files in the log directory Service folder",

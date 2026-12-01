@@ -79,3 +79,12 @@ it.each([
     expect(ids).not.toContain('settings.modals.tun.fields.autoRedirect')
   },
 )
+
+it.each(['linux', 'windows', 'macos'])(
+  'finds the Allow LAN switch on %s',
+  (platform) => {
+    expect(search('allow-lan', platform)).toContain(
+      'settings.sections.clash.form.fields.allowLan',
+    )
+  },
+)

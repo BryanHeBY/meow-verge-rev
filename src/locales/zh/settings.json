@@ -107,7 +107,7 @@
       "title": "Meow 设置",
       "form": {
         "fields": {
-          "allowLan": "局域网连接",
+          "allowLan": "允许局域网连接",
           "dnsOverwrite": "DNS 覆写",
           "ipv6": "IPv6",
           "unifiedDelay": "统一延迟",
@@ -144,6 +144,7 @@
           }
         },
         "tooltips": {
+          "allowLan": "允许局域网内的其他设备使用本机代理。在不可信的网络上请保持关闭。",
           "networkInterface": "网络接口",
           "unifiedDelay": "开启统一延迟时，会进行两次延迟测试，以消除连接握手等带来的不同类型节点的延迟差异",
           "logLevel": "仅对日志目录 Service 文件夹下的内核日志文件生效",

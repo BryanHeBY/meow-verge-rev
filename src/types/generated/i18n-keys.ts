@@ -525,6 +525,7 @@ export const translationKeys = [
   'settings.sections.clash.form.fields.tunnels.messages.invalidTargetPort',
   'settings.sections.clash.form.fields.tunnels.actions.add',
   'settings.sections.clash.form.fields.tunnels.actions.addNew',
+  'settings.sections.clash.form.tooltips.allowLan',
   'settings.sections.clash.form.tooltips.networkInterface',
   'settings.sections.clash.form.tooltips.unifiedDelay',
   'settings.sections.clash.form.tooltips.logLevel',

@@ -1360,6 +1360,7 @@ export interface TranslationResources {
               }
             }
             tooltips: {
+              allowLan: string
               logLevel: string
               networkInterface: string
               openUwpTool: string

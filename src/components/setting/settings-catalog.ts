@@ -253,6 +253,8 @@ const settingsCatalog: readonly SettingEntry[] = [
   ...group(clash, {
     'settings.sections.clash.form.fields.logLevel': 'log level ',
     'settings.sections.clash.form.fields.portConfig': 'port config ',
+    'settings.sections.clash.form.fields.allowLan':
+      'allow-lan LAN local network proxy share 局域网 区域网 區域網 共享 代理',
   }),
   ...group(clashPort, {
     'settings.modals.clashPort.fields.socks': 'clash port viewer',

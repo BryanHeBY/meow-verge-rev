@@ -16,6 +16,7 @@ import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import getSystem from '@/utils/get-system'
 
+import { AllowLanSetting } from './mods/allow-lan-setting'
 import { ClashCoreViewer } from './mods/clash-core-viewer'
 import { ClashPortViewer } from './mods/clash-port-viewer'
 import { DnsViewer } from './mods/dns-viewer'
@@ -218,6 +219,13 @@ const SettingClash = ({ onError }: Props) => {
       >
         <Typography sx={{ py: '7px', pr: 1 }}>{version}</Typography>
       </SettingItem>
+
+      <AllowLanSetting
+        value={clash?.['allow-lan']}
+        patchClash={patchClash}
+        refresh={mutateClash}
+        onError={onError}
+      />
 
       {isWIN && (
         <SettingItem
