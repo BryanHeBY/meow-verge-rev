@@ -29,7 +29,7 @@ jobs:
           test "$(gh api repos/"$GITHUB_REPOSITORY"/actions/runs/46563242954 --jq '.head_sha')" = 6aee4680545239eba21f52a53a3767b291e1633d
           mapfile -t packages < <(find previous -type f -name '*.deb')
           test "${#packages[@]}" -eq 1
-          dst=$(mktemp -d)
+          dst=$(mktemp -d "$RUNNER_TEMP/mvr-panel.XXXXXX")
           dpkg-deb -x "${packages[0]}" "$dst"
           expected="$(sha256sum "$dst/usr/bin/verge-meow" | cut -d ' ' -f1)"
           sudo env MVR_COLD_TUN_PANEL_ONLY=1 bash scripts/smoke-meow-native-gui.sh "$dst" --cold-boot "$expected" | tee panel.log
