@@ -74,6 +74,29 @@ pub(super) async fn wait_for_reap(
         .map_err(|_| ReapError::Unknown)?
 }
 
+/// Keep the original readiness future pinned while considering incoming
+/// commands. A rejected request may not discard the startup progress reader.
+/// Acceptance is based on the latest observation in the watchdog, not a
+/// manager-side snapshot.
+pub(super) async fn await_readiness_or_scoped_stop<T, C>(
+    readiness: impl std::future::Future<Output = T>,
+    requests: &mut tokio::sync::mpsc::Receiver<C>,
+    mut accepts: impl FnMut(&C) -> bool,
+) -> std::ops::ControlFlow<C, T> {
+    tokio::pin!(readiness);
+    loop {
+        tokio::select! {
+            biased;
+            request = requests.recv() => match request {
+                Some(request) if accepts(&request) => return std::ops::ControlFlow::Break(request),
+                Some(_) => {}
+                None => return std::ops::ControlFlow::Continue(readiness.await),
+            },
+            result = &mut readiness => return std::ops::ControlFlow::Continue(result),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +190,45 @@ mod tests {
             ),
             Err(ReapError::StaleLaunch)
         );
+    }
+
+    #[tokio::test]
+    async fn stale_stop_preserves_a_progress_pipe_already_consumed_by_readiness() {
+        let (control, mut requests) = tokio::sync::mpsc::channel(1);
+        let (progress, progress_read) = oneshot::channel();
+        let (observed_waiting, observed_waiting_read) = oneshot::channel();
+        let (ready, ready_read) = oneshot::channel();
+        let (reject, reject_read) = oneshot::channel();
+        let mut reject = Some(reject);
+        let ready_task = async move {
+            assert_eq!(progress_read.await.unwrap(), "waiting");
+            observed_waiting.send(()).unwrap();
+            ready_read.await.unwrap()
+        };
+        let task = tokio::spawn(async move {
+            await_readiness_or_scoped_stop(ready_task, &mut requests, |request| {
+                if *request == 7 {
+                    return true;
+                }
+                reject.take().unwrap().send(()).unwrap();
+                false
+            })
+            .await
+        });
+        progress.send("waiting").unwrap();
+        observed_waiting_read.await.unwrap();
+        control.send(6).await.unwrap();
+        reject_read.await.unwrap();
+        ready.send("ready").unwrap();
+        assert_eq!(task.await.unwrap(), std::ops::ControlFlow::Continue("ready"));
+    }
+
+    #[tokio::test]
+    async fn exact_scoped_stop_wins_simultaneous_readiness() {
+        let (control, mut requests) = tokio::sync::mpsc::channel(1);
+        control.send(7).await.unwrap();
+        let result = await_readiness_or_scoped_stop(std::future::ready("ready"), &mut requests, |id| *id == 7).await;
+        assert_eq!(result, std::ops::ControlFlow::Break(7));
     }
 
     #[tokio::test]
