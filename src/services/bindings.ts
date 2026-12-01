@@ -205,6 +205,8 @@ export type BootCorePhase = 'recovering' | 'recoveredUnmanaged' | 'unavailable'
 export type ClashInfo = ClashInfo_Serialize | ClashInfo_Deserialize
 
 export type ClashInfo_Deserialize = {
+  allow_lan_override?: boolean | null
+  allow_lan_effective?: boolean | null
   /**  clash core port */
   mixed_port: number
   socks_port: number
@@ -216,6 +218,8 @@ export type ClashInfo_Deserialize = {
 }
 
 export type ClashInfo_Serialize = {
+  allow_lan_override: boolean | null
+  allow_lan_effective: boolean | null
   /**  clash core port */
   mixed_port: number
   socks_port: number

@@ -5,6 +5,15 @@ use serde_yaml_ng::Mapping;
 use tokio::sync::MutexGuard;
 
 pub async fn patch_clash(patch: &Mapping) -> Result<()> {
+    if patch.contains_key(crate::config::ALLOW_LAN_POLICY_KEY) {
+        anyhow::bail!("the Allow LAN migration marker is internal");
+    }
+    if let Some(value) = patch.get("allow-lan")
+        && !value.is_bool()
+        && !value.is_null()
+    {
+        anyhow::bail!("allow-lan must be a boolean or null to follow the profile");
+    }
     let config_write = Config::try_lock_config_write()?;
     super::executor::apply(
         &config_write,

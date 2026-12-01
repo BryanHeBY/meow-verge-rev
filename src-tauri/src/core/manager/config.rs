@@ -14,6 +14,7 @@ use anyhow::{Result, anyhow};
 use clash_verge_draft::DraftTransaction;
 use clash_verge_logging::{Type, logging};
 use clash_verge_service_ipc::StageRuntimeOutcome;
+use serde_yaml_ng::{Mapping, Value};
 use std::{
     collections::HashSet,
     mem::DropGuard,
@@ -130,10 +131,21 @@ where
     }
 }
 
+// Ordinary proxy inbounds are startup-only in the pinned kernel. A successful
+// controller reload can echo new YAML without replacing the old sockets.
+fn lan_binding_requires_restart(old: Option<&Mapping>, new: Option<&Mapping>) -> bool {
+    fn exposed_address(config: Option<&Mapping>) -> (bool, Option<&Value>) {
+        let enabled = config.and_then(|map| map.get("allow-lan")).and_then(Value::as_bool) == Some(true);
+        (
+            enabled,
+            config.filter(|_| enabled).and_then(|map| map.get("bind-address")),
+        )
+    }
+    exposed_address(old) != exposed_address(new)
+}
+
 /// Recovery must not reuse the app's stored merge template or a subscription.
 fn startup_fallback(port: u16) -> Result<(IRuntime, std::string::String)> {
-    use serde_yaml_ng::{Mapping, Value};
-
     let mut fallback = Mapping::new();
     let port = if port == 0 {
         crate::constants::network::ports::DEFAULT_MIXED
@@ -376,10 +388,15 @@ impl CoreManager {
             return Ok(outcome);
         }
 
-        let run_path = Config::write_runtime_file(&yaml).await?;
+        let runtime = Config::runtime().await;
         let previous = self.current_core_readiness_generation();
-        let result = self.apply_config(run_path, apply_in_service).await;
-        self.retain_applied_runtime(&Config::runtime().await, previous, &result);
+        let requires_lan_restart = !matches!(*self.get_running_mode(), RunningMode::NotRunning)
+            && lan_binding_requires_restart(runtime.data_arc().config.as_ref(), runtime.latest_arc().config.as_ref());
+        let run_path = Config::write_runtime_file(&yaml).await?;
+        let result = self
+            .apply_config(run_path, apply_in_service, requires_lan_restart)
+            .await;
+        self.retain_applied_runtime(&runtime, previous, &result);
         result?;
         // Under the lifecycle lock, so a stop for exit waits for this write instead of outrunning it.
         #[cfg(target_os = "macos")]
@@ -406,7 +423,7 @@ impl CoreManager {
     }
 
     /// Applies a generated configuration through the active core owner.
-    async fn apply_config(&self, path: PathBuf, exported_for_service: bool) -> Result<()> {
+    async fn apply_config(&self, path: PathBuf, exported_for_service: bool, requires_lan_restart: bool) -> Result<()> {
         if exported_for_service {
             let _lifecycle = self.lifecycle_lock.lock().await;
             if !matches!(*self.get_running_mode(), RunningMode::Service) {
@@ -416,11 +433,14 @@ impl CoreManager {
             {
                 anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
             }
-            return self.apply_config_by_service(&path).await;
+            return self.apply_config_by_service(&path, requires_lan_restart).await;
         }
 
         if matches!(*self.get_running_mode(), RunningMode::Service) {
             anyhow::bail!("core mode changed while applying sidecar configuration");
+        }
+        if requires_lan_restart {
+            return self.restart_core_during_config_update().await;
         }
         let path = dirs::path_to_str(&path)?;
         self.reload_or_restart(path).await
@@ -429,13 +449,18 @@ impl CoreManager {
     /// Applies through the service, replacing the core when in-place staging is unavailable.
     /// Caller must hold `lifecycle_lock`.
     #[tracing::instrument(skip_all, level = "info", fields(path = %path.display(), outcome = tracing::field::Empty))]
-    async fn apply_config_by_service(&self, path: &std::path::Path) -> Result<()> {
+    async fn apply_config_by_service(&self, path: &std::path::Path, requires_lan_restart: bool) -> Result<()> {
         // Service-side verified Start checks the executable before stopping
         // the incumbent. Never stage + controller PUT to enable Linux TUN.
         if crate::core::service::requires_verified_tun(path).await? {
             self.start_core_by_service_with_config(path).await?;
             tracing::Span::current().record("outcome", "verified-replacement");
             return self.apply_proxy_after_start().await;
+        }
+        if requires_lan_restart {
+            // Keep the owned service path and the existing proxy-restoration
+            // sequence; do not treat a staged controller ACK as a TCP rebind.
+            return self.replace_service_core_with_config(path).await;
         }
         match plan_config_application(&self.attempt_staging(path).await) {
             ConfigApplication::Fail(message) => {
@@ -506,6 +531,21 @@ impl CoreManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lan_policy_restarts_on_effective_enable_disable_and_custom_address_change() -> anyhow::Result<()> {
+        use super::lan_binding_requires_restart as requires_restart;
+        let off = serde_yaml_ng::from_str("{allow-lan: false, bind-address: '127.0.0.1'}")?;
+        let disabled_address = serde_yaml_ng::from_str("{allow-lan: false, bind-address: '*'}")?;
+        let enabled = serde_yaml_ng::from_str("{allow-lan: true, bind-address: '*'}")?;
+        let custom = serde_yaml_ng::from_str("{allow-lan: true, bind-address: '192.0.2.1'}")?;
+        assert!(!requires_restart(None, Some(&off)));
+        assert!(!requires_restart(Some(&off), Some(&disabled_address)));
+        assert!(!requires_restart(Some(&enabled), Some(&enabled)));
+        assert!(requires_restart(Some(&off), Some(&enabled)));
+        assert!(requires_restart(Some(&enabled), Some(&off)));
+        assert!(requires_restart(Some(&enabled), Some(&custom)));
+        Ok(())
+    }
     use super::{ConfigApplication, StageAttempt, StageRequest, plan_config_application, stage_with_confirmation};
     use clash_verge_service_ipc::{StageRejection, StageRuntimeOutcome};
     use std::{cell::Cell, time::Duration};

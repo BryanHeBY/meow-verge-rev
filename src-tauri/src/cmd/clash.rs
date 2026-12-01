@@ -24,7 +24,18 @@ pub async fn copy_clash_env() -> CmdResult {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_clash_info() -> CmdResult<ClashInfo> {
-    Ok(Config::clash().await.data_arc().get_client_info())
+    let mut info = Config::clash().await.data_arc().get_client_info();
+    let manager = CoreManager::global();
+    let generation = manager.current_core_readiness_generation();
+    let runtime = Config::runtime().await.data_arc();
+    if generation.is_some() && generation == manager.current_core_readiness_generation() {
+        info.allow_lan_effective = runtime
+            .config
+            .as_ref()
+            .and_then(|mapping| mapping.get("allow-lan"))
+            .and_then(serde_yaml_ng::Value::as_bool);
+    }
+    Ok(info)
 }
 
 #[tauri::command]

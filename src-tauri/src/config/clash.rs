@@ -17,14 +17,18 @@ pub struct IClashTemp(pub Mapping);
 impl IClashTemp {
     pub async fn new() -> Self {
         let clash_path_result = dirs::clash_path();
-        let map_result = if let Ok(path) = clash_path_result {
-            help::read_mapping(&path).await
+        let map_result = if let Ok(path) = &clash_path_result {
+            help::read_mapping(path).await
         } else {
             Err(anyhow::anyhow!("Failed to get clash path"))
         };
 
         match map_result {
             Ok(mut map) => {
+                // A stored legacy value was treated as Off unless it was a boolean true.
+                // Keep that safety property until the user explicitly chooses inheritance.
+                normalize_saved_allow_lan(&mut map);
+
                 let template_map = Self::template().0;
                 for (key, value) in template_map.into_iter() {
                     if !map.contains_key(&key) {
@@ -48,13 +52,24 @@ impl IClashTemp {
                     Type::Config,
                     "failed to load clash config, using template: {err:#}"
                 );
-                Self::template()
+                let mut fallback = Self::template();
+                let truly_absent = if let Ok(path) = &clash_path_result {
+                    matches!(tokio::fs::try_exists(path).await, Ok(false))
+                } else {
+                    false
+                };
+                if !truly_absent {
+                    // A broken or unreadable old settings file is not permission to expose ports.
+                    fallback.0.insert("allow-lan".into(), false.into());
+                }
+                fallback
             }
         }
     }
 
     pub fn template() -> Self {
         let mut map = Mapping::new();
+        map.insert(ALLOW_LAN_POLICY_KEY.into(), true.into());
         let mut tun_config = Mapping::new();
         let mut cors_map = Mapping::new();
 
@@ -74,7 +89,6 @@ impl IClashTemp {
         map.insert("socks-port".into(), network::ports::DEFAULT_SOCKS.into());
         map.insert("port".into(), network::ports::DEFAULT_HTTP.into());
         map.insert("log-level".into(), "info".into());
-        map.insert("allow-lan".into(), false.into());
         map.insert("ipv6".into(), true.into());
         map.insert("mode".into(), "rule".into());
         map.insert(
@@ -147,7 +161,10 @@ impl IClashTemp {
         for (key, value) in patch.iter() {
             // The TUN editor only sends changed GUI fields. Merge them into
             // the saved config, not the runtime projection of the profile.
-            if key.as_str() == Some("tun")
+            if key.as_str() == Some("allow-lan") && value.is_null() {
+                // A reset removes the override from the saved document.
+                self.0.remove(key);
+            } else if key.as_str() == Some("tun")
                 && let Some(Value::Mapping(saved)) = self.0.get_mut(key)
                 && let Value::Mapping(changes) = value
             {
@@ -170,6 +187,8 @@ impl IClashTemp {
         let config = &self.0;
 
         ClashInfo {
+            allow_lan_override: allow_lan_override(config),
+            allow_lan_effective: None,
             mixed_port: Self::guard_mixed_port(config),
             socks_port: Self::guard_socks_port(config),
             port: Self::guard_port(config),
@@ -274,8 +293,37 @@ impl IClashTemp {
     }
 }
 
+// This belongs only to clash.yaml, never to generated/forwarded core YAML.
+pub(crate) const ALLOW_LAN_POLICY_KEY: &str = "x-mvr-allow-lan-policy-v1";
+
+pub(crate) fn allow_lan_override(saved: &Mapping) -> Option<bool> {
+    // Presence of an old malformed value remains a conservative explicit Off.
+    saved.get("allow-lan").map(|value| value.as_bool().unwrap_or(false))
+}
+
+pub(crate) fn effective_allow_lan(profile: &Mapping, saved: &Mapping) -> bool {
+    allow_lan_override(saved).unwrap_or_else(|| profile.get("allow-lan").and_then(Value::as_bool).unwrap_or(false))
+}
+
+fn normalize_saved_allow_lan(saved: &mut Mapping) {
+    let knows_inheritance = saved.get(ALLOW_LAN_POLICY_KEY).and_then(Value::as_bool) == Some(true);
+    if !knows_inheritance && !saved.contains_key("allow-lan") {
+        // Old files without the key were also read as Off by the old template.
+        // Preserve that on upgrade so a profile cannot open LAN unexpectedly.
+        saved.insert("allow-lan".into(), false.into());
+    }
+    if let Some(value) = saved.get_mut("allow-lan")
+        && !value.is_bool()
+    {
+        *value = false.into();
+    }
+    saved.insert(ALLOW_LAN_POLICY_KEY.into(), true.into());
+}
+
 #[derive(Default, Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 pub struct ClashInfo {
+    pub allow_lan_override: Option<bool>,
+    pub allow_lan_effective: Option<bool>,
     /// clash core port
     pub mixed_port: u16,
     pub socks_port: u16,
@@ -298,6 +346,8 @@ fn test_clash_info() {
 
     fn get_result<S: Into<String>>(port: u16, server: S) -> ClashInfo {
         ClashInfo {
+            allow_lan_override: None,
+            allow_lan_effective: None,
             mixed_port: port,
             socks_port: 7898,
             port: 7899,
@@ -412,6 +462,53 @@ mod tun_editor_patch_tests {
 
         clash.patch_config(&serde_yaml_ng::from_str("tun: null")?);
         assert_eq!(clash.0.get("tun"), Some(&Value::Null));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod allow_lan_tests {
+    use super::*;
+
+    #[test]
+    fn saved_allow_lan_overrides_or_inherits_without_changing_legacy_off() -> anyhow::Result<()> {
+        for (saved, policy) in [
+            ("{}", Some(false)),
+            ("{x-mvr-allow-lan-policy-v1: true}", None),
+            ("{x-mvr-allow-lan-policy-v1: false}", Some(false)),
+            ("{allow-lan: true}", Some(true)),
+            ("{allow-lan: false}", Some(false)),
+            ("{allow-lan: null}", Some(false)),
+            ("{allow-lan: unexpected}", Some(false)),
+        ] {
+            let mut saved: Mapping = serde_yaml_ng::from_str(saved)?;
+            normalize_saved_allow_lan(&mut saved);
+            assert_eq!(allow_lan_override(&saved), policy);
+            for (profile, inherited) in [
+                ("{}", false),
+                ("{allow-lan: false}", false),
+                ("{allow-lan: true}", true),
+                ("{allow-lan: null}", false),
+                ("{allow-lan: 'true'}", false),
+            ] {
+                let profile = serde_yaml_ng::from_str(profile)?;
+                assert_eq!(effective_allow_lan(&profile, &saved), policy.unwrap_or(inherited));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn allow_lan_reset_removes_the_key_across_saved_yaml_roundtrip() -> anyhow::Result<()> {
+        let mut saved = IClashTemp::template();
+        assert!(!saved.0.contains_key("allow-lan"));
+        for value in ["true", "false", "null"] {
+            saved.patch_config(&serde_yaml_ng::from_str(&format!("allow-lan: {value}"))?);
+            let encoded = serde_yaml_ng::to_string(&saved.0)?;
+            let mut decoded = serde_yaml_ng::from_str(&encoded)?;
+            normalize_saved_allow_lan(&mut decoded);
+            assert_eq!(allow_lan_override(&decoded), value.parse().ok());
+        }
         Ok(())
     }
 }

@@ -316,6 +316,7 @@ const CONTROL_PLANE_KEYS: &[&str] = &[
     "tproxy-port",
     "mode",
     "allow-lan",
+    crate::config::ALLOW_LAN_POLICY_KEY,
     "log-level",
     "ipv6",
     "unified-delay",
@@ -560,10 +561,11 @@ fn ensure_lan_bind_address(mut config: Mapping) -> Mapping {
     let allow_lan = config.get("allow-lan").and_then(Value::as_bool).unwrap_or(false);
 
     if allow_lan
-        && config
-            .get("bind-address")
-            .and_then(Value::as_str)
-            .is_some_and(is_loopback_bind_address)
+        && (matches!(config.get("bind-address"), None | Some(Value::Null))
+            || config
+                .get("bind-address")
+                .and_then(Value::as_str)
+                .is_some_and(is_loopback_bind_address))
     {
         config.insert(Value::from("bind-address"), Value::from("*"));
     }
@@ -591,7 +593,11 @@ fn merge_default_config(
     #[cfg(not(target_os = "windows"))] redir_enabled: bool,
     #[cfg(target_os = "linux")] tproxy_enabled: bool,
 ) -> Mapping {
-    for (key, value) in clash_config.into_iter() {
+    let allow_lan = crate::config::effective_allow_lan(&config, &clash_config);
+    for (key, value) in clash_config {
+        if matches!(key.as_str(), Some("allow-lan" | crate::config::ALLOW_LAN_POLICY_KEY)) {
+            continue;
+        }
         if key.as_str() == Some("tun") {
             if let Value::Mapping(patch_tun) = value {
                 let mut tun = take_mapping(&mut config, "tun");
@@ -650,6 +656,8 @@ fn merge_default_config(
         }
     }
 
+    config.remove(crate::config::ALLOW_LAN_POLICY_KEY);
+    config.insert(Value::from("allow-lan"), Value::from(allow_lan));
     config
 }
 
@@ -1710,6 +1718,38 @@ mod tests {
             disabled.get("bind-address").and_then(serde_yaml_ng::Value::as_str),
             Some("127.0.0.1")
         );
+    }
+
+    #[test]
+    fn allow_lan_profile_policy_does_not_export_migration_marker_or_accept_overrides() {
+        let saved = mapping("{x-mvr-allow-lan-policy-v1: true}");
+        let raw = mapping("{allow-lan: true, x-mvr-allow-lan-policy-v1: false}");
+        let generated = super::merge_default_config(
+            raw,
+            saved,
+            false,
+            false,
+            false,
+            #[cfg(not(target_os = "windows"))]
+            false,
+            #[cfg(target_os = "linux")]
+            false,
+        );
+        assert_eq!(
+            generated.get("allow-lan").and_then(serde_yaml_ng::Value::as_bool),
+            Some(true)
+        );
+        assert!(!generated.contains_key(crate::config::ALLOW_LAN_POLICY_KEY));
+        assert_eq!(
+            super::ensure_lan_bind_address(generated.clone())
+                .get("bind-address")
+                .and_then(serde_yaml_ng::Value::as_str),
+            Some("*"),
+        );
+        let override_config = mapping("{allow-lan: false, x-mvr-allow-lan-policy-v1: true}");
+        let enforced = super::enforce_control_plane(override_config, super::snapshot_control_plane(&generated));
+        assert!(enforced["allow-lan"].as_bool().is_some_and(|enabled| enabled));
+        assert!(!enforced.contains_key(crate::config::ALLOW_LAN_POLICY_KEY));
     }
 
     #[test]
