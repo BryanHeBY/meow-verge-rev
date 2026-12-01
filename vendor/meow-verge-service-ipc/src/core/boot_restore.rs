@@ -74,7 +74,6 @@ pub(super) fn cancel(expected: Option<&ActiveOwnerState>) {
 
 /// Captures only the formerly authorized owner and exact desired generation.
 /// Its completion covers launch admission, not whether a retained child was reaped.
-#[cfg_attr(not(test), expect(dead_code, reason = "the staged OFF command will use the ticket"))]
 pub(super) fn cancel_launch_for_intent(
     owner: &ActiveOwnerState,
     desired_generation: u64,
@@ -91,10 +90,6 @@ pub(super) fn cancel_launch_for_intent(
 
 /// Await outside the owner lifecycle lock: a cancelling boot task can already
 /// be queued for that lock and needs to recheck the fence before it finishes.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the staged OFF command will await the ticket")
-)]
 pub(super) async fn await_cancelled_launch(
     mut completion: watch::Receiver<bool>,
     deadline: tokio::time::Instant,

@@ -4,27 +4,27 @@ use crate::core::process::ProcessIdentity;
 use tokio::{sync::oneshot, time::Instant};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct LaunchIdentity {
-    pub(super) owner_key: String,
-    pub(super) owner_generation: u64,
-    pub(super) desired_generation: u64,
+pub(in crate::core) struct LaunchIdentity {
+    pub(in crate::core) owner_key: String,
+    pub(in crate::core) owner_generation: u64,
+    pub(in crate::core) desired_generation: u64,
 }
 
 #[derive(Debug)]
-pub(super) struct ExpectedChild {
-    pub(super) launch: LaunchIdentity,
-    pub(super) pid: u32,
-    pub(super) process: ProcessIdentity,
+pub(in crate::core) struct ExpectedChild {
+    pub(in crate::core) launch: LaunchIdentity,
+    pub(in crate::core) pid: u32,
+    pub(in crate::core) process: ProcessIdentity,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ScopedReap {
+pub(in crate::core) enum ScopedReap {
     Reaped,
     AlreadyReaped,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ReapError {
+pub(in crate::core) enum ReapError {
     StaleLaunch,
     StaleChild,
     Unknown,
@@ -32,7 +32,7 @@ pub(super) enum ReapError {
     TimedOut,
 }
 
-pub(super) enum ObservedChild<'a> {
+pub(in crate::core) enum ObservedChild<'a> {
     Held {
         pid: u32,
         process: &'a ProcessIdentity,
@@ -45,14 +45,14 @@ pub(super) enum ObservedChild<'a> {
     Unknown,
 }
 
-pub(super) struct Request {
-    pub(super) expected: ExpectedChild,
-    pub(super) kill_by: Instant,
-    pub(super) reply: Option<oneshot::Sender<Result<ScopedReap, ReapError>>>,
+pub(in crate::core) struct Request {
+    pub(in crate::core) expected: ExpectedChild,
+    pub(in crate::core) kill_by: Instant,
+    pub(in crate::core) reply: Option<oneshot::Sender<Result<ScopedReap, ReapError>>>,
 }
 
 impl Request {
-    pub(super) fn finish(&mut self, result: Result<ScopedReap, ReapError>) {
+    pub(in crate::core) fn finish(&mut self, result: Result<ScopedReap, ReapError>) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(result);
         }
@@ -62,7 +62,7 @@ impl Request {
 /// Check immediately on the watchdog that owns the ChildGuard. The observation
 /// for Reaped must come from that guard's recorded wait, never a path or PID
 /// absence. A successful held match does not itself issue a reap receipt.
-pub(super) fn authorize_reap(
+pub(in crate::core) fn authorize_reap(
     expected: &ExpectedChild,
     launch: &LaunchIdentity,
     observed: ObservedChild<'_>,
@@ -85,7 +85,7 @@ pub(super) fn authorize_reap(
 }
 
 /// Bound the caller's wait without cancelling the watchdog's actual reaping.
-pub(super) async fn wait_for_reap(
+pub(in crate::core) async fn wait_for_reap(
     receipt: oneshot::Receiver<Result<ScopedReap, ReapError>>,
     deadline: Instant,
 ) -> Result<ScopedReap, ReapError> {
@@ -99,7 +99,7 @@ pub(super) async fn wait_for_reap(
 /// commands. A rejected request may not discard the startup progress reader.
 /// Acceptance is based on the latest observation in the watchdog, not a
 /// manager-side snapshot.
-pub(super) async fn await_readiness_or_scoped_stop<T, C>(
+pub(in crate::core) async fn await_readiness_or_scoped_stop<T, C>(
     readiness: impl std::future::Future<Output = T>,
     requests: &mut tokio::sync::mpsc::Receiver<C>,
     mut accepts: impl FnMut(&mut C) -> bool,
