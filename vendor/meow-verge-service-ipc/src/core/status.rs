@@ -43,6 +43,108 @@ pub async fn service_status_snapshot(owner: &AuthenticatedOwner) -> Result<Servi
     })
 }
 
+/// Give a caller who already owns the exact proof a point-in-time receipt of
+/// the preserved Linux boot child, without ever mutating desired state.
+#[cfg(target_os = "linux")]
+pub(super) async fn recovered_session_evidence(
+    owner: &AuthenticatedOwner,
+    active: &crate::core::desired::ActiveOwnerState,
+) -> Result<crate::RecoveredSessionEvidence> {
+    use crate::core::{manager::CORE_MANAGER, process::process_identity, runtime::read_core_runtime_record};
+    use anyhow::{Context as _, ensure};
+
+    ensure!(
+        active.identity == owner.identity && std::path::Path::new(&active.app_data_root) == owner.app_data_root,
+        "recovered session application data root does not match the authenticated owner"
+    );
+
+    let before = core_status_snapshot();
+    ensure!(
+        eligible_retained_core(
+            before.retained_boot_core,
+            before.pending_boot_ipc,
+            core_lifecycle_state()
+        ),
+        "retained boot core is not ready"
+    );
+    let status = service_status_snapshot(owner).await?;
+    ensure!(
+        status.active_generation == Some(active.generation)
+            && status.desired_core_should_be_running
+            && status.service_state == ServiceLifecycleState::Running
+            && status.core_pid == before.core_pid
+            && status.core_started_at == before.core_started_at,
+        "recovered owner or running core changed"
+    );
+    let pid = before.core_pid.context("retained boot core has no process")?;
+    let (managed_pid, config) = CORE_MANAGER
+        .lock()
+        .await
+        .running_core_config()
+        .context("recovered core is not managed")?;
+    let record = read_core_runtime_record()
+        .await?
+        .context("recovered core runtime record absent")?;
+    ensure!(
+        managed_pid == pid
+            && record.pid == pid
+            && record.identity.executable_inode.is_some()
+            && record.ipc_path == config.core_config.core_ipc_path,
+        "runtime record does not identify the retained child"
+    );
+    // This SHA came from verified packaged boot and the manager held that
+    // executable inode across spawn. Check the same running inode here.
+    let core_sha256 = config
+        .core_config
+        .expected_core_sha256
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .context("retained child has no verified digest")?;
+    ensure!(
+        private_controller_belongs_to_child(&record.ipc_path, pid).await
+            && process_identity(pid)?.is_some_and(|identity| identity.matches_recorded(&record.identity)),
+        "retained process or its private controller is no longer available"
+    );
+    ensure_owner_read_fence(Some(active)).await?;
+    let desired_after = load_owner_desired_state(&owner.key).await?;
+    let after = core_status_snapshot();
+    ensure!(
+        after.core_pid == before.core_pid
+            && after.core_started_at == before.core_started_at
+            && eligible_retained_core(after.retained_boot_core, after.pending_boot_ipc, core_lifecycle_state())
+            && desired_after.core_should_be_running
+            && desired_after.generation == status.desired_generation
+            && process_identity(pid)?.is_some_and(|identity| identity.matches_recorded(&record.identity)),
+        "recovered owner or running core changed during proof"
+    );
+    Ok(crate::RecoveredSessionEvidence {
+        active_generation: active.generation,
+        desired_generation: status.desired_generation,
+        core_pid: pid,
+        process_start_ticks: record.identity.started_at,
+        core_sha256,
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn private_controller_belongs_to_child(path: &str, pid: u32) -> bool {
+    // Path controls alone are insufficient: the owner can write the socket
+    // directory. Verify the identity of the connection, not just its name.
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_millis(300), tokio::net::UnixStream::connect(path))
+        .await
+        .ok()
+        .and_then(std::io::Result::ok)
+        .and_then(|stream| stream.peer_cred().ok())
+        .and_then(|cred| cred.pid())
+        .and_then(|peer_pid| u32::try_from(peer_pid).ok())
+        == Some(pid)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn eligible_retained_core(retained: bool, pending: bool, state: ServiceLifecycleState) -> bool {
+    retained && !pending && state == ServiceLifecycleState::Running
+}
+
 fn effective_service_state(
     reported: ServiceLifecycleState,
     core_reported: ServiceLifecycleState,
@@ -71,6 +173,32 @@ mod tests {
     use crate::core::desired::{clear_active_owner, commit_active_owner_session};
     use crate::{OwnerIdentity, ServiceLifecycleState};
     use serial_test::serial;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn private_socket_requires_the_actual_peer_pid() -> anyhow::Result<()> {
+        let path = std::env::temp_dir().join(format!("mvr-test-recovered-peer-{}.sock", std::process::id()));
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let path_str = path.to_str().expect("fixture path");
+        let matched = super::private_controller_belongs_to_child(path_str, std::process::id()).await;
+        let mismatched = super::private_controller_belongs_to_child(path_str, u32::MAX).await;
+        drop(listener);
+        std::fs::remove_file(path)?;
+        assert!(matched);
+        assert!(!mismatched);
+        Ok(())
+    }
+
+    #[test]
+    fn retained_evidence_excludes_pending_failed_and_ordinary_children() {
+        use super::eligible_retained_core;
+        assert!(eligible_retained_core(true, false, ServiceLifecycleState::Running));
+        assert!(!eligible_retained_core(true, true, ServiceLifecycleState::Running));
+        assert!(!eligible_retained_core(false, false, ServiceLifecycleState::Running));
+        for phase in [ServiceLifecycleState::RecoveringCore, ServiceLifecycleState::Fatal] {
+            assert!(!eligible_retained_core(true, false, phase));
+        }
+    }
 
     #[test]
     fn core_recovery_takes_precedence_over_ipc_running_state() {

@@ -401,6 +401,8 @@ pub(super) struct CoreStatusSnapshot {
     pub(super) restart_count: u32,
     pub(super) last_recovery_at: Option<u64>,
     pub(super) pending_boot_ipc: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) retained_boot_core: bool,
 }
 
 impl CoreStatusSnapshot {
@@ -413,6 +415,10 @@ impl CoreStatusSnapshot {
         self.core_pid = None;
         self.core_started_at = None;
         self.pending_boot_ipc = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.retained_boot_core = false;
+        }
     }
 }
 
@@ -583,6 +589,10 @@ impl CoreManager {
             *status = CoreStatusSnapshot::default();
             status.started(child_pid);
             status.pending_boot_ipc = startup == StartupReadiness::RetainedBoot;
+            #[cfg(target_os = "linux")]
+            {
+                status.retained_boot_core = status.pending_boot_ipc;
+            }
         }
         self.running_config = Some(config.clone());
 
