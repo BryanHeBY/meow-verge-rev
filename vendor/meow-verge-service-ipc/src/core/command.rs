@@ -9,6 +9,8 @@ pub enum IpcCommand {
     InspectInstallation,
     #[strum(serialize = "/status")]
     Status,
+    #[strum(serialize = "/clash/recovered-session-v9")]
+    RecoveredSessionEvidence,
     #[strum(serialize = "/clash/logs")]
     GetClashLogs,
 

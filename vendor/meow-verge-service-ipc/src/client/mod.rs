@@ -241,6 +241,22 @@ pub async fn get_status(credentials: &OwnerCredentials) -> Result<Response<Servi
     protected_call(Verb::Get, IpcCommand::Status, credentials, None, (), None).await
 }
 
+#[cfg(target_os = "linux")]
+pub async fn recovered_session_evidence(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+) -> Result<Response<crate::RecoveredSessionEvidence>> {
+    protected_call(
+        Verb::Post,
+        IpcCommand::RecoveredSessionEvidence,
+        credentials,
+        Some(session),
+        (),
+        None,
+    )
+    .await
+}
+
 pub async fn is_reinstall_service_needed() -> bool {
     is_ipc_path_exists()
         && match get_version().await {

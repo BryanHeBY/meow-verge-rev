@@ -15,7 +15,7 @@ pub(super) struct ProcessIdentity {
 }
 
 impl ProcessIdentity {
-    fn matches_recorded(&self, expected: &Self) -> bool {
+    pub(super) fn matches_recorded(&self, expected: &Self) -> bool {
         if self.started_at != expected.started_at {
             return false;
         }

@@ -1084,6 +1084,30 @@ fn create_ipc_router() -> Result<Router> {
             })
             .await
         });
+    #[cfg(target_os = "linux")]
+    let router = router.post(IpcCommand::RecoveredSessionEvidence.as_ref(), |ctx| async move {
+        let (request, owner) = match authenticate_request::<AuthenticatedSessionRequest<()>>(&ctx) {
+            ControlFlow::Continue(authenticated) => authenticated,
+            ControlFlow::Break(response) => return response,
+        };
+        let result = tokio::time::timeout(Duration::from_millis(1000), async {
+            let _lifecycle = OWNER_LIFECYCLE_LOCK.lock().await;
+            let active = match require_active_session(&owner, &request.session).await {
+                Ok(active) => active,
+                Err(error) => return service_error(error),
+            };
+            match crate::core::status::recovered_session_evidence(&owner, &active).await {
+                Ok(evidence) => ok_json(evidence),
+                Err(_) => service_unavailable("Recovered core evidence is unavailable"),
+            }
+        })
+        .await;
+        match result {
+            Ok(response) => response,
+            Err(_) => service_unavailable("Recovered core verification timed out"),
+        }
+    });
+
     Ok(router)
 }
 

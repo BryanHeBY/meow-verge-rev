@@ -62,6 +62,12 @@ impl ProtocolInfo {
             && self.supports_client(ProtocolVersion::current(), crate::MIN_REQUIRED_SERVICE_REVISION)
     }
 
+    /// Read-only proof of the exact already-issued session and retained Linux child.
+    pub const fn supports_recovered_session(&self) -> bool {
+        self.protocol.epoch == ProtocolVersion::current().epoch
+            && self.protocol.revision >= crate::MIN_SERVICE_REVISION_FOR_RECOVERED_SESSION
+    }
+
     pub const fn supports_verified_core_launch(&self) -> bool {
         self.protocol.epoch == ProtocolVersion::current().epoch
             && self.protocol.revision >= crate::MIN_SERVICE_REVISION_FOR_VERIFIED_CORE_LAUNCH
@@ -316,6 +322,16 @@ impl ServiceLifecycleState {
     }
 }
 
+/// Point-in-time receipt; never grants a lease or carries its proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveredSessionEvidence {
+    pub active_generation: u64,
+    pub desired_generation: u64,
+    pub core_pid: u32,
+    pub process_start_ticks: u64,
+    pub core_sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceStatusSnapshot {
     pub is_active: bool,
@@ -387,6 +403,15 @@ mod tests {
         MacosProxyConfig, OwnerIdentity, ProtocolInfo, ProtocolVersion, RuntimeBundle, ServiceErrorCode,
         StartClashRequest, owner_key,
     };
+
+    #[test]
+    fn recovered_session_is_opt_in_and_old_service_stays_compatible() {
+        let mut old = ProtocolInfo::current();
+        old.protocol.revision = 8;
+        assert!(old.supports_verified_core_launch());
+        assert!(!old.supports_recovered_session());
+        assert!(ProtocolInfo::current().supports_recovered_session());
+    }
 
     #[test]
     fn service_250_contract_round_trips_owner_session_and_proxy() {
