@@ -131,7 +131,10 @@ export const commands = {
     payload: IVerge_Deserialize,
     expectedScopedOffer: string | null,
   ) =>
-    __TAURI_INVOKE<null>('patch_verge_config', { payload, expectedScopedOffer }),
+    __TAURI_INVOKE<null>('patch_verge_config', {
+      payload,
+      expectedScopedOffer,
+    }),
   testDelay: (url: string) => __TAURI_INVOKE<number>('test_delay', { url }),
   getAppDir: () => __TAURI_INVOKE<string>('get_app_dir'),
   copyIconFile: (path: string, iconInfo: IconInfo) =>
