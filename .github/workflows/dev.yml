@@ -175,6 +175,28 @@ jobs:
           MVR_TARGET: ${{ matrix.target }}
         run: ./scripts/verify-windows-native-tun-package.ps1
 
+      - name: Check native consent button matching
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        shell: powershell
+        run: ./scripts/windows-native-tun-uia.ps1 -Action self-test
+
+      - name: Verify installed Windows x64 TUN UI, traffic and cleanup
+        id: native_tun_smoke
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        timeout-minutes: 13
+        run: node scripts/smoke-windows-native-tun.mjs
+
+      - name: Retain failed opt-in Windows x64 smoke evidence
+        if: failure() && steps.native_tun_smoke.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-native-tun-smoke-failure-${{ github.sha }}
+          path: |
+            target/${{ matrix.target }}/release/bundle/nsis/*.exe
+            ${{ runner.temp }}/mvr-native-tun-evidence/*.json
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Label the opt-in Windows x64 installer
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
         shell: pwsh
