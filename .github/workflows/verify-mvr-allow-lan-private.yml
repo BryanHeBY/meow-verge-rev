@@ -1,4 +1,4 @@
-name: Validate MVR Allow LAN policy
+name: Validate MVR Allow LAN pre-push
 on:
   push:
     branches: [ci/mvr-allow-lan-b31df1c]
@@ -9,49 +9,48 @@ permissions:
 env:
   HUSKY: 0
   CARGO_INCREMENTAL: 0
-  TARGET: x86_64-unknown-linux-gnu
 
 jobs:
-  native-lan-owners:
+  exact-product-pre-push:
     if: github.repository == 'BryanHeBY/meow-verge-rev' && github.event_name == 'push' && github.ref == 'refs/heads/ci/mvr-allow-lan-b31df1c'
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 0
           submodules: recursive
-      - name: Verify exact product, diagnostic suffix and core
+      - name: Verify exact validation and application inputs
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 9e229b333e57ee8f8b11d95666dcea14d269b2df
-          test "$(git rev-parse HEAD~7)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
-          expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
-          test "$(git diff --name-only HEAD~7 HEAD)" = "$expected"
+          test "$(git rev-parse HEAD^)" = 0644d1ecc5f5355e44162997abb70da2c6177159
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/verify-mvr-allow-lan-private.yml
+          test "$(git rev-parse origin/dev)" = 7ed2a55292be7962e87a947d60f47ead7783085e
+          git switch -c accepted-lan-source b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          git branch --set-upstream-to=origin/dev
+          test "$(git rev-parse HEAD^{tree})" = 0851721bed7d39501743a5527da4963bfce2b277
+          test "$(git rev-parse HEAD~2)" = "$(git rev-parse '@{u}')"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: 'false'
+          prefix-key: 'v1-rust'
+          key: 'rust-shared-stable-ubuntu-22.04-x86_64-unknown-linux-gnu-contract'
           workspaces: |
             . -> target
-            vendor/meow-rs -> ../../target-meow
           cache-all-crates: true
-      - name: Install native dependencies on this disposable runner
+          cache-workspace-crates: true
+      - name: Install official desktop build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang cmake libclang-dev ninja-build pkg-config \
-            binutils file patchelf libssl-dev libxdo-dev libxslt1.1 \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb xdotool dbus-daemon iproute2 util-linux curl openbox webkitgtk-webdriver
-          dpkg-query -W webkitgtk-webdriver
-          command -v WebKitWebDriver
+          sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v6
         with:
           run_install: false
@@ -59,44 +58,21 @@ jobs:
         with:
           node-version: '26.13.1'
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Build exact pinned Meow and Linux helpers
-        env:
-          MEOW_BUILD_LINUX_SERVICE: '1'
-        run: pnpm run prebuild "$TARGET"
-      - name: Build native application without a package
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-          TAURI_ENV_TARGET_TRIPLE: x86_64-unknown-linux-gnu
-        run: pnpm tauri build --target "$TARGET" --no-bundle
-      - name: Verify actual native Allow LAN binds for Sidecar and Service
+      - run: pnpm install --frozen-lockfile
+      - name: Provision contract-only build placeholders
+        run: |
+          node --test scripts/meow-sidecar.test.mjs
+          node --input-type=module -e "import { verifyMeowSource } from './scripts/meow-sidecar.mjs'; await verifyMeowSource(process.cwd())"
+          mkdir -p src-tauri/sidecar src-tauri/resources dist
+          touch dist/index.html src-tauri/sidecar/verge-meow-x86_64-unknown-linux-gnu
+      - name: Install Cargo Make for the tracked hook
+        run: cargo install --locked cargo-make
+      - name: Run the unchanged pre-push hook for the exact dev update
         shell: bash
         run: |
           set -euo pipefail
-          tree="$(mktemp -d "$GITHUB_WORKSPACE/.mvr-native-lan.XXXXXX")"
-          mkdir -p "$tree/usr/bin"
-          release="target/$TARGET/release"
-          candidates=()
-          for name in meow-verge-rev clash-verge; do
-            [[ ! -f "$release/$name" ]] || candidates+=("$release/$name")
-          done
-          test "${#candidates[@]}" -eq 1
-          install -m755 "${candidates[0]}" "$tree/usr/bin/meow-verge-rev"
-          for name in verge-meow meow-verge-service meow-verge-service-install meow-verge-service-uninstall; do
-            install -m755 "src-tauri/sidecar/$name-$TARGET" "$tree/usr/bin/$name"
-          done
-          resources="$tree/usr/lib/Meow Verge Rev/resources"
-          mkdir -p "$resources"
-          for file in Country.mmdb ASN.mmdb geoip.dat geosite.dat; do
-            test -s "src-tauri/resources/$file"
-            install -m644 "src-tauri/resources/$file" "$resources/$file"
-          done
-          for binary in "$tree"/usr/bin/*; do
-            readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
-          done
-          for mode in sidecar service; do
-            sudo bash scripts/smoke-meow-native-gui.sh "$tree" --lan-mode "$mode" | tee "$tree/$mode.log"
-            grep -Fxq "VERIFIED Allow LAN $mode inherit: same owner, new approved worker, peer reachable" "$tree/$mode.log"
-            grep -Fxq "VERIFIED Allow LAN $mode off: same owner, new approved worker, peer refused" "$tree/$mode.log"
-            grep -Fxq "VERIFIED Allow LAN $mode on: same owner, new approved worker, peer reachable" "$tree/$mode.log"
-          done
+          test -z "$(git status --porcelain)"
+          test "$(git rev-list --count '@{u}..HEAD')" = 2
+          if git diff '@{u}..HEAD' --quiet -- '*.rs' Cargo.toml Cargo.lock; then exit 1; fi
+          if git diff '@{u}..HEAD' --quiet -- '*.tsx' '*.json'; then exit 1; fi
+          printf '%s %s %s %s\n' refs/heads/accepted-lan-source "$(git rev-parse HEAD)" refs/heads/dev "$(git rev-parse '@{u}')" | bash .husky/pre-push origin
