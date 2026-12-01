@@ -341,6 +341,7 @@ jobs:
             | tee "$RUNNER_TEMP/scoped-offline-repair.log"
           grep -Fx 'VERIFIED core-only refresh kept revision 9 and approved helper repair installed exact revision 10' "$RUNNER_TEMP/scoped-offline-repair.log"
           grep -Fx 'VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch' "$RUNNER_TEMP/scoped-offline-repair.log"
+          grep -Fx 'VERIFIED packaged app and helper restart honor durable OFF despite a failed local ON preference write' "$RUNNER_TEMP/scoped-offline-repair.log"
 
       - uses: actions/upload-artifact@v7
         if: ${{ !inputs.scoped_offline_qualification }}
