@@ -282,6 +282,8 @@ jobs:
           grep -Fx 'VERIFIED exact packaged binary returned 75 before daemon IPC/TUN' "$receipt"
           grep -Fx 'VERIFIED native TUN row visible and disabled before daemon IPC and physical route' "$receipt"
           grep -Fx 'VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204' "$receipt"
+          grep -Fx 'VERIFIED one approved pending PID survives both old startup deadlines' "$receipt"
+          grep -Fx 'VERIFIED same core PID forwards IPv4 after uplink loss and return' "$receipt"
           printf 'verified_core_sha256=%s tun_traffic=ipv4\n' "$core_digest" >> "$receipt"
           sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
 

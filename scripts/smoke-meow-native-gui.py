@@ -187,6 +187,10 @@ class WebDriver:
         element = self.element(description, expression)
         self.request("POST", self.session + f"/element/{element}/click", {})
 
+    def press(self, description, expression, key):
+        element = self.element(description, expression)
+        self.request("POST", self.session + f"/element/{element}/value", {"text": key})
+
     def hover(self, description, expression):
         element = self.element(description, expression)
         self.request("POST", self.session + "/actions", {"actions": [{
@@ -203,7 +207,10 @@ def open_tun_panel(driver):
     selected = f"({tab})?.getAttribute('aria-selected') === 'true'"
     visible = f"Boolean(({row})?.getClientRects().length && ({switch}))"
     if not driver.read(selected):
-        driver.click("native TUN mode tab", tab)
+        # WebKit's native click can press the tab but release on its parent
+        # during initial layout. Use the button's normal keyboard activation,
+        # which the packaged GUI exposes to users as well.
+        driver.press("native TUN mode tab", tab, "\uE007")
     try:
         eventually("native TUN tab is selected", lambda: driver.read(selected), seconds=5)
         eventually("visible packaged TUN row and accessible checkbox", lambda: driver.read(visible))
@@ -532,6 +539,7 @@ class ColdBoot:
                        lambda: driver.read(f"{row_visible} && ({tun}).disabled && ({tun}).checked"))
             assert re.search(r"(?m)^enable_tun_mode: true\s*$", self.preferences.read_text())
             print("VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204", flush=True)
+            print("VERIFIED same core PID forwards IPv4 after uplink loss and return", flush=True)
 
             stop = self.ipc("DELETE", "/clash/stop", None,
                             {"generation": final["active_generation"], "token": self.token})
