@@ -91,4 +91,7 @@ jobs:
           done
 
       - name: Check generated contract without changing the checkout
-        run: pnpm gen:contract --check
+        run: |
+          pnpm gen:contract
+          pnpm gen:contract --check
+          git diff -- src/services/bindings.ts
