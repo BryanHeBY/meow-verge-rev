@@ -192,15 +192,20 @@ function Get-AllowLanCandidates {
     $current = $_.Current
     $pattern = $null
     $hasToggle = $_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)
-    [pscustomobject]@{ SameOwner = $current.ProcessId -eq $AppProcessId;
+    $scroll = $null
+    $hasScroll = $_.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)
+    # The search is scoped to descendants of the verified application HWND.
+    # WebView2 provider children may report a different renderer process ID.
+    [pscustomobject]@{ ProviderProcessId = $current.ProcessId;
       Type = $current.ControlType.ProgrammaticName; Offscreen = $current.IsOffscreen;
-      Enabled = $current.IsEnabled; HasToggle = $hasToggle; Pattern = $pattern }
+      Enabled = $current.IsEnabled; HasToggle = $hasToggle; Pattern = $pattern;
+      HasScroll = $hasScroll; Scroll = $scroll }
   }
 }
 function Describe-AllowLan {
   $matches = @(Get-AllowLanCandidates)
   $flags = @($matches | ForEach-Object {
-    "type=$($_.Type),owner=$($_.SameOwner),offscreen=$($_.Offscreen),enabled=$($_.Enabled),toggle=$($_.HasToggle)"
+    "type=$($_.Type),providerPid=$($_.ProviderProcessId),offscreen=$($_.Offscreen),enabled=$($_.Enabled),toggle=$($_.HasToggle),scroll=$($_.HasScroll)"
   })
   "Allow LAN exact-name candidates=$($matches.Count) [$($flags -join '; ')]"
 }
@@ -217,46 +222,28 @@ if (!$settings.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::P
   throw 'Settings navigation lacks native InvokePattern'
 }
 $invoke.Invoke()
-# Settings is a scroll container. Find the row through the app's real Settings
-# search, which locates and scrolls to the live control without toggling it.
-$search = Wait-ForValue 'the Settings search edit' {
+# Verify this is the settings page, then scroll the actual switch into view
+# using its native accessibility provider. Never send global keys or toggle it.
+$null = Wait-ForValue 'the Settings page search edit' {
   $edits = @(Get-VisibleNamed 'Search settings' | Where-Object {
     $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit
   })
   if ($edits.Count -gt 1) { throw 'Ambiguous Settings search edit' }
-  if ($edits.Count -eq 1) { $edits[0] }
+  if ($edits.Count -eq 1) { $true }
 } { Describe-AllowLan }
 $beforeLocate = Describe-AllowLan
-$shell = New-Object -ComObject WScript.Shell
-if (!$shell.AppActivate($AppProcessId)) { throw 'Could not activate the exact installed Settings window' }
-$search.SetFocus()
-function Assert-SearchFocused {
-  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-  if (!$focused -or $focused.Current.ProcessId -ne $AppProcessId -or
-      ![System.Windows.Automation.Automation]::Compare($focused, $search)) {
-    throw 'Refusing to send search keys outside the exact Settings edit'
-  }
-}
-Assert-SearchFocused
-$shell.SendKeys('Allow LAN')
-$null = Wait-ForValue 'an Allow LAN Settings search result' {
-  $lists = @(Get-VisibleNamed 'Search results')
-  foreach ($list in $lists) {
-    $matches = @(Get-Named $list 'Allow LAN' | Where-Object { !$_.Current.IsOffscreen })
-    if ($matches.Count -eq 1) { return $true }
-  }
-} { Describe-AllowLan }
-Assert-SearchFocused
-# Settings search handles Enter by locating the selected result and calling
-# scrollIntoView; no Enter is ever sent to a checkbox or other control.
-$shell.SendKeys('{ENTER}')
 $toggle = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
-  $matches = @(Get-AllowLanCandidates | Where-Object {
-    $_.SameOwner -and $_.HasToggle
-  })
+  $process.Refresh()
+  if ($process.HasExited -or $process.MainWindowHandle -ne [IntPtr]$root.Current.NativeWindowHandle -or
+      $root.Current.ProcessId -ne $AppProcessId) { throw 'The verified app window changed while reading Allow LAN' }
+  $matches = @(Get-AllowLanCandidates | Where-Object { $_.HasToggle })
   if ($matches.Count -gt 1) { throw "Ambiguous Allow LAN switch. $(Describe-AllowLan)" }
-  if ($matches.Count -eq 1 -and (Test-VisibleLoadedToggle $matches[0].Offscreen $matches[0].Enabled $matches[0].HasToggle)) {
-    $matches[0].Pattern
+  if ($matches.Count -eq 1) {
+    $candidate = $matches[0]
+    if (Test-VisibleLoadedToggle $candidate.Offscreen $candidate.Enabled $candidate.HasToggle) {
+      return $candidate.Pattern
+    }
+    if ($candidate.Offscreen -and $candidate.HasScroll) { $candidate.Scroll.ScrollIntoView() }
   }
 } { "Before locate: $beforeLocate. After locate: $(Describe-AllowLan)." }
 if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
