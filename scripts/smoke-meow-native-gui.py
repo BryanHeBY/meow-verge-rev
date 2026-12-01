@@ -777,12 +777,34 @@ class ColdBoot:
 
         sidebar = ("[...document.querySelectorAll(" + json.dumps(ROW) + ")]"
                    ".find(x=>x.innerText.replace(/\\s/g,'')==='设置')")
-        driver.press("open Settings through the sidebar", sidebar, "\uE007")
+        driver.click("open Settings through the sidebar", sidebar)
         selector = '[data-setting-target="settings.sections.clash.form.fields.allowLan"] input[role="switch"]'
         toggle = f"document.querySelector({json.dumps(selector)})"
         for expected in (True, False):
-            eventually("LAN switch editable with the confirmed inverse core state", lambda: driver.read(
-                f"Boolean(({toggle}) && !({toggle}).disabled && ({toggle}).checked === {str(not expected).lower()})"))
+            try:
+                eventually("LAN switch editable with the confirmed inverse core state", lambda: driver.read(
+                    f"Boolean(({toggle}) && !({toggle}).disabled && ({toggle}).checked === {str(not expected).lower()})"))
+            except AssertionError:
+                # Report only fixed-shape synthetic fixture observations.
+                snap = driver.read(f"""({{
+                    path: location.pathname,
+                    target: Boolean(document.querySelector('[data-setting-target$=".allowLan"]')),
+                    toggle: Boolean({toggle}),
+                    disabled: ({toggle})?.disabled,
+                    checked: ({toggle})?.checked,
+                    settingsNav: Boolean({sidebar})
+                }})""")
+                snap["controllerAllowLan"] = lan_state()
+                state = driver.request("POST", driver.session + "/execute/async", {
+                    "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    window.__TAURI_INTERNALS__.invoke('get_runtime_state', {}).then(state => done({
+                        mode: state.mode, connected: state.coreConnectionGeneration != null
+                    })).catch(() => done({unavailable: true}));""", "args": [],
+                })
+                snap["runtime"] = state
+                print("LAN UI diagnostic " + json.dumps(snap, sort_keys=True), flush=True)
+                raise
             assert lan_state() is (not expected)
             driver.press("toggle Allow LAN", toggle, " ")
             config = self.preferences.parent / "config.yaml"
@@ -794,7 +816,7 @@ class ColdBoot:
                                        f"({toggle}).checked === {str(expected).lower()})"))
         print("VERIFIED native Allow LAN toggled on/off with live and persisted values", flush=True)
         home = sidebar.replace("设置", "首页")
-        driver.press("return to Home before changing TUN", home, "\uE007")
+        driver.click("return to Home before changing TUN", home)
         open_tun_panel(driver)
 
     def exercise_authority_reopen(self, driver):
