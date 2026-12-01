@@ -29,7 +29,7 @@ pub(super) async fn arm() -> Result<Option<Arc<BootRestore>>> {
         return Ok(None);
     };
     let state = load_owner_desired_state(&active.owner_key).await?;
-    if !state.core_should_be_running {
+    if !state.boot_rearm_allowed() {
         return Ok(None);
     }
     let Some(mut config) = state.last_clash_config else {
@@ -108,7 +108,7 @@ impl BootRestore {
         }
         let state = load_owner_desired_state(&self.active.owner_key).await?;
         Ok(desired_generation_is_current(
-            state.core_should_be_running,
+            state.boot_rearm_allowed(),
             state.generation,
             self.generation,
         ))

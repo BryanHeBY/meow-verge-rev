@@ -26,6 +26,26 @@ pub struct DesiredState {
     pub updated_at: u64,
     #[serde(default)]
     pub persistence_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_scoped_tun_off: Option<PendingScopedTunOff>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PendingScopedTunOff {
+    owner_generation: u64,
+    desired_generation: u64,
+    pid: u32,
+    started_at: u64,
+    executable_inode: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl DesiredState {
+    pub(super) fn boot_rearm_allowed(&self) -> bool {
+        self.core_should_be_running && self.pending_scoped_tun_off.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +116,11 @@ pub async fn load_owner_desired_state(owner_key: &str) -> Result<DesiredState> {
 pub async fn persist_owner_core_started(owner: &AuthenticatedOwner, config: &ClashConfig) -> Result<DesiredState> {
     update_owner_desired_state(&owner.key, |state| {
         state.core_should_be_running = true;
+        #[cfg(target_os = "linux")]
+        {
+            // An explicit new start supersedes the old scoped attempt.
+            state.pending_scoped_tun_off = None;
+        }
         state.last_clash_config = Some(config.clone());
         state.last_writer_config = Some(config.log_config.clone());
     })
@@ -109,6 +134,10 @@ pub async fn persist_owner_core_stopped(owner: &AuthenticatedOwner) -> Result<De
 pub async fn persist_owner_core_stopped_by_key(owner_key: &str) -> Result<DesiredState> {
     update_owner_desired_state(owner_key, |state| {
         state.core_should_be_running = false;
+        #[cfg(target_os = "linux")]
+        {
+            state.pending_scoped_tun_off = None;
+        }
     })
     .await
 }
@@ -251,6 +280,13 @@ pub async fn restore_desired_state() -> Result<()> {
             warn!("Failed to restore writer config: {error}");
         }
         info!("Desired state does not require core restore");
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    if !state.boot_rearm_allowed() {
+        // An interrupted OFF cannot be acknowledged after a restart, but
+        // it also must not automatically start a replacement child.
         return Ok(());
     }
 
@@ -411,6 +447,73 @@ pub(super) async fn persist_boot_inhibit(active: &ActiveOwnerState, expected_gen
     Ok(state)
 }
 
+// The guarded transport is not routed yet. Exercise the exact storage
+// transaction through the isolated service paths before enabling a writer.
+#[cfg(all(target_os = "linux", test))]
+async fn stage_scoped_tun_off(active: &ActiveOwnerState, marker: PendingScopedTunOff) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    anyhow::ensure!(
+        state.boot_rearm_allowed()
+            && state.persistence_error.is_none()
+            && marker.owner_generation == active.generation
+            && marker.desired_generation == state.generation
+            && marker.pid != 0
+            && marker.started_at != 0
+            && marker.executable_inode.1 != 0,
+        "scoped TUN OFF admission no longer matches durable intent"
+    );
+    state.pending_scoped_tun_off = Some(marker);
+    persist_scoped_tun_off_state(active, state).await
+}
+
+#[cfg(all(target_os = "linux", test))]
+async fn complete_scoped_tun_off(
+    active: &ActiveOwnerState,
+    marker: &PendingScopedTunOff,
+    confirmed: bool,
+) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    anyhow::ensure!(
+        confirmed
+            && state.pending_scoped_tun_off.as_ref() == Some(marker)
+            && state.generation == marker.desired_generation
+            && active.generation == marker.owner_generation,
+        "scoped TUN OFF receipt is missing or stale"
+    );
+    state.generation = state
+        .generation
+        .checked_add(1)
+        .context("boot desired generation exhausted")?;
+    state.core_should_be_running = false;
+    state.pending_scoped_tun_off = None;
+    persist_scoped_tun_off_state(active, state).await
+}
+
+#[cfg(all(target_os = "linux", test))]
+async fn persist_scoped_tun_off_state(active: &ActiveOwnerState, mut state: DesiredState) -> Result<()> {
+    let path = service_paths()?.for_owner_key(&active.owner_key).desired_state_path();
+    state.updated_at = unix_timestamp_secs();
+    // Also fence this process if rename succeeds but the directory sync
+    // fails. Durability failure must never authorize a command or report OFF.
+    let mut fail_closed = load_owner_desired_state(&active.owner_key).await?;
+    if fail_closed.pending_scoped_tun_off.is_none() {
+        fail_closed.pending_scoped_tun_off = state.pending_scoped_tun_off.clone();
+    }
+    fail_closed.persistence_error = Some("Scoped TUN OFF durability uncertain".into());
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), fail_closed));
+    write_json_atomic(&path, &state).await?;
+    tokio::fs::File::open(path.parent().context("desired state has no parent directory")?)
+        .await?
+        .sync_all()
+        .await?;
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), state));
+    Ok(())
+}
+
 // Desired state is best-effort; authorization state remains strict.
 async fn read_owner_desired_state_resilient(path: &std::path::Path) -> DesiredState {
     if let Err(error) = secure_state_file_if_exists(path) {
@@ -546,6 +649,59 @@ fn unix_timestamp_secs() -> u64 {
 
 #[cfg(test)]
 mod owner_tests {
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn scoped_tun_off_crash_fence_and_matching_receipt() -> anyhow::Result<()> {
+        use super::*;
+        let owner = test_owner(91_503);
+        let active = commit_active_owner_session(&owner, &"74".repeat(32)).await?;
+        let path = service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        write_json_atomic(
+            &path,
+            &DesiredState {
+                core_should_be_running: true,
+                generation: 7,
+                ..DesiredState::default()
+            },
+        )
+        .await?;
+        let marker = PendingScopedTunOff {
+            owner_generation: active.generation,
+            desired_generation: 7,
+            pid: 23,
+            started_at: 105,
+            executable_inode: (3, 11),
+        };
+        let stale = PendingScopedTunOff {
+            desired_generation: 6,
+            ..marker.clone()
+        };
+        assert!(stage_scoped_tun_off(&active, stale).await.is_err());
+        assert!(load_owner_desired_state(&owner.key).await?.boot_rearm_allowed());
+        stage_scoped_tun_off(&active, marker.clone()).await?;
+        assert!(stage_scoped_tun_off(&active, marker.clone()).await.is_err());
+        // A disk read bypasses the optimistic cache and models a service restart.
+        let recovered = read_owner_desired_state_resilient(&path).await;
+        assert!(!recovered.boot_rearm_allowed());
+        assert!(recovered.core_should_be_running);
+        assert_eq!(recovered.pending_scoped_tun_off.as_ref(), Some(&marker));
+        assert!(complete_scoped_tun_off(&active, &marker, false).await.is_err());
+        let wrong_child = PendingScopedTunOff {
+            pid: 24,
+            ..marker.clone()
+        };
+        assert!(complete_scoped_tun_off(&active, &wrong_child, true).await.is_err());
+        complete_scoped_tun_off(&active, &marker, true).await?;
+        let applied = read_owner_desired_state_resilient(&path).await;
+        assert!(!applied.core_should_be_running);
+        assert_eq!(applied.generation, 8);
+        assert!(applied.pending_scoped_tun_off.is_none());
+        assert!(complete_scoped_tun_off(&active, &marker, true).await.is_err());
+        clear_active_owner().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     #[serial_test::serial]
