@@ -9,44 +9,47 @@ permissions:
 env:
   HUSKY: 0
   CARGO_INCREMENTAL: 0
+  TARGET: x86_64-unknown-linux-gnu
 
 jobs:
-  contract-and-lan-policy:
+  native-lan-owners:
     if: github.repository == 'BryanHeBY/meow-verge-rev' && github.event_name == 'push' && github.ref == 'refs/heads/ci/mvr-allow-lan-b31df1c'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 6
           submodules: recursive
-      - name: Verify exact validation and application inputs
+      - name: Verify exact product, diagnostic suffix and core
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
-          test "$(git rev-parse HEAD~3)" = 7ed2a55292be7962e87a947d60f47ead7783085e
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/verify-mvr-allow-lan-private.yml
+          test "$(git rev-parse HEAD^)" = ad7ceb71f678e7cb9b4cec1ddfc095649d14e65a
+          test "$(git rev-parse HEAD~2)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
+          test "$(git diff --name-only HEAD~2 HEAD)" = "$expected"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: 'false'
-          prefix-key: 'v1-rust'
-          key: 'rust-shared-stable-ubuntu-22.04-x86_64-unknown-linux-gnu-contract'
           workspaces: |
             . -> target
+            vendor/meow-rs -> ../../target-meow
           cache-all-crates: true
-          cache-workspace-crates: true
-      - name: Install official desktop build dependencies
+      - name: Install native dependencies on this disposable runner
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake libclang-dev ninja-build pkg-config \
+            binutils file patchelf libssl-dev libxdo-dev libxslt1.1 \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xdotool dbus-daemon iproute2 util-linux curl openbox webkit2gtk-driver
       - uses: pnpm/action-setup@v6
         with:
           run_install: false
@@ -54,36 +57,38 @@ jobs:
         with:
           node-version: '26.13.1'
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Provision contract-only build placeholders
-        run: |
-          node --test scripts/meow-sidecar.test.mjs
-          node --input-type=module -e "import { verifyMeowSource } from './scripts/meow-sidecar.mjs'; await verifyMeowSource(process.cwd())"
-          mkdir -p src-tauri/sidecar src-tauri/resources dist
-          touch dist/index.html src-tauri/sidecar/verge-meow-x86_64-unknown-linux-gnu
-      - name: Verify generated contract
-        run: pnpm gen:contract --check
-      - name: Verify frontend type, locales and controls
-        run: |
-          pnpm typecheck
-          pnpm i18n:types
-          git diff --exit-code -- src/types/generated
-          pnpm test src/components/setting/mods/allow-lan-setting.test.ts
-      - name: Verify Rust LAN policy and restart decisions without listeners
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Build exact pinned Meow and Linux helpers
+        env:
+          MEOW_BUILD_LINUX_SERVICE: '1'
+        run: pnpm run prebuild "$TARGET"
+      - name: Build native application without a package
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          TAURI_ENV_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+        run: pnpm tauri build --target "$TARGET" --no-bundle
+      - name: Verify actual native Allow LAN binds for Sidecar and Service
         shell: bash
         run: |
           set -euo pipefail
-          for test_name in \
-            saved_allow_lan_overrides_or_inherits_without_changing_legacy_off \
-            allow_lan_reset_removes_the_key_across_saved_yaml_roundtrip \
-            allow_lan_profile_policy_does_not_export_migration_marker_or_accept_overrides \
-            lan_policy_restarts_on_effective_enable_disable_and_custom_address_change
-          do
-            receipt="$(mktemp)"
-            cargo test --locked -p clash-verge --lib "$test_name" | tee "$receipt"
-            grep -Eq "^test .*::$test_name ... ok$" "$receipt"
-            grep -q "^test result: ok. 1 passed;" "$receipt"
-            rm -f "$receipt"
+          tree="$(mktemp -d "$GITHUB_WORKSPACE/.mvr-native-lan.XXXXXX")"
+          mkdir -p "$tree/usr/bin"
+          release="target/$TARGET/release"
+          candidates=()
+          for name in meow-verge-rev clash-verge; do
+            [[ ! -f "$release/$name" ]] || candidates+=("$release/$name")
           done
-      - name: Strict desktop library Clippy
-        run: cargo clippy --locked -p clash-verge --lib -- -D warnings
+          test "${#candidates[@]}" -eq 1
+          install -m755 "${candidates[0]}" "$tree/usr/bin/meow-verge-rev"
+          for name in verge-meow meow-verge-service meow-verge-service-install meow-verge-service-uninstall; do
+            install -m755 "src-tauri/sidecar/$name-$TARGET" "$tree/usr/bin/$name"
+          done
+          for binary in "$tree"/usr/bin/*; do
+            readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
+          done
+          for mode in sidecar service; do
+            sudo bash scripts/smoke-meow-native-gui.sh "$tree" --lan-mode "$mode" | tee "$tree/$mode.log"
+            grep -Fxq "VERIFIED Allow LAN $mode inherit: same owner, new approved worker, peer reachable" "$tree/$mode.log"
+            grep -Fxq "VERIFIED Allow LAN $mode off: same owner, new approved worker, peer refused" "$tree/$mode.log"
+            grep -Fxq "VERIFIED Allow LAN $mode on: same owner, new approved worker, peer reachable" "$tree/$mode.log"
+          done

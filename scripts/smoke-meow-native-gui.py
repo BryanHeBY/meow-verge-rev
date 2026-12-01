@@ -146,6 +146,13 @@ def peer(parent_inode):
             elif command.strip() == "ALLOW":
                 proxy.reject.clear()
                 print("ALLOWING", flush=True)
+            elif command.strip() == "LAN 27889":
+                try:
+                    with socket.create_connection(("192.0.2.2", 27889), timeout=1):
+                        result = "LAN_ACCEPTED"
+                except (ConnectionRefusedError, TimeoutError):
+                    result = "LAN_REFUSED"
+                print(result, flush=True)
             else:
                 raise RuntimeError("unexpected fixture command")
         dns.shutdown()
@@ -230,7 +237,7 @@ def open_tun_panel(driver):
     return switch, visible
 
 
-def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False, cold_digest=None):
+def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False, cold_digest=None, lan_mode=None):
     profile = {
         "mode": "rule", "allow-lan": False, "log-level": "warning",
         "dns": {"enable": True, "proxy-server-nameserver": [f"udp://{PROXY_IP}:53"]},
@@ -252,6 +259,9 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
         (directory / "profiles.yaml").write_text(
             "current: Lfixture\nitems:\n- uid: Lfixture\n  type: local\n"
             "  name: Demo-local.yaml\n  file: local.yaml\n  updated: 1795840000\n")
+        if lan_mode:
+            profile = {**profile, "allow-lan": True}
+            (directory / "clash.yaml").write_text("mixed-port: 27889\nallow-lan: false\n")
         (directory / "profiles/local.yaml").write_text(json.dumps(profile))
 
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
@@ -278,13 +288,13 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
     with child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
                env=env, stdout=subprocess.PIPE, text=True) as display:
         env["DISPLAY"] = ":" + display.stdout.readline().strip()
-        daemon = (contextlib.nullcontext() if cold else
+        daemon = (contextlib.nullcontext() if cold or lan_mode == "sidecar" else
                   child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         with child("openbox", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), daemon as service:
-            if not cold:
-                eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
-            else:
+            if cold:
                 cold.assert_no_daemon_or_route()
+            elif lan_mode != "sidecar":
+                eventually("private native service socket", Path("/run/meow-verge-service/service.sock").is_socket)
             if direct_window:
                 with child("/usr/bin/meow-verge-rev", env=env, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL) as app:
@@ -314,7 +324,9 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                 eventually("private WebKitWebDriver", ready)
                 driver.start()
                 try:
-                    if cold:
+                    if lan_mode:
+                        exercise_lan(driver, root, lan_mode, service, events, peer_input)
+                    elif cold:
                         cold.exercise(driver)
                     elif approval_digest:
                         eventually("packaged app in service mode",
@@ -724,6 +736,89 @@ def exercise(driver, events, peer_input):
     measure("group", "latency", "CONNECT")
 
 
+def exercise_lan(driver, root, mode, service, events, peer_input):
+    # This fixture is loaded only by the isolated wrapper. Our peer lives in
+    # a separate netns: a loopback-only bind cannot satisfy its TCP receipt.
+    mixed_port = 27889
+    save = root / "data/io.github.bryanheby.meow-verge-rev/clash.yaml"
+    link = "[...document.querySelectorAll('.MuiListItemButton-root')].find(e=>e.innerText.replace(/\\s/g,'')==='设置')"
+    selector = "document.querySelector('[data-setting-target=\"settings.sections.clash.form.fields.allowLan\"] select[aria-label]')"
+    with Path("/usr/bin/verge-meow").open("rb") as executable:
+        approved = hashlib.file_digest(executable, "sha256").hexdigest()
+
+    def worker():
+        if mode == "sidecar":
+            assert service is None and not ColdBoot.SERVICE.exists()
+            candidates = ColdBoot.process_ids("verge-meow")
+        else:
+            assert service is not None and service.poll() is None
+            candidates = ColdBoot.approved_worker_ids(service.pid)
+        if len(candidates) != 1:
+            return None
+        pid, start = candidates[0]
+        try:
+            with Path(f"/proc/{pid}/exe").open("rb") as executable:
+                assert hashlib.file_digest(executable, "sha256").hexdigest() == approved
+        except FileNotFoundError:
+            return None
+        return pid, start
+
+    def loopback_ready():
+        try:
+            with socket.create_connection(("127.0.0.1", mixed_port), timeout=0.3):
+                return True
+        except OSError:
+            return False
+
+    def probe_peer(expect):
+        peer_input.write(f"LAN {mixed_port}\n")
+        peer_input.flush()
+        try:
+            result = events.get(timeout=5)
+        except queue.Empty:
+            raise AssertionError("missing synthetic namespace peer TCP probe") from None
+        assert result == ("LAN_ACCEPTED" if expect else "LAN_REFUSED"), result
+
+    def persisted(choice):
+        current = save.read_text()
+        match = re.search(r"(?m)^allow-lan: (true|false)\s*$", current)
+        return (match is None if choice == "inherit" else
+                bool(match) and match[1] == ("true" if choice == "on" else "false"))
+
+    def change(choice, exposed, previous):
+        driver.element("enabled native Allow LAN select", f"({selector})?.disabled === false && ({selector})")
+        driver.request("POST", driver.session + "/execute/sync", {
+            "script": f"""const element = {selector};
+                element.value = arguments[0];
+                element.dispatchEvent(new Event('change', {{bubbles: true}}));""",
+            "args": [choice],
+        })
+        def ready():
+            current = worker()
+            return current if (
+                current and current != previous and loopback_ready() and persisted(choice)
+                and driver.read(f"({selector})?.value === {json.dumps(choice)} && !({selector}).disabled")
+            ) else None
+        current = eventually(f"{mode}: {choice}: owned worker replaced and choice persisted", ready, seconds=40)
+        assert not Path(f"/proc/{previous[0]}").exists(), "previous worker was not retired"
+        probe_peer(exposed)
+        print(f"VERIFIED Allow LAN {mode} {choice}: same owner, new approved worker, peer {'reachable' if exposed else 'refused'}", flush=True)
+        return current
+
+    driver.click("sidebar Settings", link)
+    driver.element("visible native Allow LAN select", f"({selector})?.getClientRects().length && ({selector})")
+    original = eventually(f"{mode}: initial local-only listener", lambda: worker() if loopback_ready() else None, seconds=30)
+    assert driver.read(f"({selector})?.value === 'off'")
+    assert persisted("off")
+    probe_peer(False)
+    inherited = change("inherit", True, original)
+    explicit_off = change("off", False, inherited)
+    change("on", True, explicit_off)
+    assert TUN_DEVICE not in links()
+    assert not ip("-4", "route", "show", "default").strip()
+    assert not ip("-6", "route", "show", "default").strip()
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--peer":
         peer(int(sys.argv[2]))
@@ -739,11 +834,16 @@ def main():
             gui(Path(tmp), 9, None, None, digest, direct_window=mode == "arch")
         return
     cold_digest = None
+    lan_mode = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--lan-mode":
+        lan_mode = sys.argv[2]
+        if lan_mode not in {"sidecar", "service"}:
+            raise RuntimeError("exact LAN fixture owner mode is required")
     if len(sys.argv) == 3 and sys.argv[1] == "--cold-boot":
         cold_digest = sys.argv[2]
         if not re.fullmatch(r"[a-f0-9]{64}", cold_digest):
             raise RuntimeError("exact expected cold package digest is required")
-    if (len(sys.argv) != (3 if cold_digest else 1) or os.getpid() != 1
+    if (len(sys.argv) != (3 if cold_digest or lan_mode else 1) or os.getpid() != 1
             or os.geteuid() != 0 or links() != {"lo"}):
         raise RuntimeError("invoke smoke-meow-native-gui.sh; a fresh PID/net namespace is required")
     ip("link", "set", "lo", "up")
@@ -757,7 +857,7 @@ def main():
         ip("link", "add", "mvr-uplink", "type", "veth", "peer", "name", "mvr-peer", "netns", str(physical.pid))
         ip("address", "add", "192.0.2.2/24", "dev", "mvr-uplink")
         ip("link", "set", "mvr-uplink", "up")
-        if not cold_digest:
+        if not cold_digest and not lan_mode:
             ip("route", "add", "default", "via", PROXY_IP, "dev", "mvr-uplink")
         physical.stdin.write("CONFIGURE\n")
         physical.stdin.flush()
@@ -772,7 +872,7 @@ def main():
         threading.Thread(target=collect, daemon=True).start()
         serve(dns)
         try:
-            gui(Path(tmp), int(port), events, physical.stdin, cold_digest=cold_digest)
+            gui(Path(tmp), int(port), events, physical.stdin, cold_digest=cold_digest, lan_mode=lan_mode)
         finally:
             dns.shutdown()
 

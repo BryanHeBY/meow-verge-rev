@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
 # Explicit opt-in only: use a trusted, locally built/extracted native MVR package.
-# This tests the native app+service and URL-test controls, not kernel ingress
-# traffic; see smoke-meow-tun.py for the separate TUN packet-flow regression.
+# This tests native app+service URL-test and opt-in LAN controls.
+# See smoke-meow-tun.py for the TUN packet-flow regression.
 set -euo pipefail
 die() { echo "Native MVR GUI smoke: $*" >&2; exit 1; }
 [[ $(uname -s) == Linux && $EUID == 0 ]] || die "requires root on a disposable Linux runner"
 [[ ($# == 1 || $# == 3) && -d "$1/usr/bin" ]] ||
-    die "usage: sudo bash $0 EXTRACTED_PACKAGE_ROOT [--cold-boot VERIFIED_CORE_SHA256]"
+    die "usage: sudo bash $0 EXTRACTED_PACKAGE_ROOT [--cold-boot VERIFIED_CORE_SHA256 | --lan-mode sidecar|service]"
 cold_digest=
+lan_mode=
 budget=100s
 if [[ $# == 3 ]]; then
-    [[ $2 == --cold-boot && $3 =~ ^[a-f0-9]{64}$ ]] || die "invalid cold-boot proof arguments"
-    cold_digest=$3
-    budget=145s
-    command -v curl >/dev/null || die "missing curl"
+    if [[ $2 == --lan-mode && ($3 == sidecar || $3 == service) ]]; then
+        lan_mode=$3
+        budget=180s
+    else
+        [[ $2 == --cold-boot && $3 =~ ^[a-f0-9]{64}$ ]] || die "invalid cold-boot proof arguments"
+        cold_digest=$3
+        budget=145s
+        command -v curl >/dev/null || die "missing curl"
+    fi
 fi
-[[ -c /dev/net/tun ]] || die "/dev/net/tun character device is required"
+[[ -n $lan_mode || -c /dev/net/tun ]] || die "/dev/net/tun character device is required"
 for command in findmnt install ip mount openbox python3 sha256sum timeout unshare WebKitWebDriver Xvfb; do
     command -v "$command" >/dev/null || die "missing $command"
 done
@@ -28,9 +34,9 @@ done
 
 timeout --kill-after=8s "$budget" unshare --mount --propagation private --net --ipc \
     --pid --fork --mount-proc --kill-child bash -es -- \
-    "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$package" "$driver" "$cold_digest" "${binaries[@]}" <<'BASH'
-parent_mount=$1 parent_net=$2 package=$3 driver=$4 cold_digest=$5
-shift 5
+    "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" "$package" "$driver" "$cold_digest" "$lan_mode" "${binaries[@]}" <<'BASH'
+parent_mount=$1 parent_net=$2 package=$3 driver=$4 cold_digest=$5 lan_mode=$6
+shift 6
 set -Eeuo pipefail
 trap 'printf "Native MVR GUI namespace setup failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 die() { printf "Native MVR GUI namespace setup: %s\n" "$*" >&2; exit 1; }
@@ -60,8 +66,10 @@ for binary in "$@"; do
 done
 # The app's Linux registration probe supports OpenRC. Provide only the marker,
 # then run the real Unix daemon directly inside the fixture.
-mkdir -p /run/openrc /etc/init.d
-install -m755 /dev/null /etc/init.d/meow-verge-service
+if [[ $lan_mode != sidecar ]]; then
+    mkdir -p /run/openrc /etc/init.d
+    install -m755 /dev/null /etc/init.d/meow-verge-service
+fi
 if [[ -e /etc/resolv.conf || -L /etc/resolv.conf ]]; then
     unlink /etc/resolv.conf
 fi
@@ -70,7 +78,12 @@ digest=$(sha256sum /usr/bin/verge-meow)
 digest=${digest%% *}
 [[ -z $cold_digest || $digest == "$cold_digest" ]] || die "cold package core digest does not match independent build"
 # The core-only code path returns before service registration/activation.
-meow-verge-service-install --install-core /usr/bin/verge-meow --sha256 "$digest"
+if [[ $lan_mode != sidecar ]]; then
+    meow-verge-service-install --install-core /usr/bin/verge-meow --sha256 "$digest"
+fi
+if [[ -n $lan_mode ]]; then
+    exec python3 -I "$driver" --lan-mode "$lan_mode"
+fi
 if [[ -n $cold_digest ]]; then
     exec python3 -I "$driver" --cold-boot "$cold_digest"
 fi
