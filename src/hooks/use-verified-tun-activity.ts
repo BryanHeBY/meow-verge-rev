@@ -21,7 +21,7 @@ export function useVerifiedTunActivity(
   return {
     active:
       observedRetainedTun ||
-      (generation != null && !live.isError && live.data === true),
+      (generation != null && !live.error && live.data === true),
     refresh: live.refetch,
   }
 }

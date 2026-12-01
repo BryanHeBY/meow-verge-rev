@@ -62,7 +62,8 @@ async fn resolve_setup() {
     let config_initialized = init_verge_config_before_window().await;
     init_window().await;
     #[cfg(target_os = "linux")]
-    let suppress_legacy_boot = crate::core::boot_observation::observe_at_desktop_boot().await;
+    let (suppress_legacy_boot, scoped_off_local_save_pending) =
+        crate::core::boot_observation::observe_at_desktop_boot().await;
     #[cfg(not(target_os = "linux"))]
     let suppress_legacy_boot = false;
     if !suppress_legacy_boot {
@@ -106,6 +107,14 @@ async fn resolve_setup() {
     Handle::refresh_clash();
     refresh_tray_menu().await;
     resolve_done();
+    #[cfg(target_os = "linux")]
+    if scoped_off_local_save_pending {
+        logging!(
+            warn,
+            Type::Setup,
+            "Desktop startup settled with authoritative service TUN OFF; local preference sync pending"
+        );
+    }
 }
 
 pub(crate) async fn resolve_scheme(param: &str) {

@@ -191,20 +191,20 @@ pub(crate) async fn observe_before_auto_start() -> bool {
         return true;
     };
     let status = read_owned_status().await.ok();
-    honor_authoritative_service_off(status.as_ref()).await
+    honor_authoritative_service_off(status.as_ref()).await != ScopedOffBoot::NotObserved
         || publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) async fn observe_at_desktop_boot() -> bool {
+pub(crate) async fn observe_at_desktop_boot() -> (bool, bool) {
     use super::runstate::{BootObservationAdmission, RUN_STATE};
     use std::time::Duration;
 
     if !super::service::privileged_service_supported() {
-        return false;
+        return (false, false);
     }
     let Some(epoch) = RUN_STATE.boot_observation_epoch() else {
-        return true;
+        return (true, false);
     };
     let initial = read_owned_status().await;
     let status = if initial.is_err()
@@ -221,8 +221,15 @@ pub(crate) async fn observe_at_desktop_boot() -> bool {
     } else {
         initial.ok()
     };
-    honor_authoritative_service_off(status.as_ref()).await
-        || publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent
+    let scoped_off = honor_authoritative_service_off(status.as_ref()).await;
+    if scoped_off != ScopedOffBoot::NotObserved {
+        (true, scoped_off == ScopedOffBoot::LocalSavePending)
+    } else {
+        (
+            publish_boot_status(epoch, status.as_ref()) != BootObservationAdmission::Absent,
+            false,
+        )
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -255,12 +262,20 @@ fn service_off_controls_boot(status: &ServiceStatusSnapshot) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-async fn honor_authoritative_service_off(status: Option<&ServiceStatusSnapshot>) -> bool {
+#[derive(PartialEq, Eq)]
+enum ScopedOffBoot {
+    NotObserved,
+    Suppress,
+    LocalSavePending,
+}
+
+#[cfg(target_os = "linux")]
+async fn honor_authoritative_service_off(status: Option<&ServiceStatusSnapshot>) -> ScopedOffBoot {
     let Some(status) = status.filter(|status| service_off_controls_boot(status)) else {
-        return false;
+        return ScopedOffBoot::NotObserved;
     };
     let Ok(_config) = crate::config::Config::try_lock_config_write() else {
-        return true;
+        return ScopedOffBoot::Suppress;
     };
     // Explicit newer intent wins; an unreadable status does not authorize
     // the automatic startup we are currently deciding whether to suppress.
@@ -269,14 +284,15 @@ async fn honor_authoritative_service_off(status: Option<&ServiceStatusSnapshot>)
             && fresh.active_generation == status.active_generation
             && fresh.desired_generation == status.desired_generation
     }) {
-        return true;
+        return ScopedOffBoot::Suppress;
     }
     if crate::config::Config::verge().await.latest_arc().enable_tun_mode == Some(true)
         && let Err(error) = crate::config::Config::disable_tun_and_persist().await
     {
         tracing::warn!(%error, "Service TUN is OFF; local preference sync still pending");
+        return ScopedOffBoot::LocalSavePending;
     }
-    true
+    ScopedOffBoot::Suppress
 }
 
 #[cfg(target_os = "linux")]

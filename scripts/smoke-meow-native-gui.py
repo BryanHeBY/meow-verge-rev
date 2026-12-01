@@ -690,6 +690,9 @@ class ColdBoot:
                 os.kill(pid, signal.SIGTERM)
         eventually("previous GUI exits", lambda: not self.process_ids("meow-verge-rev"))
         assert re.search(r"(?m)^enable_tun_mode: true\s*$", self.preferences.read_text())
+        log = self.preferences.parent / "logs/latest.log"
+        marker = "Desktop startup settled with authoritative service TUN OFF; local preference sync pending"
+        previous_marker_count = log.read_text(errors="replace").count(marker) if log.exists() else 0
         with child(self.service_exe, env=self.env, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL) as restarted:
             committed = eventually("fresh helper recovers same durable OFF authority", lambda:
@@ -699,6 +702,9 @@ class ColdBoot:
             driver.start()
             try:
                 eventually("fresh packaged desktop opens", lambda: driver.read("document.readyState === 'complete'"))
+                eventually("fresh app completed its startup tasks and retained service OFF",
+                           lambda: log.exists() and log.read_text(errors="replace").count(marker)
+                           > previous_marker_count, seconds=25)
                 assert len(self.process_ids("meow-verge-rev")) == 1
                 for _ in range(12):
                     state = self.status()
