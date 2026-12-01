@@ -81,16 +81,21 @@ export function nativeServiceAvailability(
   state?: RunState | null,
 ) {
   const supported =
-    platform === 'linux' &&
+    (platform === 'linux' || platform === 'windows') &&
     (state?.service === 'notInstalled' ||
       state?.service === 'versionMismatch' ||
       state?.service === 'ready')
   const idle = supported && !state?.opInFlight && !state?.bootCorePhase
   const pending = state?.pendingAction
   return {
-    visible: platform === 'linux',
+    visible: platform === 'linux' || platform === 'windows',
     supported,
-    canToggleTun: idle && !pending && Boolean(state?.tunCapable),
+    canToggleTun:
+      idle &&
+      !pending &&
+      Boolean(state?.tunCapable) &&
+      (platform !== 'windows' ||
+        (state?.serviceUsable === true && !state.sidecarAllowed)),
     install:
       idle &&
       (!pending || pending === 'install') &&

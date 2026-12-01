@@ -26,10 +26,26 @@ native dependencies must be available on the build host.
 
 The fork uses a different application ID and user-data directory. Its bundles
 do not install, stop, or migrate the original Clash Verge privileged service.
-TUN and service mode are outside this initial integration. Upstream application
-auto-updates are disabled so an update cannot overwrite the fork.
+Upstream application auto-updates are disabled so an update cannot overwrite
+the fork.
 
-Windows Full builds embed the official Wintun DLL even though the desktop TUN
-UI is disabled. Before distributing a Windows installer, verify the official
-prebuilt Wintun notice and the package layout; source and private build
-validation are not distribution approval.
+Windows Full builds embed the official Wintun DLL. The Windows TUN tab is visible
+in all install modes, but activation requires a trusted, machine-wide package
+and the separate Meow Verge service. The existing current-user NSIS package is
+unchanged as an installation mode; it continues to run the unprivileged Meow
+core. It never migrates itself or elevates a user-writable helper.
+
+Build the opt-in system-wide x64 installer on Windows with
+`pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows-native-tun.conf.json`.
+Use the default protected Program Files path. Close the old Meow Verge app and
+back up its user configuration before changing installation modes; remove the
+old current-user app separately if desired. Preserve its user data, and do not
+uninstall Clash Verge or its service. Starting the new package does not install
+its privileged service; the TUN screen prompts for an explicit install.
+
+Before distributing the Windows installer, check the official Wintun notice,
+packaged Meow helper identities, and the x64 install path in an isolated Windows
+VM: fresh install, current-user app present, declined or accepted UAC,
+install/enable/disable/reinstall/remove, clean upgrade, and retained settings.
+Check that both the virtual adapter and owned routes disappear on disable or
+failure, and that the original Clash Verge service is untouched.

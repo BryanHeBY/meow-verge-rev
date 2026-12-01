@@ -44,6 +44,11 @@ export const TunServiceControls = ({
   const tunRef = useRef<DialogRef>(null)
   const [working, setWorking] = useState(false)
   const [requested, setRequested] = useState<ServiceRequest | null>(null)
+  const consentActionLabel = t(
+    requested === 'reinstall'
+      ? 'layout.components.serviceMigration.reinstall'
+      : 'settings.sections.proxyControl.actions.installService',
+  )
 
   const reportError = (err: unknown) => {
     if (onError && err instanceof Error) onError(err)
@@ -118,6 +123,17 @@ export const TunServiceControls = ({
     presentation.observedServiceTunActive,
   )
   if (!availability.visible) return null
+  if (
+    platform === 'windows' &&
+    !isLoading &&
+    runState?.service === 'unavailable'
+  ) {
+    return (
+      <Alert severity="info">
+        {t('settings.sections.proxyControl.tooltips.windowsTunPackageRequired')}
+      </Alert>
+    )
+  }
 
   const { checked, highlighted } = separateTunIntentAndActivity(
     Boolean(verge?.enable_tun_mode),
@@ -207,12 +223,12 @@ export const TunServiceControls = ({
       <TunViewer ref={tunRef} />
       <BaseDialog
         open={requested !== null}
-        title={t('layout.components.serviceMigration.title')}
-        okBtn={t(
-          requested === 'reinstall'
-            ? 'layout.components.serviceMigration.reinstall'
-            : 'settings.sections.proxyControl.actions.installService',
-        )}
+        title={
+          platform === 'windows'
+            ? consentActionLabel
+            : t('layout.components.serviceMigration.title')
+        }
+        okBtn={consentActionLabel}
         cancelBtn={t('shared.actions.cancel')}
         disableCancel={working}
         loading={working}

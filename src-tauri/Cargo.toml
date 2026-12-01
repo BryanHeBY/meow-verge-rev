@@ -16,6 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["custom-protocol"]
+# The optional Windows app audits executable ownership before elevating a helper.
+windows-native-tun = ["clash_verge_service_ipc/standalone"]
 custom-protocol = ["tauri/custom-protocol"]
 tauri-dev = ["dep:tauri-plugin-devtools"]
 tokio-trace = ["clash-verge-logging/tokio-trace"]
