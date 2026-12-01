@@ -352,6 +352,17 @@ class ColdBoot:
     def physical_route(action):
         ip("route", action, "default", "via", PROXY_IP, "dev", "mvr-uplink")
 
+    def prove_tun_traffic(self):
+        # Neither just the existence of an interface nor a live /version
+        # response demonstrates that the dataplane can actually forward.
+        assert f"dev {TUN_DEVICE}" in ip("route", "get", DESTINATION.split(":")[0])
+        code = subprocess.check_output([
+            "curl", "--noproxy", "*", "--silent", "--show-error", "--fail",
+            "--max-time", "5", "--output", "/dev/null", "--write-out", "%{http_code}",
+            f"http://{DESTINATION}/native-cold-proof",
+        ], timeout=6, text=True)
+        assert code == "204" and self.events.get(timeout=4) == "COLD_CONNECT"
+
     def assert_no_daemon_or_route(self):
         assert not self.SERVICE.exists() and not self.process_ids("meow-verge-service")
         assert not ip("-4", "route", "show", "default").strip()
@@ -427,10 +438,24 @@ class ColdBoot:
             eventually("late private daemon IPC", self.status, seconds=8)
             eventually("same GUI observes recovered owner waiting",
                        lambda: driver.read("document.body.innerText.includes('Meow 服务正在恢复上次的会话')"))
-            eventually("native daemon observed the genuine no-route core verdict",
-                       lambda: self.NO_ROUTE in log_path.read_bytes(), seconds=18)
-            pending = self.status()
-            assert pending and pending["service_state"] == "RecoveringCore" and pending["core_pid"] is None
+            def waiting_child():
+                state = self.status()
+                return (state if state and state["service_state"] == "RecoveringCore"
+                        and state["core_pid"] else None)
+
+            pending = eventually("daemon reports one approved pending core", waiting_child)
+            pending_key = self.process_identity(pending["core_pid"])
+            assert self.approved_worker_ids(daemon.pid) == [pending_key]
+            # Cross both the old ten-second core wait and the old fifteen-second
+            # supervisor deadline while recording the same Linux PID/start time.
+            deadline = time.monotonic() + 17
+            while time.monotonic() < deadline:
+                assert self.approved_worker_ids(daemon.pid) == [pending_key]
+                assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
+                time.sleep(0.25)
+            assert waiting_child()["core_pid"] == pending_key[0]
+            assert self.NO_ROUTE not in log_path.read_bytes()
+            print("VERIFIED one approved pending PID survives both old startup deadlines", flush=True)
             assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
             assert not ip("-4", "route", "show", "default").strip()
             assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
@@ -449,6 +474,7 @@ class ColdBoot:
                 assert final[field] == self.seed_status[field], f"owner {field} changed"
             pid = final["core_pid"]
             core_key = self.process_identity(pid)
+            assert core_key == pending_key, "route appearance replaced the pending process"
             assert self.approved_worker_ids(daemon.pid) == [core_key], "missing or duplicate approved worker"
             with Path(f"/proc/{pid}/exe").open("rb") as binary:
                 assert hashlib.file_digest(binary, "sha256").hexdigest() == self.digest
@@ -457,15 +483,25 @@ class ColdBoot:
                 "--unix-socket", str(self.CONTROLLER), "http://localhost/version",
             ], timeout=3)
             assert json.loads(version).get("version"), "private controller did not answer"
-            # Stronger than seeing the TUN link: an unproxied client route
-            # enters that TUN, then the private peer sees the exact GET/CONNECT.
-            assert f"dev {TUN_DEVICE}" in ip("route", "get", DESTINATION.split(":")[0])
-            code = subprocess.check_output([
-                "curl", "--noproxy", "*", "--silent", "--show-error", "--fail",
-                "--max-time", "5", "--output", "/dev/null", "--write-out", "%{http_code}",
-                f"http://{DESTINATION}/native-cold-proof",
-            ], timeout=6, text=True)
-            assert code == "204" and self.events.get(timeout=4) == "COLD_CONNECT"
+            self.prove_tun_traffic()
+            # A real link-down event invalidates the former egress. Do not
+            # restart the GUI, daemon, or child to get traffic back.
+            self.physical_route("del")
+            ip("link", "set", "mvr-uplink", "down")
+            for _ in range(12):
+                assert self.approved_worker_ids(daemon.pid) == [core_key]
+                time.sleep(0.25)
+            ip("link", "set", "mvr-uplink", "up")
+            self.physical_route("add")
+
+            def traffic_recovered():
+                try:
+                    self.prove_tun_traffic()
+                    return True
+                except (AssertionError, subprocess.SubprocessError, queue.Empty):
+                    return False
+
+            eventually("same core forwards after uplink loss and return", traffic_recovered, seconds=20)
             assert self.approved_worker_ids(daemon.pid) == [core_key] and self.status()["core_pid"] == pid
             assert self.process_ids("meow-verge-rev") == app and self.process_identity(daemon.pid) == daemon_key
             eventually("same GUI represents service/owner state",
