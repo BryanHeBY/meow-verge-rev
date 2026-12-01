@@ -134,7 +134,7 @@ mod tests {
         };
         assert!(validate_verge_patch_capabilities(&patch, false).is_err());
         assert!(validate_verge_patch_capabilities(&patch, true).is_ok());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         assert_eq!(
             super::super::effects::verge_effects(&patch).into_iter().next(),
             Some(super::super::effects::Effect::RestartCore),

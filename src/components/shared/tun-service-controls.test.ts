@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 
@@ -13,7 +13,47 @@ import { nativeServiceAvailability } from '@/services/native-service-ui'
 
 import { TunServiceControls } from './tun-service-controls'
 
-const { verge } = vi.hoisted(() => ({ verge: { enable_tun_mode: false } }))
+const { verge, consent } = vi.hoisted(() => ({
+  verge: { enable_tun_mode: false },
+  consent: { action: null as 'install' | 'reinstall' | null },
+}))
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    useState: (initial: unknown) => {
+      const [state, setState] = actual.useState(
+        initial === null ? consent.action : initial,
+      )
+      return [state, setState]
+    },
+  }
+})
+
+vi.mock('@/components/base', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/base')>()
+  return {
+    ...actual,
+    BaseDialog: ({
+      open,
+      title,
+      okBtn,
+    }: {
+      open: boolean
+      title: ReactNode
+      okBtn: ReactNode
+    }) =>
+      open
+        ? createElement(
+            'div',
+            { role: 'dialog' },
+            createElement('h2', null, title),
+            createElement('button', { type: 'button' }, okBtn),
+          )
+        : null,
+  }
+})
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -88,9 +128,8 @@ it.each([
       mode === 'Service' ||
       service === 'notInstalled' ||
       service === 'versionMismatch'
-    const checked =
-      (mode === 'Service' && enabled) ||
-      (bootCorePhase === 'recoveredUnmanaged' && serviceTunObserved)
+    // Selection follows saved intent even before the engine can route.
+    const checked = enabled
     const availability = nativeServiceAvailability('linux', runState)
     const gearIcon =
       availability.supported && !bootCorePhase
@@ -120,7 +159,7 @@ it.each([
       'settings.sections.proxyControl.fields.tunMode',
     )
     const gear = markup.indexOf(gearIcon)
-    const toggle = markup.indexOf(input![0])
+    const toggle = markup.indexOf(input?.[0] ?? '')
     expect(status).toBeGreaterThan(-1)
     expect(status).toBeLessThan(title)
     expect(title).toBeLessThan(gear)
@@ -133,6 +172,59 @@ it.each([
       restartCore,
     ]) {
       expect(command).not.toHaveBeenCalled()
+    }
+  },
+)
+
+it.each([
+  [
+    'install',
+    'notInstalled',
+    'settings.sections.proxyControl.actions.installService',
+  ],
+  [
+    'reinstall',
+    'versionMismatch',
+    'layout.components.serviceMigration.reinstall',
+  ],
+] as const)(
+  'labels the %s consent with its requested action',
+  (action, service, label) => {
+    const runState = {
+      mode: 'Sidecar',
+      coreConnectionGeneration: null,
+      service,
+      serviceUnavailableReason: null,
+      pendingAction: null,
+      sidecarAllowed: true,
+      isAdmin: true,
+      opInFlight: false,
+      serviceUsable: false,
+      tunCapable: false,
+      serviceNeedsAttention: false,
+    } as const
+    vi.mocked(useLinuxNativeService).mockReturnValue({
+      platform: 'windows',
+      runState,
+      runningMode: runState.mode,
+      isAdminMode: true,
+      isServiceMode: false,
+      isSidecarMode: true,
+      isTunModeAvailable: false,
+      serviceNeedsAttention: false,
+      mutateSystemState: vi.fn(async () => runState),
+      isLoading: false,
+      availability: nativeServiceAvailability('windows', runState),
+    })
+    consent.action = action
+    try {
+      const markup = renderToStaticMarkup(createElement(TunServiceControls))
+      expect(markup).toContain(
+        `<h2>${label}</h2><button type="button">${label}</button>`,
+      )
+      expect(markup).not.toContain('layout.components.serviceMigration.title')
+    } finally {
+      consent.action = null
     }
   },
 )
