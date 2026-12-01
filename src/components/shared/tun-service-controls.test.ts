@@ -38,22 +38,26 @@ vi.mock('@/services/cmds', () => ({
 }))
 
 it.each([
-  ['unknown', false, false, false, 'NotRunning', null],
-  ['unavailable', false, false, true, 'NotRunning', null],
-  ['notInstalled', false, false, false, 'Sidecar', null],
-  ['versionMismatch', false, false, false, 'Sidecar', null],
-  ['ready', true, true, true, 'NotRunning', null],
-  ['ready', true, true, true, 'NotRunning', 'recovering'],
-  ['ready', true, true, true, 'NotRunning', 'recoveredUnmanaged'],
-  ['ready', true, true, false, 'Service', null],
-  ['ready', true, true, true, 'Service', null],
+  ['unknown', false, false, false, 'NotRunning', null, false],
+  ['unavailable', false, false, true, 'NotRunning', null, false],
+  ['notInstalled', false, false, false, 'Sidecar', null, false],
+  ['versionMismatch', false, false, false, 'Sidecar', null, false],
+  ['ready', true, true, true, 'NotRunning', null, false],
+  ['ready', true, true, true, 'NotRunning', 'recovering', false],
+  ['ready', true, true, true, 'NotRunning', 'recoveredUnmanaged', false],
+  ['ready', true, true, false, 'Service', null, false],
+  ['ready', true, true, true, 'Service', null, false],
+  ['ready', true, true, true, 'NotRunning', 'recoveredUnmanaged', true],
+  ['ready', true, true, true, 'NotRunning', 'recovering', true],
+  ['ready', true, true, false, 'NotRunning', 'recoveredUnmanaged', true],
 ] as const)(
   'renders the single CVR TUN row for %s without invoking a privileged command',
-  (service, serviceUsable, tunCapable, enabled, mode, bootCorePhase) => {
+  (service, serviceUsable, tunCapable, enabled, mode, bootCorePhase, serviceTunObserved) => {
     verge.enable_tun_mode = enabled
     const runState = {
       mode,
       ...(bootCorePhase ? { bootCorePhase } : {}),
+      serviceTunObserved,
       coreConnectionGeneration: mode === 'NotRunning' ? null : '123',
       service,
       serviceUnavailableReason: null,
@@ -84,7 +88,9 @@ it.each([
       mode === 'Service' ||
       service === 'notInstalled' ||
       service === 'versionMismatch'
-    const checked = mode === 'Service' && enabled
+    const checked =
+      (mode === 'Service' && enabled) ||
+      (bootCorePhase === 'recoveredUnmanaged' && serviceTunObserved)
     const availability = nativeServiceAvailability('linux', runState)
     const gearIcon =
       availability.supported && !bootCorePhase

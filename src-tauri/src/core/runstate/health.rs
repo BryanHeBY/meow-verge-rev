@@ -148,6 +148,7 @@ impl RunState {
             mode: self.mode,
             core_connection_generation: self.core_connection_generation.map(|generation| generation.to_string()),
             boot_core_phase: self.boot_core_phase,
+            service_tun_observed: self.tun_is_visible_in_tray(false).then_some(true),
             service: self.health.kind(),
             service_unavailable_reason: self.health.reason(),
             pending_action: self.pending,
@@ -168,6 +169,9 @@ pub struct RunStateView {
     pub core_connection_generation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boot_core_phase: Option<crate::core::boot_observation::BootCorePhase>,
+    /// A service-owned controller proved TUN is on; no app session or write permission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tun_observed: Option<bool>,
     pub service: ServiceHealthKind,
     pub service_unavailable_reason: Option<String>,
     pub pending_action: Option<PendingAction>,

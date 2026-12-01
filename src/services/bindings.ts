@@ -970,6 +970,8 @@ export type RunStateView_Deserialize = {
   mode: RunningMode
   coreConnectionGeneration?: string | null
   bootCorePhase?: BootCorePhase | null
+  /**  A service-owned controller proved TUN is on; no app session or write permission. */
+  serviceTunObserved?: boolean | null
   service: ServiceHealthKind
   serviceUnavailableReason?: string | null
   pendingAction?: PendingAction | null
@@ -985,6 +987,8 @@ export type RunStateView_Serialize = {
   mode: RunningMode
   coreConnectionGeneration: string | null
   bootCorePhase?: BootCorePhase
+  /**  A service-owned controller proved TUN is on; no app session or write permission. */
+  serviceTunObserved?: boolean
   service: ServiceHealthKind
   serviceUnavailableReason: string | null
   pendingAction: PendingAction | null

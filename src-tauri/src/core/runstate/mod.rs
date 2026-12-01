@@ -784,11 +784,13 @@ mod tests {
         );
         let viewed = store.state();
         assert!(viewed.tun_is_visible_in_tray(true));
+        assert_eq!(viewed.to_view().service_tun_observed, Some(true));
         assert!(!viewed.tun_is_app_active(true));
         assert!(viewed.core_connection_generation.is_none());
         assert_ne!(store.env().pac_available(), Some(true));
         store.clear_boot_tun_verification(epoch, sample);
         assert!(!store.state().tun_is_visible_in_tray(true));
+        assert_eq!(store.state().to_view().service_tun_observed, None);
 
         store.core_started_with_readiness(RunningMode::Service, Some(9));
         // These replies belong to reads issued before this owned lifecycle.

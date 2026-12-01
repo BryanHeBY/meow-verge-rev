@@ -112,7 +112,9 @@ export const TunServiceControls = ({
     platform,
     isLoading ? null : runState,
   )
-  const active = Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
+  const active =
+    presentation.observedServiceTunActive ||
+    Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
   const requestAction = availability.install
     ? 'install'
     : availability.reinstall

@@ -102,6 +102,7 @@ describe('native Linux Service controls', () => {
       expect(nativeTunPresentation('linux', pending)).toMatchObject({
         canToggle: false,
         ownedCoreReady: false,
+        observedServiceTunActive: false,
         status: 'settings.sections.proxyControl.bootCore.' + bootCorePhase,
       })
     }
@@ -117,7 +118,12 @@ describe('native Linux Service controls', () => {
         mode: 'Service',
         coreConnectionGeneration: '10',
       }),
-    ).toEqual({ canToggle: true, ownedCoreReady: true, status: null })
+    ).toEqual({
+      canToggle: true,
+      ownedCoreReady: true,
+      observedServiceTunActive: false,
+      status: null,
+    })
   })
 
   const commands = (current: RunState | null) => ({

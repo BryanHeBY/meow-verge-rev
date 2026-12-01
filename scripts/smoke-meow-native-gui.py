@@ -470,7 +470,8 @@ class ColdBoot:
             assert self.process_ids("meow-verge-rev") == app and self.process_identity(daemon.pid) == daemon_key
             eventually("same GUI represents service/owner state",
                        lambda: driver.read("document.body.innerText.includes('服务已恢复上次的会话')"))
-            assert driver.read(row_visible) and driver.read(f"({tun}).disabled") and not driver.read(f"({tun}).checked")
+            eventually("same GUI displays verified TUN without gaining write access",
+                       lambda: driver.read(f"{row_visible} && ({tun}).disabled && ({tun}).checked"))
             assert re.search(r"(?m)^enable_tun_mode: true\s*$", self.preferences.read_text())
             print("VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204", flush=True)
 

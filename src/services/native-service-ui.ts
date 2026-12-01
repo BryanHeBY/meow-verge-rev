@@ -38,6 +38,14 @@ export function nativeTunPresentation(
     canToggle: availability.canToggleTun && activeCore,
     ownedCoreReady:
       availability.canToggleTun && activeCore && state?.mode === 'Service',
+    // A recovered service can forward traffic before this app owns a
+    // session. Show that read-only fact without granting the switch actions.
+    observedServiceTunActive:
+      platform === 'linux' &&
+      state?.bootCorePhase === 'recoveredUnmanaged' &&
+      state.mode === 'NotRunning' &&
+      !state.opInFlight &&
+      state.serviceTunObserved === true,
     status,
   }
 }
