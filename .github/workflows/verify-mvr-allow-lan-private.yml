@@ -20,17 +20,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 8
           submodules: recursive
       - name: Verify exact product, diagnostic suffix and core
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = d967d5836c4de6ca3e404962978b5ab627cff30c
-          test "$(git rev-parse HEAD~5)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          test "$(git rev-parse HEAD^)" = c289fdea32eab7a09f4e7e3b90befb209d77799b
+          test "$(git rev-parse HEAD~6)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
           expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
-          test "$(git diff --name-only HEAD~5 HEAD)" = "$expected"
+          test "$(git diff --name-only HEAD~6 HEAD)" = "$expected"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:

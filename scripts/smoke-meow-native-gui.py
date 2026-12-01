@@ -314,8 +314,13 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                 driver = WebDriver(temporary.getsockname()[1])
             # Child diagnostics can contain generated test configuration; keep
             # the CI receipt limited to test assertions, never raw app logs.
-            with child("WebKitWebDriver", f"--port={driver.port}", "--host=127.0.0.1", env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            with contextlib.ExitStack() as driver_scope:
+                error_stream = (driver_scope.enter_context((root / "lan-webdriver.log").open("wb"))
+                                if lan_mode else subprocess.DEVNULL)
+                driver_scope.enter_context(child(
+                    "WebKitWebDriver", f"--port={driver.port}", "--host=127.0.0.1", env=env,
+                    stdout=subprocess.DEVNULL, stderr=error_stream,
+                ))
                 def ready():
                     try:
                         return driver.request("GET", "/status")["ready"]
@@ -736,6 +741,31 @@ def exercise(driver, events, peer_input):
     measure("group", "latency", "CONNECT")
 
 
+def report_lan_startup(root, save):
+    """Report only bounded and redacted startup details from the synthetic app."""
+    interesting = re.compile(
+        r"error|failed|missing|not ready|not installed|waiting|terminated|unsupported|invalid|denied", re.I
+    )
+    private = re.compile(r"secret|token|password|authorization|cookie|bearer", re.I)
+    permitted = (
+        ("application", save.parent / "logs/latest.log"),
+        ("sidecar", save.parent / "logs/sidecar/sidecar_latest.log"),
+        ("webdriver", root / "lan-webdriver.log"),
+    )
+    for label, file in permitted:
+        if not file.is_file():
+            print(f"Allow LAN synthetic {label} log absent", flush=True)
+            continue
+        with file.open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 32768))
+            tail = log.read(32768).decode("utf-8", errors="replace")
+        chosen = [line for line in tail.splitlines() if interesting.search(line)]
+        for message in chosen[-12:]:
+            if private.search(message):
+                continue
+            print(f"Allow LAN synthetic {label}: {message.replace(chr(27), '')[:420]}", flush=True)
+
+
 def exercise_lan(driver, root, mode, service, events, peer_input):
     # This fixture is loaded only by the isolated wrapper. Our peer lives in
     # a separate netns: a loopback-only bind cannot satisfy its TCP receipt.
@@ -851,7 +881,7 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
             "savedExpectedPort": save.is_file() and bool(re.search(r"(?m)^mixed-port: 27889\s*$", save.read_text())),
             "sidecarWorkerCount": len(ColdBoot.process_ids("verge-meow")),
             "serviceWorkerCount": len(ColdBoot.approved_worker_ids(service.pid)) if service else 0,
-            "sidecarSocket": save.with_name("verge-meow.sock").is_socket(),
+            "runtimeMappingCreated": save.with_name("clash-verge.yaml").is_file(),
             "serviceSocket": ColdBoot.SERVICE.is_socket(),
         }
         print("Allow LAN fixture initial listener:", json.dumps(diagnostic, sort_keys=True), flush=True)
@@ -863,6 +893,9 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
                     Promise.all([invoke('get_runtime_state', {}), invoke('get_clash_info', {})])
                         .then(([state, config]) => done({
                             mode: state.mode, connected: state.coreConnectionGeneration != null,
+                            boot: state.bootCorePhase ?? null, tunCapable: state.tunCapable,
+                            service: typeof state.service === 'string' ? state.service
+                                : (state.service && Object.keys(state.service)[0]) || null,
                             mixedPort: config.mixed_port, effectiveLan: config.allow_lan_effective
                         })).catch(() => done({unavailable: true}));""",
                 "args": [],
@@ -870,6 +903,7 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
             print("Allow LAN fixture initial typed state:", json.dumps(state, sort_keys=True), flush=True)
         except (OSError, ValueError, AssertionError):
             print("Allow LAN fixture initial typed state unavailable", flush=True)
+        report_lan_startup(root, save)
         raise
     assert driver.read(f"({selector})?.value === 'off'")
     assert persisted("off")
