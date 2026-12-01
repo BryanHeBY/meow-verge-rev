@@ -21,7 +21,7 @@ import ProxyControlSwitches from '@/components/shared/proxy-control-switches'
 import { TunServiceControls } from '@/components/shared/tun-service-controls'
 import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
-import { useVerge } from '@/hooks/use-verge'
+import { useVerifiedTunActivity } from '@/hooks/use-verified-tun-activity'
 import { nativeTunPresentation } from '@/services/native-service-ui'
 import { showNotice } from '@/services/notice-service'
 
@@ -173,7 +173,6 @@ export const ProxyTunCard: FC = () => {
   const [preferredTab, setPreferredTab] = useState<ProxyTab>(() =>
     localStorage.getItem(LOCAL_STORAGE_TAB_KEY) === 'tun' ? 'tun' : 'system',
   )
-  const { verge } = useVerge()
   const { availability, platform, runState, isLoading } =
     useLinuxNativeService()
   const presentation = nativeTunPresentation(
@@ -185,8 +184,10 @@ export const ProxyTunCard: FC = () => {
   const systemButtonRef = useRef<HTMLButtonElement>(null)
   const tunButtonRef = useRef<HTMLButtonElement>(null)
   const activeTab = availability.visible ? preferredTab : 'system'
-  const tunEnabled = Boolean(
-    verge?.enable_tun_mode && presentation.ownedCoreReady,
+  const { active: tunEnabled } = useVerifiedTunActivity(
+    isLoading ? null : runState,
+    presentation.ownedCoreReady,
+    presentation.observedServiceTunActive,
   )
 
   const select = (tab: ProxyTab) => {

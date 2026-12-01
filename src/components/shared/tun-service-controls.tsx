@@ -8,6 +8,7 @@ import { BaseDialog, type DialogRef, TooltipIcon } from '@/components/base'
 import { TunViewer } from '@/components/setting/mods/tun-viewer'
 import { useLinuxNativeService } from '@/hooks/use-linux-native-service'
 import { useVerge } from '@/hooks/use-verge'
+import { useVerifiedTunActivity } from '@/hooks/use-verified-tun-activity'
 import {
   installService,
   reinstallService,
@@ -19,6 +20,7 @@ import {
   type NativeServiceAction,
   nativeTunPresentation,
   runNativeServiceAction,
+  separateTunIntentAndActivity,
 } from '@/services/native-service-ui'
 import { showNotice } from '@/services/notice-service'
 
@@ -106,16 +108,21 @@ export const TunServiceControls = ({
     }
   })
 
-  if (!availability.visible) return null
-
   const presentation = nativeTunPresentation(
     platform,
     isLoading ? null : runState,
   )
-  // Checked is the requested preference; highlighting is independently
-  // tied to confirmed current TUN activity, never mere configuration.
-  const active =
-    Boolean(verge?.enable_tun_mode) || presentation.observedServiceTunActive
+  const activity = useVerifiedTunActivity(
+    isLoading ? null : runState,
+    presentation.ownedCoreReady,
+    presentation.observedServiceTunActive,
+  )
+  if (!availability.visible) return null
+
+  const { checked, highlighted } = separateTunIntentAndActivity(
+    Boolean(verge?.enable_tun_mode),
+    activity.active,
+  )
   const canTurnOffOffline =
     presentation.canTurnOffOffline && Boolean(verge?.enable_tun_mode)
   const requestAction = availability.install
@@ -134,10 +141,12 @@ export const TunServiceControls = ({
     >
       <SwitchRow
         label={t('settings.sections.proxyControl.fields.tunMode')}
-        active={active}
-        highlight={presentation.observedServiceTunActive || (active && presentation.ownedCoreReady)}
+        active={checked}
+        highlight={highlighted}
         disabled={
-          working || !verge || (!presentation.canToggle && !canTurnOffOffline && !requestAction)
+          working ||
+          !verge ||
+          (!presentation.canToggle && !canTurnOffOffline && !requestAction)
         }
         infoTitle={t('settings.sections.proxyControl.tooltips.tunMode')}
         onInfoClick={
@@ -186,6 +195,7 @@ export const TunServiceControls = ({
           const fresh = await mutateSystemState()
           if (!nativeTunPresentation(platform, fresh).canToggle) return false
           await patchVerge({ enable_tun_mode: enabled })
+          await activity.refresh()
         }}
         onError={reportError}
       />

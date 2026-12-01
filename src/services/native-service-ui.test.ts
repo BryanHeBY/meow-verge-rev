@@ -5,6 +5,8 @@ import {
   nativeServiceAvailability,
   nativeTunPresentation,
   runNativeServiceAction,
+  runtimeReportsActiveTun,
+  separateTunIntentAndActivity,
 } from './native-service-ui'
 
 const state = (
@@ -304,8 +306,30 @@ describe('offline TUN OFF offer', () => {
       { opInFlight: true },
       { bootCorePhase: 'recoveredUnmanaged' as const },
     ]) {
-      expect(nativeTunPresentation('linux', { ...pending, ...patch }).canTurnOffOffline).toBe(false)
+      expect(
+        nativeTunPresentation('linux', { ...pending, ...patch })
+          .canTurnOffOffline,
+      ).toBe(false)
     }
-    expect(nativeTunPresentation('win32', pending).canTurnOffOffline).toBe(false)
+    expect(nativeTunPresentation('win32', pending).canTurnOffOffline).toBe(
+      false,
+    )
   })
+})
+
+it('keeps requested and runtime-observed TUN state independent in either mismatch', () => {
+  expect(
+    separateTunIntentAndActivity(
+      false,
+      runtimeReportsActiveTun({ tun: { enable: true } }),
+    ),
+  ).toEqual({ checked: false, highlighted: true })
+  expect(
+    separateTunIntentAndActivity(
+      true,
+      runtimeReportsActiveTun({ tun: { enable: false } }),
+    ),
+  ).toEqual({ checked: true, highlighted: false })
+  expect(runtimeReportsActiveTun({})).toBe(false)
+  expect(runtimeReportsActiveTun({ tun: { enable: 'true' } })).toBe(false)
 })

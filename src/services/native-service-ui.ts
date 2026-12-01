@@ -2,6 +2,25 @@ import type { RunState, ServiceInstallOutcome } from './cmds'
 
 export type NativeServiceAction = 'install' | 'reinstall' | 'remove'
 
+export function runtimeReportsActiveTun(config: unknown): boolean {
+  if (typeof config !== 'object' || config === null || !('tun' in config))
+    return false
+  const { tun } = config
+  return (
+    typeof tun === 'object' &&
+    tun !== null &&
+    'enable' in tun &&
+    tun.enable === true
+  )
+}
+
+export function separateTunIntentAndActivity(
+  desired: boolean,
+  observed: boolean,
+) {
+  return { checked: desired, highlighted: observed }
+}
+
 export function nativeTunPresentation(
   platform: string,
   state?: RunState | null,
