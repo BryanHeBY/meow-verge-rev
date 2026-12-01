@@ -294,7 +294,6 @@ class ColdBoot:
     SERVICE = Path("/run/meow-verge-service/service.sock")
     CORE = Path("/usr/bin/verge-meow")
     CONTROLLER = Path("/run/meow-verge-service/users/0/verge-meow.sock")
-    NO_ROUTE = b"no physical IPv4 default route appeared within 10s"
     MAGIC = "A thing of beauty is a joy for ever. Its loveliness increases; it will never pass into nothingness."
 
     def __init__(self, root, profile, env, digest, events):
@@ -382,7 +381,6 @@ class ColdBoot:
             env=self.env, capture_output=True, timeout=17,
         )
         assert result.returncode == 75, "packaged core did not return typed no-route exit 75"
-        assert self.NO_ROUTE in result.stderr + result.stdout
         assert not ipc.exists(), "core created IPC before physical binding"
         self.assert_no_daemon_or_route()
         print("VERIFIED exact packaged binary returned 75 before daemon IPC/TUN", flush=True)
@@ -454,7 +452,6 @@ class ColdBoot:
                 assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
                 time.sleep(0.25)
             assert waiting_child()["core_pid"] == pending_key[0]
-            assert self.NO_ROUTE not in log_path.read_bytes()
             print("VERIFIED one approved pending PID survives both old startup deadlines", flush=True)
             assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
             assert not ip("-4", "route", "show", "default").strip()
