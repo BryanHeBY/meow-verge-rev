@@ -625,9 +625,17 @@ class ColdBoot:
                     time.sleep(0.25)
                 print("VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch", flush=True)
                 return
-            assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
             if self.settings_regression:
+                # This path seeds genuine prior-owner proof. At this point
+                # authenticated offline OFF is available even before a route;
+                # the unowned baseline below must still stay disabled.
+                pending = waiting_child()
+                assert pending and pending.get("scoped_offline_tun_offer")
+                eventually("authenticated pending UI offers OFF while route is absent",
+                           lambda: driver.read(f"{row_visible} && !({tun}).disabled && ({tun}).checked"))
                 assert self.proxy_setting("org.gnome.system.proxy", "mode") == "'none'"
+            else:
+                assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
             self.physical_route("add")
 
             def recovered():
