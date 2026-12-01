@@ -527,6 +527,33 @@ pub(super) async fn complete_scoped_tun_off(
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn reconcile_scoped_route_won(
+    active: &ActiveOwnerState,
+    proof: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunRouteWon,
+    fault: ScopedPersistenceFault,
+) -> Result<()> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    let target = proof.target();
+    let marker = marker_from_target(target)?;
+    anyhow::ensure!(
+        target.launch.owner_key == active.owner_key
+            && active.generation == marker.owner_generation
+            && state.generation == marker.desired_generation
+            && state.core_should_be_running
+            && state.pending_scoped_tun_off.as_ref() == Some(&marker),
+        "route-won proof is missing or stale"
+    );
+    // Clear only our exact transient fence; the existing desired ON intent
+    // and generation remain unchanged. Do not disturb live ownership.
+    state.pending_scoped_tun_off = None;
+    state.persistence_error = None;
+    persist_scoped_tun_off_state(active, state, fault).await
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
 async fn persist_scoped_tun_off_state(
     active: &ActiveOwnerState,
     mut state: DesiredState,
@@ -736,6 +763,79 @@ mod owner_tests {
             .arg("--wait-for-physical-route");
         exercise_scoped_tun_off_crash_fence(Some(cmd)).await?;
         anyhow::ensure!(!socket.exists(), "cancelled child opened controller IPC");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn route_won_clears_only_its_pending_marker_and_preserves_desired_on() -> anyhow::Result<()> {
+        use super::*;
+        use crate::core::manager::{
+            retained_stop::LaunchIdentity, startup_progress::tests::acquire_route_won_with_fixture,
+        };
+        use ScopedPersistenceFault::*;
+        let owner = test_owner(91_504);
+        let token = "75".repeat(32);
+        let active = commit_active_owner_session(&owner, &token).await?;
+        let session = crate::OwnerSessionProof {
+            generation: active.generation,
+            token,
+        };
+        use crate::core::server::offline_intent::reconcile_authenticated_route_won;
+        let path = service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        write_json_atomic(
+            &path,
+            &DesiredState {
+                core_should_be_running: true,
+                generation: 19,
+                ..DesiredState::default()
+            },
+        )
+        .await?;
+        let launch = LaunchIdentity {
+            owner_key: owner.key.clone(),
+            owner_generation: active.generation,
+            desired_generation: 19,
+        };
+        let active_ref = &active;
+        let proof = acquire_route_won_with_fixture(launch, |target| async move {
+            stage_scoped_tun_off(active_ref, &target, None).await
+        })
+        .await?;
+        let before = read_owner_desired_state_resilient(&path).await;
+        assert!(!before.boot_rearm_allowed());
+        assert!(before.core_should_be_running);
+        let mut stale_owner = active.clone();
+        stale_owner.generation -= 1;
+        let mut wrong_session = session.clone();
+        wrong_session.token = "76".repeat(32);
+        assert!(
+            reconcile_authenticated_route_won(&owner, &wrong_session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &stale_owner, &proof, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, BeforeWrite)
+                .await
+                .is_err()
+        );
+        assert!(!read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        reconcile_authenticated_route_won(&owner, &session, &active, &proof, None).await?;
+        let restored = read_owner_desired_state_resilient(&path).await;
+        assert!(restored.boot_rearm_allowed());
+        assert_eq!(restored.generation, 19);
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        clear_active_owner().await?;
         Ok(())
     }
 

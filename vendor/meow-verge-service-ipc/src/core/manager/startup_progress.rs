@@ -1,6 +1,6 @@
 //! Linux-only progress from the verified child on a private inherited pipe.
 //! This does not grant readiness: the caller still secures the real controller.
-const MAX_TRACKED_PROGRESS: usize = b"waiting\nwaiting-tun\ncancelled-tun\n".len();
+const MAX_TRACKED_PROGRESS: usize = b"waiting\nwaiting-tun\nbootstrapping\n".len();
 use std::{io, os::fd::AsRawFd as _, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
@@ -115,6 +115,57 @@ pub(in crate::core) mod tun_cancel_candidate {
         }
     }
 
+    /// Only an exact bootstrap transcript may release the restart fence
+    /// after an OFF attempt fails to obtain a cancellation receipt.
+    #[derive(Debug)]
+    pub(in crate::core) struct ScopedTunRouteWon(ExpectedChild);
+
+    impl ScopedTunRouteWon {
+        pub(in crate::core) fn target(&self) -> &ExpectedChild {
+            &self.0
+        }
+    }
+
+    pub(in crate::core::manager) async fn prove_route_won(
+        child: &tokio::process::Child,
+        progress: &mut TrackedProgress,
+        expected: &ExpectedChild,
+        launch: &LaunchIdentity,
+        deadline: Instant,
+    ) -> io::Result<ScopedTunRouteWon> {
+        tokio::time::timeout_at(deadline, async {
+            complete_prefix(progress, b"waiting\nwaiting-tun\nbootstrapping\n").await?;
+            if !matches!(progress.read_u8().await, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof) {
+                return Err(io::Error::other("route-won proof must end at EOF"));
+            }
+            verify_owned_child(child, expected, launch)?;
+            Ok(ScopedTunRouteWon(expected.clone()))
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "route-won proof did not finish"))?
+    }
+
+    fn verify_owned_child(
+        child: &tokio::process::Child,
+        expected: &ExpectedChild,
+        launch: &LaunchIdentity,
+    ) -> io::Result<()> {
+        let pid = child.id().ok_or_else(|| io::Error::other("owned child has exited"))?;
+        let identity = process_identity(pid)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("cannot witness owned child"))?;
+        authorize_reap(
+            expected,
+            launch,
+            ObservedChild::Held {
+                pid,
+                process: &identity,
+            },
+        )
+        .map_err(|_| io::Error::other("pending TUN target no longer identifies the owned child"))?;
+        Ok(())
+    }
+
     pub(in crate::core::manager) fn attach(command: &mut Command) -> io::Result<(pipe::Receiver, pipe::Sender)> {
         let (writer, reader) = pipe::pipe()?;
         let fd = reader.as_raw_fd();
@@ -164,19 +215,7 @@ pub(in crate::core) mod tun_cancel_candidate {
         tokio::time::timeout_at(deadline, async {
             // Readiness may already have consumed a partial offer.
             complete_prefix(progress, b"waiting\nwaiting-tun\n").await?;
-            let pid = child.id().ok_or_else(|| io::Error::other("owned child has exited"))?;
-            let identity = process_identity(pid)
-                .map_err(io::Error::other)?
-                .ok_or_else(|| io::Error::other("cannot witness owned child"))?;
-            authorize_reap(
-                expected,
-                launch,
-                ObservedChild::Held {
-                    pid,
-                    process: &identity,
-                },
-            )
-            .map_err(|_| io::Error::other("pending TUN target no longer identifies the owned child"))?;
+            verify_owned_child(child, expected, launch)?;
             writer.write_all(b"cancel-tun\n").await?;
             drop(writer);
             complete_prefix(progress, b"waiting\nwaiting-tun\ncancelled-tun\n").await?;
@@ -378,6 +417,12 @@ pub(in crate::core) mod tests {
                     assert_eq!(command, b"cancel-tun\n");
                     output.write_all(b"bootstrapping\n").unwrap();
                 }
+                "late-held" => {
+                    assert_eq!(command, b"cancel-tun\n");
+                    output.write_all(b"bootstrapping\n").unwrap();
+                    drop(output);
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                }
                 "stale" | "legacy" => assert!(command.is_empty()),
                 _ => panic!("unexpected scoped TUN child fixture"),
             }
@@ -459,6 +504,67 @@ pub(in crate::core) mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    pub(in crate::core) async fn acquire_route_won_with_fixture<F, Fut>(
+        launch: super::super::retained_stop::LaunchIdentity,
+        before_command: F,
+    ) -> anyhow::Result<super::tun_cancel_candidate::ScopedTunRouteWon>
+    where
+        F: FnOnce(super::super::retained_stop::ExpectedChild) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<()>>,
+    {
+        use super::super::retained_stop::ExpectedChild;
+        use crate::core::process::process_identity;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "core::manager::startup_progress::tests::scoped_tun_protocol_fixture_child",
+                "--",
+            ])
+            .env("MVR_TEST_SCOPED_TUN_CHILD", "late-held")
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null());
+        let (progress_writer, progress_reader) = super::attach(&mut command)?;
+        let (cancel_reader, cancel_writer) = super::tun_cancel_candidate::attach(&mut command)?;
+        let mut child = command.spawn()?;
+        drop((progress_writer, cancel_reader));
+        let pid = child.id().ok_or_else(|| anyhow::anyhow!("missing fixture PID"))?;
+        let expected = ExpectedChild {
+            pid,
+            process: process_identity(pid)?.ok_or_else(|| anyhow::anyhow!("fixture process not found"))?,
+            launch,
+        };
+        before_command(expected.clone()).await?;
+        let mut progress = super::TrackedProgress::new(progress_reader);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        anyhow::ensure!(
+            super::tun_cancel_candidate::cancel_pending_tun(
+                &mut child,
+                &mut progress,
+                cancel_writer,
+                &expected,
+                &expected.launch,
+                deadline,
+            )
+            .await
+            .is_err(),
+            "bootstrap cannot grant a successful OFF receipt"
+        );
+        let mut stale = expected.clone();
+        stale.process.started_at += 1;
+        assert!(
+            super::tun_cancel_candidate::prove_route_won(&child, &mut progress, &stale, &expected.launch, deadline,)
+                .await
+                .is_err()
+        );
+        let proof =
+            super::tun_cancel_candidate::prove_route_won(&child, &mut progress, &expected, &expected.launch, deadline)
+                .await?;
+        anyhow::ensure!(child.try_wait()?.is_none(), "route-won fixture did not preserve child");
+        child.kill().await?; // Test harness teardown only.
+        Ok(proof)
     }
 
     #[tokio::test]

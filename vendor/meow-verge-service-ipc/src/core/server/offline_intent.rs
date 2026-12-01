@@ -37,6 +37,30 @@ async fn admit(
     Ok(active)
 }
 
+/// Caller holds the lifecycle lock through the exact-owned watchdog action.
+/// A successful reconciliation preserves the prior desired state; it is not OFF.
+#[allow(dead_code, reason = "typed endpoint is not yet published by the qualified watcher")]
+pub(in crate::core) async fn reconcile_authenticated_route_won(
+    owner: &AuthenticatedOwner,
+    session: &OwnerSessionProof,
+    admitted: &ActiveOwnerState,
+    proof: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunRouteWon,
+    fault: crate::core::desired::ScopedPersistenceFault,
+) -> Result<()> {
+    let current = require_active_session(owner, session)
+        .await
+        .map_err(|_| anyhow::anyhow!("offline TUN owner session cannot be authenticated"))?;
+    ensure!(
+        &current == admitted,
+        "offline TUN owner changed before route reconciliation"
+    );
+    ensure!(
+        current.identity == owner.identity && std::path::Path::new(&current.app_data_root) == owner.app_data_root,
+        "offline TUN owner identity no longer matches"
+    );
+    crate::core::desired::reconcile_scoped_route_won(&current, proof, fault).await
+}
+
 /// Must be called as a service-owned task, not the cancellable request future.
 /// A blocked or crossed resource boundary is not an applied OFF.
 #[cfg_attr(

@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-mod offline_intent;
+pub(super) mod offline_intent;
 
 use crate::core::auth::{
     AuthenticatedOwner, ServiceError, authenticate_owner, hash_session_token, ipc_request_context_to_auth_context,
