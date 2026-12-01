@@ -175,6 +175,10 @@ jobs:
           MVR_TARGET: ${{ matrix.target }}
         run: ./scripts/verify-windows-native-tun-package.ps1
 
+      - name: Check synthetic Windows TUN route isolation
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        run: node --test scripts/smoke-windows-native-tun.test.mjs
+
       - name: Check native consent button matching
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
         shell: powershell
