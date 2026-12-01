@@ -172,7 +172,7 @@ impl BootRestore {
             refresh_boot_digest(&mut config.core_config.expected_core_sha256, digest)?;
             let mut manager = CORE_MANAGER.lock().await;
             let result = manager
-                .start_boot_core(config, self.active.identity.clone(), &mut cancelled)
+                .start_boot_core(config, &self.active, self.generation, &mut cancelled)
                 .await;
             drop(manager);
             match result {
