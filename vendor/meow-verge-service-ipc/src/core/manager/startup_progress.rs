@@ -73,11 +73,76 @@ pub(super) async fn bootstrap_deadline(mut reader: impl AsyncRead + Unpin, budge
     Ok(deadline)
 }
 
+/// With packaged Meow 488124b, startup cannot construct TUN/listeners or
+/// touch host DNS/routing before a complete bootstrapping frame is written.
+/// Prove the negative only after the exact child exits successfully and its
+/// original private progress stream has been read from its first byte to EOF.
+/// Neither a progress snapshot nor an absent PID/socket substitutes for this.
+#[cfg(test)]
+async fn prove_pre_resource_stop(
+    mut transcript: impl AsyncRead + Unpin,
+    exact_child_exit: std::process::ExitStatus,
+    deadline: Instant,
+) -> io::Result<()> {
+    const WAITING: &[u8] = b"waiting\n";
+    if !exact_child_exit.success() {
+        return Err(io::Error::other("exact child did not exit successfully"));
+    }
+    tokio::time::timeout_at(deadline, async {
+        expect_frame(&mut transcript, WAITING).await?;
+        match transcript.read_u8().await {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "startup may have crossed the resource boundary",
+            )),
+        }
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "startup transcript EOF not proven"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, bootstrap_deadline};
     use std::io::ErrorKind;
     use tokio::io::{AsyncWriteExt as _, duplex};
+
+    #[tokio::test]
+    async fn stopped_waiting_needs_complete_exact_progress_and_a_successful_wait() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+
+        for (transcript, wait_status, succeeds) in [
+            (b"waiting\n".as_slice(), 0, true),
+            (b"waiting\n".as_slice(), 15, false),
+            (b"waiting\n".as_slice(), 9, false),
+            (b"waiting\n".as_slice(), 1 << 8, false),
+            (b"waiting\nbootstrapping\n".as_slice(), 0, false),
+            (b"waiting\nbootstr".as_slice(), 0, false),
+            (b"waiting".as_slice(), 0, false),
+            (b"".as_slice(), 0, false),
+        ] {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert_eq!(
+                super::prove_pre_resource_stop(transcript, ExitStatus::from_raw(wait_status), deadline)
+                    .await
+                    .is_ok(),
+                succeeds,
+            );
+        }
+
+        let (mut writer, reader) = duplex(32);
+        writer.write_all(b"waiting\n").await.unwrap();
+        assert_eq!(
+            super::prove_pre_resource_stop(reader, ExitStatus::from_raw(0), Instant::now())
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::TimedOut,
+        );
+    }
 
     #[tokio::test]
     async fn start_progress_requires_ordered_bounded_frames_and_distinguishes_eof() {
