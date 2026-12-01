@@ -68,13 +68,27 @@ if ($Action -eq 'tab') {
   $shell = New-Object -ComObject WScript.Shell
   if ($shell.AppActivate($AppProcessId)) { $shell.SendKeys('^+{F9}'); 'ok' }
 } elseif ($Action -eq 'snapshot') {
-  $names = @('Tun Mode','Install Service')
-  $window = $root.Current.Name
-  $receipt = foreach ($name in $names) {
-    foreach ($element in (Get-NamedControls $name)) {
-      @{ name = $name; kind = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled;
-         patterns = @($element.GetSupportedPatterns() | ForEach-Object ProgrammaticName) }
+  # The app uses a React modal; its portal can temporarily hide the previous
+  # content tree. Capture only nonsensitive control metadata from this window.
+  $nodes = $root.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition
+  )
+  $kinds = @('ControlType.Button', 'ControlType.TabItem', 'ControlType.CheckBox',
+    'ControlType.Window', 'ControlType.Pane', 'ControlType.Document')
+  $receipt = foreach ($element in ($nodes | Select-Object -First 240)) {
+    $current = $element.Current
+    $kind = $current.ControlType.ProgrammaticName
+    if ($kind -notin $kinds) { continue }
+    $name = $current.Name
+    # Scope labels to the UI under test; never archive arbitrary user content.
+    if ($name -notmatch '^(Tun Mode|Install Service|Reinstall service|Repair service|Cancel|Service mode is unavailable in this build; Meow runs as a local process\.)$') {
+      $name = ''
     }
+    @{ name = $name; kind = $kind; enabled = $current.IsEnabled; offscreen = $current.IsOffscreen;
+       patterns = @($element.GetSupportedPatterns() | ForEach-Object ProgrammaticName) }
   }
-  @{ window = $window; controls = @($receipt) } | ConvertTo-Json -Compress -Depth 5
+  @{ window = $root.Current.Name; offscreen = $root.Current.IsOffscreen;
+     rawCount = $nodes.Count; controls = @($receipt | Select-Object -First 60) } |
+    ConvertTo-Json -Compress -Depth 6
 }

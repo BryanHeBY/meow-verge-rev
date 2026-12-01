@@ -67,6 +67,20 @@ async function privateDiagnosticTail(file) {
   }
 }
 
+// Store only a bounded tree for the owned synthetic app (never browser/desktop contents).
+async function recordUiEvidence(app, phase) {
+  try {
+    const root = join(process.env.RUNNER_TEMP, 'mvr-native-tun-evidence')
+    const value = await nativeUi(app, 'snapshot')
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, phase + '.json'), JSON.stringify({
+      phase, pid: app.pid, observed: value ? JSON.parse(value) : null,
+    }, null, 2))
+  } catch (error) {
+    console.warn(`Owned native UI evidence unavailable at ${phase}: ${error.code ?? error.name}`)
+  }
+}
+
 async function nativeUi(app, action) {
   if (app.exitCode !== null || app.signalCode !== null) {
     throw new Error(`Installed app exited before native UI action ${action}: ${app.exitCode ?? app.signalCode}`)
@@ -188,7 +202,9 @@ async function main() {
     })
     assert.equal(initialSwitch.checked, false)
     assert.equal((await capture()).serviceExists, false, 'fixture must start before explicit service consent')
+    await recordUiEvidence(app, 'before-consent')
     await poll('open installed TUN consent via Windows accessibility', async () => (await act('enable')) === 'ok')
+    await recordUiEvidence(app, 'after-toggle')
     await poll('activate visible Install Service button', async () => (await act('install')) === 'ok')
     await poll('Windows service after UI consent', async () => (await capture()).servicePid, 100_000)
     if (!(await readSwitch())?.checked) {
@@ -224,6 +240,7 @@ async function main() {
     }, 60_000)
     console.log('VERIFIED application quit retired the owned core, adapter and routes')
   } catch (error) {
+    if (app) await recordUiEvidence(app, 'failure')
     console.error('Installed desktop UI Automation evidence:', JSON.stringify({
       pid: app?.pid, exitCode: app?.exitCode,
       namedControls: app ? await nativeUi(app, 'snapshot').catch(() => null) : null,
