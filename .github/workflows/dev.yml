@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_native_tun_archive_replay:
+        description: 'Test tooling only: replay the exact d60d5d6b Windows x64 installer'
+        required: false
+        type: boolean
+        default: false
       run_macos_aarch64:
         description: '运行 macOS aarch64'
         required: false
@@ -41,7 +46,40 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  windows-native-tun-archive-replay:
+    if: inputs.windows_native_tun_archive_replay && github.ref == 'refs/heads/test/windows-native-tun-next'
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check native consent button matching
+        shell: powershell
+        run: ./scripts/windows-native-tun-uia.ps1 -Action self-test
+      - name: Verify and unpack exact archived test installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/replay-windows-native-tun-archive.ps1
+      - name: Test the real installed UI, TUN traffic and cleanup
+        timeout-minutes: 13
+        env:
+          MVR_EXPECTED_PACKAGED_CORE_SHA256: 2d2fc7b8c9b61d55e268a2d985040822ab7a0694c196a69970b382f0402ad867
+        run: node scripts/smoke-windows-native-tun.mjs
+      - name: Retain owned synthetic UI evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-native-tun-replay-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/mvr-native-tun-evidence/*.json
+          retention-days: 3
+          if-no-files-found: warn
+
   dev:
+    if: '!inputs.windows_native_tun_archive_replay'
     strategy:
       fail-fast: false
       matrix:

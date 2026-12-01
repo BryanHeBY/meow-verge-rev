@@ -156,7 +156,7 @@ async function main() {
   await run(join(process.cwd(), release, files[0]), ['/S'], { timeout: 180_000 })
   const executable = join(installDir, 'meow-verge-rev.exe')
   const packagedDigest = await digest(join(installDir, 'verge-meow.exe'))
-  console.log('VERIFIED opt-in system-wide installer and exact packaged core', packagedDigest)
+
 
   let receipts = 0
   const proxy = createServer((socket) => {
@@ -175,6 +175,11 @@ async function main() {
   let app
   let appOutput = ''
   try {
+    if (process.env.MVR_EXPECTED_PACKAGED_CORE_SHA256) {
+      assert.equal(packagedDigest, process.env.MVR_EXPECTED_PACKAGED_CORE_SHA256,
+        'the installed core must match the archived package evidence')
+    }
+    console.log('VERIFIED opt-in system-wide installer and exact packaged core', packagedDigest)
     await writeFixture(dataDir, await listen(proxy))
     const appEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
       !name.toLowerCase().endsWith('_proxy') && !name.toUpperCase().startsWith('WEBVIEW2_')))
