@@ -816,6 +816,31 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn owned_restart_readiness_invalidates_tray_without_changing_tun_preference() {
+        let store = RunStateStore::new(FakeEnv::service_ready(FakeEnv::new()));
+        assert_eq!(store.state().tray_icon_stamp(), (None, false));
+        store.observe(ServiceHealth::Ready);
+        assert_eq!(store.state().tray_icon_stamp(), (None, false));
+
+        store.core_started_with_readiness(RunningMode::Service, None);
+        assert_eq!(store.state().tray_icon_stamp(), (None, false));
+        store.core_started_with_readiness(RunningMode::Service, Some(9));
+        assert_eq!(store.state().tray_icon_stamp(), (Some(9), true));
+        store.core_started_with_readiness(RunningMode::Service, Some(10));
+        assert_eq!(store.state().tray_icon_stamp(), (Some(10), true));
+        store.revoke_core_connection(10);
+        assert_eq!(store.state().tray_icon_stamp(), (None, false));
+        assert!(
+            store
+                .env()
+                .published()
+                .iter()
+                .any(|state| state.tray_icon_stamp() == (Some(10), true))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn boot_status_delayed_across_start_admission_or_unowned_explicit_stop_cannot_auto_start() {
         use super::super::boot_observation::{BootCoreObservation, BootCorePhase};
 

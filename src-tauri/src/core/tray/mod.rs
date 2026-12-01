@@ -323,13 +323,11 @@ impl Tray {
         if handle::Handle::global().is_exiting() {
             return Ok(());
         }
-        if crate::APP_HANDLE
-            .get()
-            .and_then(|app| app.tray_by_id(TRAY_ID))
-            .is_none()
-        {
+        if crate::APP_HANDLE.get().is_none() {
             return Ok(());
         }
+        // update_icon serializes with creation; don't discard readiness while
+        // initial icon decoding is in progress and no handle exists yet.
         let verge = Config::verge().await.data_arc();
         self.update_icon(&verge).await
     }
