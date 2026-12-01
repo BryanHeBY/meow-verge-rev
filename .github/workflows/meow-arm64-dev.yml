@@ -37,6 +37,11 @@ on:
       - 'src-tauri/tauri.conf*.json'
   workflow_dispatch:
     inputs:
+      native_pre_resource_stop:
+        description: Verify exact packaged offline SIGTERM startup transcript (isolated native CI)
+        required: false
+        default: false
+        type: boolean
       native_gui_smoke:
         description: Run the isolated native GUI/service TUN and IPv4 cold-boot regressions
         type: boolean
@@ -105,7 +110,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_pre_resource_stop || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         run: sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
@@ -256,7 +261,7 @@ jobs:
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
       - name: Verify packaged IPv4 TUN cold boot and GUI off/on/off
-        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_pre_resource_stop || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -277,8 +282,14 @@ jobs:
           core_digest=${core_digest%% *}
           [[ "$core_digest" =~ ^[a-f0-9]{64}$ ]]
           receipt=arm64-dev-artifact/NATIVE_COLD_BOOT_RECEIPT
-          sudo bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
-            | tee "$receipt"
+          pre_resource_stop=0
+          if [[ "${{ inputs.native_pre_resource_stop }}" == true ]]; then pre_resource_stop=1; fi
+          sudo env MVR_TEST_PRE_RESOURCE_STOP="$pre_resource_stop" \
+            bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" | tee "$receipt"
+          if [[ "$pre_resource_stop" == 1 ]]; then
+            grep -Fx 'VERIFIED exact pinned child graceful waiting-only EOF and no TUN/DNS/policy delta' "$receipt"
+            grep -Fx 'VERIFIED route-followed bootstrapping is not pre-resource stop proof' "$receipt"
+          fi
           grep -Fx 'VERIFIED exact packaged binary returned 75 before daemon IPC/TUN' "$receipt"
           grep -Fx 'VERIFIED native TUN row visible and disabled before daemon IPC and physical route' "$receipt"
           grep -Fx 'VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204' "$receipt"

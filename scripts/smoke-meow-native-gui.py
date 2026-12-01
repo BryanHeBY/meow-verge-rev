@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import re
 import secrets
+import select
 import socket
 import socketserver
 import struct
@@ -422,8 +423,93 @@ class ColdBoot:
         assert not ip("-6", "route", "show", "default").strip()
         assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
 
+    def verify_pre_resource_stop_contract(self):
+        """Exact pinned core in the existing PID/net/mount isolated fixture."""
+        assert os.getpid() == 1 and not self.SERVICE.exists(), "requires isolated owned child fixture"
+        with self.CORE.open("rb") as binary:
+            assert hashlib.file_digest(binary, "sha256").hexdigest() == self.digest
+        self.assert_no_daemon_or_route()
+
+        def footprint():
+            # Only reads; no global flush/reset and no network calls outside
+            # the existing synthetic uplink namespace are possible.
+            dns = Path("/etc/resolv.conf")
+            return {
+                "links": links(),
+                "rules4": json.loads(ip("-j", "-4", "rule", "show")),
+                "rules6": json.loads(ip("-j", "-6", "rule", "show")),
+                "routes4": json.loads(ip("-j", "-4", "route", "show", "table", "all")),
+                "routes6": json.loads(ip("-j", "-6", "route", "show", "table", "all")),
+                "resolver": (dns.is_symlink(), dns.stat().st_ino, hashlib.sha256(dns.read_bytes()).digest()),
+                "resolver_backups": {p.name for p in dns.parent.glob("resolv.conf.*")},
+            }
+
+        def read_progress(fd, stop_when, timeout=5):
+            deadline = time.monotonic() + timeout
+            received = b""
+            while True:
+                remaining = max(0, deadline - time.monotonic())
+                readable, _, _ = select.select([fd], [], [], remaining)
+                assert readable, "exact startup pipe did not reach expected boundary"
+                data = os.read(fd, 97 - len(received))
+                received += data
+                assert len(received) < 97, "startup progress exceeded bounded protocol"
+                if not data or stop_when(received):
+                    return received, not data
+
+        baseline = footprint()
+        for crosses_bootstrap in (False, True):
+            directory = self.root / ("progress-race" if crosses_bootstrap else "progress-wait")
+            directory.mkdir(mode=0o700)
+            config = directory / "config.yaml"
+            endpoint = directory / "controller.sock"
+            config.write_text(self.yaml)
+            reader, writer = os.pipe2(os.O_CLOEXEC)
+            try:
+                args = [str(self.CORE), "-d", str(directory), "-f", str(config), "--ext-ctl-unix", str(endpoint),
+                        "--wait-for-physical-route", "--startup-progress-fd", str(writer)]
+                with child(*args, pass_fds=(writer,), env=self.env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+                    os.close(writer)
+                    writer = -1
+                    first, early_eof = read_progress(reader, lambda data: data.endswith(b"\n"))
+                    assert (first, early_eof) == (b"waiting\n", False)
+                    owned = self.process_identity(process.pid)
+                    assert not endpoint.exists() and footprint() == baseline
+                    if crosses_bootstrap:
+                        self.physical_route("add")
+                        second, early_eof = read_progress(reader, lambda data: data.endswith(b"\n"))
+                        assert second.startswith(b"bootstrapping\n") and not early_eof
+                    else:
+                        second = b""
+                    assert self.process_identity(process.pid) == owned
+                    process.terminate()
+                    assert process.wait(timeout=16) == 0, "exact child did not report clean SIGTERM"
+                    tail, eof = read_progress(reader, lambda _: False)
+                    assert eof and not Path(f"/proc/{owned[0]}").exists()
+                    transcript = first + second + tail
+                    if crosses_bootstrap:
+                        assert len(transcript) <= 96 and re.fullmatch(
+                            rb"waiting\nbootstrapping\n(?:[a-z][a-z-]{0,14}\n)*", transcript
+                        ), "expected bounded, complete bootstrap-crossing transcript"
+                        assert transcript != b"waiting\n", "bootstrap crossing must refuse pre-resource receipt"
+                    else:
+                        assert transcript == b"waiting\n", "waiting proof included a resource boundary"
+                        assert not endpoint.exists() and footprint() == baseline
+            finally:
+                os.close(reader)
+                if writer >= 0:
+                    os.close(writer)
+                if crosses_bootstrap:
+                    self.physical_route("del")
+        assert footprint() == baseline and not self.SERVICE.exists()
+        print("VERIFIED exact pinned child graceful waiting-only EOF and no TUN/DNS/policy delta", flush=True)
+        print("VERIFIED route-followed bootstrapping is not pre-resource stop proof", flush=True)
+
     def seed(self):
         self.assert_no_daemon_or_route()
+        if os.getenv("MVR_TEST_PRE_RESOURCE_STOP") == "1":
+            self.verify_pre_resource_stop_contract()
         direct = self.root / "direct"
         direct.mkdir(mode=0o700)
         conf, ipc = direct / "config.yaml", direct / "core.sock"
