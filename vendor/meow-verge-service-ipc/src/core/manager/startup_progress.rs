@@ -97,7 +97,7 @@ pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Sender, pipe::R
 
 // Prototype for core 194ef34. Not registered by the production watchdog:
 // an older core must never receive this descriptor or command.
-#[cfg(test)]
+#[allow(dead_code, reason = "scoped transport is not yet connected to the packaged watchdog")]
 pub(in crate::core) mod tun_cancel_candidate {
     use super::*;
     use crate::core::manager::retained_stop::{ExpectedChild, LaunchIdentity, ObservedChild, authorize_reap};

@@ -447,7 +447,8 @@ pub(super) async fn persist_boot_inhibit(active: &ActiveOwnerState, expected_gen
     Ok(state)
 }
 
-#[cfg(all(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
 fn marker_from_target(target: &crate::core::manager::retained_stop::ExpectedChild) -> Result<PendingScopedTunOff> {
     Ok(PendingScopedTunOff {
         owner_generation: target.launch.owner_generation,
@@ -458,27 +459,33 @@ fn marker_from_target(target: &crate::core::manager::retained_stop::ExpectedChil
     })
 }
 
-#[cfg(all(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ScopedPersistenceFault {
+pub(super) enum ScopedPersistenceFault {
     None,
+    #[cfg(test)]
     BeforeWrite,
+    #[cfg(test)]
     BeforeDirectorySync,
 }
 
-// The guarded transport is not routed yet. Exercise the exact storage
-// transaction through the isolated service paths before enabling a writer.
-#[cfg(all(target_os = "linux", test))]
-async fn stage_scoped_tun_off(
+// Lifecycle lock must be held by the authenticated service transaction.
+// Storage independently checks the same active owner plus durable generation.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn stage_scoped_tun_off(
     active: &ActiveOwnerState,
-    marker: PendingScopedTunOff,
+    target: &crate::core::manager::retained_stop::ExpectedChild,
     fault: ScopedPersistenceFault,
 ) -> Result<()> {
     let _guard = DESIRED_STATE_LOCK.lock().await;
     ensure_owner_read_fence(Some(active)).await?;
+    let marker = marker_from_target(target)?;
     let mut state = load_owner_desired_state(&active.owner_key).await?;
     anyhow::ensure!(
-        state.boot_rearm_allowed()
+        target.launch.owner_key == active.owner_key
+            && state.boot_rearm_allowed()
             && state.persistence_error.is_none()
             && marker.owner_generation == active.generation
             && marker.desired_generation == state.generation
@@ -491,8 +498,9 @@ async fn stage_scoped_tun_off(
     persist_scoped_tun_off_state(active, state, fault).await
 }
 
-#[cfg(all(target_os = "linux", test))]
-async fn complete_scoped_tun_off(
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
+pub(super) async fn complete_scoped_tun_off(
     active: &ActiveOwnerState,
     receipt: &crate::core::manager::startup_progress::tun_cancel_candidate::ScopedTunOffReceipt,
     fault: ScopedPersistenceFault,
@@ -517,7 +525,8 @@ async fn complete_scoped_tun_off(
     persist_scoped_tun_off_state(active, state, fault).await
 }
 
-#[cfg(all(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "typed transaction awaits guarded watchdog integration")]
 async fn persist_scoped_tun_off_state(
     active: &ActiveOwnerState,
     mut state: DesiredState,
@@ -533,8 +542,12 @@ async fn persist_scoped_tun_off_state(
     }
     fail_closed.persistence_error = Some("Scoped TUN OFF durability uncertain".into());
     *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), fail_closed));
+    #[cfg(not(test))]
+    let ScopedPersistenceFault::None = fault;
+    #[cfg(test)]
     anyhow::ensure!(fault != ScopedPersistenceFault::BeforeWrite, "injected pre-write error");
     write_json_atomic(&path, &state).await?;
+    #[cfg(test)]
     anyhow::ensure!(
         fault != ScopedPersistenceFault::BeforeDirectorySync,
         "injected post-rename error"
@@ -754,18 +767,19 @@ mod owner_tests {
         let path_ref = &path;
         let receipt = acquire_receipt_with_fixture(launch, native, |target| async move {
             let marker = marker_from_target(&target)?;
-            let stale = PendingScopedTunOff {
-                desired_generation: 6,
-                ..marker.clone()
-            };
-            assert!(stage_scoped_tun_off(active_ref, stale, None).await.is_err());
+            let mut stale = target.clone();
+            stale.launch.desired_generation = 6;
+            assert!(stage_scoped_tun_off(active_ref, &stale, None).await.is_err());
+            let mut other_owner = target.clone();
+            other_owner.launch.owner_key.push_str("-other");
+            assert!(stage_scoped_tun_off(active_ref, &other_owner, None).await.is_err());
             assert!(
                 load_owner_desired_state(&active_ref.owner_key)
                     .await?
                     .boot_rearm_allowed()
             );
-            stage_scoped_tun_off(active_ref, marker.clone(), None).await?;
-            assert!(stage_scoped_tun_off(active_ref, marker.clone(), None).await.is_err());
+            stage_scoped_tun_off(active_ref, &target, None).await?;
+            assert!(stage_scoped_tun_off(active_ref, &target, None).await.is_err());
             // Reload from disk, never from the optimistic cache.
             let recovered = read_owner_desired_state_resilient(path_ref).await;
             assert!(!recovered.boot_rearm_allowed());
