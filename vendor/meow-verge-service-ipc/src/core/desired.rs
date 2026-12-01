@@ -372,6 +372,45 @@ async fn update_owner_desired_state(owner_key: &str, update: impl FnOnce(&mut De
     Ok(state)
 }
 
+/// Records a boot inhibit for the authenticated owner without changing the owner lease.
+/// The IPC transaction must hold the owner lifecycle lock and settle the old launch
+/// before calling this function. An error is not an applied acknowledgement.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the staged offline intent transaction, not exposed over IPC yet"
+    )
+)]
+pub(super) async fn persist_boot_inhibit(active: &ActiveOwnerState, expected_generation: u64) -> Result<DesiredState> {
+    let _guard = DESIRED_STATE_LOCK.lock().await;
+    ensure_owner_read_fence(Some(active)).await?;
+    let path = service_paths()?.for_owner_key(&active.owner_key).desired_state_path();
+    let mut state = load_owner_desired_state(&active.owner_key).await?;
+    anyhow::ensure!(
+        state.generation == expected_generation,
+        "boot desired generation changed"
+    );
+    anyhow::ensure!(state.core_should_be_running, "no saved core boot intent is active");
+    anyhow::ensure!(state.persistence_error.is_none(), "existing boot intent is not durable");
+    state.generation = state
+        .generation
+        .checked_add(1)
+        .context("boot desired generation exhausted")?;
+    state.core_should_be_running = false;
+    state.updated_at = unix_timestamp_secs();
+    write_json_atomic(&path, &state).await?;
+    let directory = path.parent().context("boot desired state has no parent directory")?;
+    // The file contents are synced by write_json_atomic; the rename also has
+    // to survive a crash before the caller can acknowledge the inhibit.
+    // In particular, a sync error after rename still means no acknowledgement;
+    // the settled old attempt must not be rearmed while commit is uncertain.
+    tokio::fs::File::open(directory).await?.sync_all().await?;
+    *LIVE_DESIRED_STATE.write() = Some((active.owner_key.clone(), state.clone()));
+    Ok(state)
+}
+
 // Desired state is best-effort; authorization state remains strict.
 async fn read_owner_desired_state_resilient(path: &std::path::Path) -> DesiredState {
     if let Err(error) = secure_state_file_if_exists(path) {
@@ -614,6 +653,60 @@ mod owner_tests {
         let last = commit_active_owner_session(&a, &"93".repeat(32)).await?;
         assert!(super::ensure_owner_read_fence(Some(&first)).await.is_err());
         super::ensure_owner_read_fence(Some(&last)).await?;
+        clear_active_owner().await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial]
+    async fn boot_inhibit_durably_advances_and_preserves_the_lease() -> anyhow::Result<()> {
+        let owner = test_owner(93_201);
+        let token = "8a".repeat(32);
+        let active = commit_active_owner_session(&owner, &token).await?;
+        let initial = persist_owner_core_started(&owner, &ClashConfig::default()).await?;
+        assert!(
+            super::persist_boot_inhibit(&active, initial.generation + 1)
+                .await
+                .is_err()
+        );
+        let mut stale_lease = active.clone();
+        stale_lease.generation -= 1;
+        assert!(
+            super::persist_boot_inhibit(&stale_lease, initial.generation)
+                .await
+                .is_err()
+        );
+        let updated = super::persist_boot_inhibit(&active, initial.generation).await?;
+        let path = crate::service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        let disk: super::DesiredState = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert_eq!(disk.generation, initial.generation + 1);
+        assert_eq!(updated.generation, disk.generation);
+        assert!(!disk.core_should_be_running);
+        assert!(disk.last_clash_config.is_some());
+        assert_eq!(load_active_owner().await?, Some(active));
+        clear_active_owner().await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial]
+    async fn unwritable_boot_inhibit_does_not_publish_or_acknowledge() -> anyhow::Result<()> {
+        let owner = test_owner(93_202);
+        let active = commit_active_owner_session(&owner, &"8b".repeat(32)).await?;
+        let initial = persist_owner_core_started(&owner, &ClashConfig::default()).await?;
+        let path = crate::service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        let before = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        assert!(super::persist_boot_inhibit(&active, initial.generation).await.is_err());
+        let live = load_owner_desired_state(&owner.key).await?;
+        assert_eq!(live.generation, initial.generation);
+        assert!(live.core_should_be_running);
+        assert_eq!(load_active_owner().await?, Some(active));
+        std::fs::remove_dir(&path)?;
+        std::fs::write(&path, before)?;
         clear_active_owner().await?;
         Ok(())
     }
