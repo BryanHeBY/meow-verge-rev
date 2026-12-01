@@ -363,6 +363,7 @@ pub(in crate::core) mod tests {
 
     pub(in crate::core) async fn acquire_receipt_with_fixture<F, Fut>(
         launch: super::super::retained_stop::LaunchIdentity,
+        native_command: Option<tokio::process::Command>,
         before_command: F,
     ) -> anyhow::Result<super::tun_cancel_candidate::ScopedTunOffReceipt>
     where
@@ -371,16 +372,21 @@ pub(in crate::core) mod tests {
     {
         use super::super::retained_stop::ExpectedChild;
         use crate::core::process::process_identity;
-        let mut command = tokio::process::Command::new(std::env::current_exe()?);
-        command
-            .args([
-                "--exact",
-                "core::manager::startup_progress::tests::scoped_tun_protocol_fixture_child",
-                "--",
-            ])
-            .env("MVR_TEST_SCOPED_TUN_CHILD", "clean")
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null());
+        let mut command = match native_command {
+            Some(command) => command,
+            None => {
+                let mut fixture = tokio::process::Command::new(std::env::current_exe()?);
+                fixture
+                    .args([
+                        "--exact",
+                        "core::manager::startup_progress::tests::scoped_tun_protocol_fixture_child",
+                        "--",
+                    ])
+                    .env("MVR_TEST_SCOPED_TUN_CHILD", "clean");
+                fixture
+            }
+        };
+        command.kill_on_drop(true).stdout(std::process::Stdio::null());
         let (progress_writer, progress_reader) = super::attach(&mut command)?;
         let (cancel_reader, cancel_writer) = super::tun_cancel_candidate::attach(&mut command)?;
         let mut child = command.spawn()?;

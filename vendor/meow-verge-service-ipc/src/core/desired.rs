@@ -687,6 +687,47 @@ mod owner_tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn scoped_tun_off_crash_fence_and_matching_receipt() -> anyhow::Result<()> {
+        exercise_scoped_tun_off_crash_fence(None).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "requires throwaway native Linux network namespace and exact core binary"]
+    async fn native_scoped_tun_off_owned_child_and_durable_state() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use std::{fs, os::unix::fs::MetadataExt as _, path::PathBuf};
+        let outer: u64 = std::env::var("MVR_SCOPED_TUN_OUTER_NETNS")?.parse()?;
+        anyhow::ensure!(
+            fs::metadata("/proc/self/ns/net")?.ino() != outer,
+            "refusing to run in outer network namespace"
+        );
+        let core = PathBuf::from(std::env::var_os("MVR_SCOPED_TUN_NATIVE_CORE").context("missing exact core path")?)
+            .canonicalize()?;
+        let fixture =
+            PathBuf::from(std::env::var_os("MVR_SCOPED_TUN_WORK").context("missing isolated fixture directory")?)
+                .canonicalize()?;
+        let config = fixture.join("config.yaml");
+        let socket = fixture.join("controller.sock");
+        std::fs::write(
+            &config,
+            "log-level: info\nmode: direct\ndns:\n  enable: false\ntun:\n  enable: true\n  device: meow-wait\n  auto-route: global\n  dns-hijack: []\nrules:\n  - MATCH,DIRECT\n",
+        )?;
+        let mut cmd = tokio::process::Command::new(core);
+        cmd.arg("-d")
+            .arg(&fixture)
+            .arg("-f")
+            .arg(config)
+            .arg("--ext-ctl-unix")
+            .arg(&socket)
+            .arg("--wait-for-physical-route");
+        exercise_scoped_tun_off_crash_fence(Some(cmd)).await?;
+        anyhow::ensure!(!socket.exists(), "cancelled child opened controller IPC");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exercise_scoped_tun_off_crash_fence(native: Option<tokio::process::Command>) -> anyhow::Result<()> {
         use super::*;
         let owner = test_owner(91_503);
         let active = commit_active_owner_session(&owner, &"74".repeat(32)).await?;
@@ -711,7 +752,7 @@ mod owner_tests {
         };
         let active_ref = &active;
         let path_ref = &path;
-        let receipt = acquire_receipt_with_fixture(launch, |target| async move {
+        let receipt = acquire_receipt_with_fixture(launch, native, |target| async move {
             let marker = marker_from_target(&target)?;
             let stale = PendingScopedTunOff {
                 desired_generation: 6,
