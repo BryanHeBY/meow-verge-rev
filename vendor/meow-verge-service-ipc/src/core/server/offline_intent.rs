@@ -39,7 +39,10 @@ async fn admit(
 
 /// Must be called as a service-owned task, not the cancellable request future.
 /// A blocked or crossed resource boundary is not an applied OFF.
-#[expect(dead_code, reason = "not routed until exact packaged flow is qualified")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "not routed until exact packaged flow is qualified")
+)]
 pub(super) async fn inhibit_offline_owned_service(
     owner: &AuthenticatedOwner,
     proof: &OwnerSessionProof,
@@ -108,12 +111,105 @@ async fn commit_confirmed_inhibit(
     Ok(persist_boot_inhibit(&current, expected_generation).await?.generation)
 }
 
+/// Test-only adapter: validates a negotiated envelope through the real
+/// service authentication path. No production router registers this command.
+#[cfg(test)]
+async fn exercise_authenticated_offline_request(
+    ctx: kode_bridge::RequestContext,
+) -> kode_bridge::Result<kode_bridge::ipc_http_server::HttpResponse> {
+    use super::{authenticate_request, bad_request, ok_json, service_error, service_unavailable};
+    use crate::{AuthenticatedSessionRequest, ProtocolVersion, SERVICE_PROTOCOL_HEADER};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OfflineIntent {
+        expected_generation: u64,
+    }
+
+    let protocol = ctx
+        .headers
+        .get(SERVICE_PROTOCOL_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(ProtocolVersion::parse_header);
+    if !protocol.is_some_and(|version| version.epoch == ProtocolVersion::current().epoch && version.revision == 10) {
+        return service_error(crate::core::auth::ServiceError::protocol_mismatch());
+    }
+    let (request, owner) = match authenticate_request::<AuthenticatedSessionRequest<OfflineIntent>>(&ctx) {
+        std::ops::ControlFlow::Continue(authenticated) => authenticated,
+        std::ops::ControlFlow::Break(response) => return response,
+    };
+    if request.payload.expected_generation == 0 {
+        return bad_request("offline intent requires a nonzero desired generation");
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    match inhibit_offline_owned_service(&owner, &request.session, request.payload.expected_generation, deadline).await {
+        Ok(generation) => ok_json(generation),
+        Err(_) => service_unavailable("The scoped offline intent was not applied"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::desired::{
         DesiredState, clear_active_owner, commit_active_owner_session, load_active_owner, persist_owner_core_started,
     };
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn local_offline_adapter_rejects_old_protocol_bad_peer_and_invalid_generation() -> Result<()> {
+        use crate::{OwnerCredentials, OwnerIdentity};
+        use kode_bridge::{ClientInfo, RequestContext};
+        assert!(
+            super::super::create_ipc_router()?
+                .find_handler_and_params(&http::Method::POST, "/test/offline-intent")
+                .is_none()
+        );
+        let (server_half, _client_half) = tokio::net::UnixStream::pair()?;
+        let peer = server_half.peer_cred()?;
+        let credential = OwnerCredentials {
+            identity: OwnerIdentity::Unix {
+                uid: peer.uid(),
+                gid: peer.gid(),
+            },
+            app_data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+            token: None,
+        };
+        for (protocol, uid, generation, status) in [
+            ("2.9", peer.uid(), 0, http::StatusCode::UNPROCESSABLE_ENTITY),
+            ("2.10", peer.uid().wrapping_add(1), 0, http::StatusCode::UNAUTHORIZED),
+            ("2.10", peer.uid(), 0, http::StatusCode::BAD_REQUEST),
+            ("2.10", peer.uid(), 1, http::StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(crate::SERVICE_PROTOCOL_HEADER, protocol.parse()?);
+            let peer_credentials = kode_bridge::PeerCredentials {
+                uid: Some(uid),
+                gid: Some(peer.gid()),
+            };
+            let context = RequestContext {
+                method: http::Method::POST,
+                uri: "/test/offline-intent".parse()?,
+                path_params: Default::default(),
+                headers,
+                body: serde_json::to_vec(&serde_json::json!({
+                    "credentials": credential,
+                    "session": { "generation": 1, "token": "ac".repeat(32) },
+                    "payload": { "expected_generation": generation }
+                }))?
+                .into(),
+                client_info: ClientInfo {
+                    connection_id: 1,
+                    connected_at: std::time::Instant::now(),
+                    peer_credentials,
+                },
+                timestamp: std::time::Instant::now(),
+            };
+            let result = exercise_authenticated_offline_request(context).await?;
+            assert_eq!(result.status, status);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     #[serial_test::serial]
