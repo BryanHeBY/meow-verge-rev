@@ -90,6 +90,8 @@ if [[ $scoped_off == 1 && -n $legacy_helper ]]; then
     mount -t overlay overlay -o lowerdir=/usr/sbin,upperdir=/tmp/sbin,workdir=/tmp/sbin-work /usr/sbin
     installed=/var/lib/meow-verge-service/install/meow-verge-service
     socket=/run/meow-verge-service/service.sock
+    archive_helper=$package/usr/bin/meow-verge-service
+    cmp "$archive_helper" /usr/bin/meow-verge-service
     pidfile=/run/mvr-scoped-fixture-daemon.pid
     mkdir -p -m700 "$(dirname "$installed")"
     install -m550 "$legacy_helper" "$installed"
@@ -105,11 +107,16 @@ if [[ $scoped_off == 1 && -n $legacy_helper ]]; then
             python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["protocol"]["revision"])'
     }
     await_revision() {
+        local observed=
         for _ in {1..35}; do
-            if [[ $(protocol 2>/dev/null) == "$1" ]]; then return 0; fi
+            observed=$(protocol 2>/dev/null) || observed=unavailable
+            if [[ $observed == "$1" ]]; then
+                printf 'fixture helper protocol revision=%s\n' "$observed"
+                return 0
+            fi
             sleep .15
         done
-        die "runtime helper did not advertise protocol revision $1"
+        die "runtime helper did not advertise protocol revision $1 (observed: ${observed:-empty})"
     }
     await_revision 9
     # The deployed core-only hook is intentionally not a daemon upgrade.
@@ -150,12 +157,16 @@ RCSERVICE
     chmod 755 /usr/sbin/{rc-service,rc-update}
     CLASH_VERGE_SERVICE_GID=0 meow-verge-service-install --install-service --install-core /usr/bin/verge-meow --sha256 "$digest"
     wait "$legacy_pid"
-    await_revision 10
     read -r repaired_pid < "$pidfile"
-    cmp "$installed" /usr/bin/meow-verge-service
-    cmp "/proc/$repaired_pid/exe" /usr/bin/meow-verge-service
+    [[ $repaired_pid =~ ^[0-9]+$ && $repaired_pid != "$legacy_pid" ]] ||
+        die "the fixture adapter did not record a new helper PID"
+    sha256sum "$archive_helper" /usr/bin/meow-verge-service "$legacy_helper" "$installed"
+    [[ -e /proc/$repaired_pid/exe ]] || die "the newly started fixture helper exited before protocol inspection"
+    sha256sum "/proc/$repaired_pid/exe" /var/lib/meow-verge-service/cores/verge-meow
+    cmp "$installed" "$archive_helper" || die "the installer did not publish the archived helper"
+    cmp "/proc/$repaired_pid/exe" "$archive_helper" || die "the fixture adapter did not execute the published helper"
     cmp /var/lib/meow-verge-service/cores/verge-meow /usr/bin/verge-meow
-    sha256sum "$legacy_helper" "$installed" "/proc/$repaired_pid/exe" /var/lib/meow-verge-service/cores/verge-meow
+    await_revision 10
     kill -TERM "$repaired_pid"
     for _ in {1..35}; do
         [[ ! -S $socket && ! -e /proc/$repaired_pid/exe ]] && break
