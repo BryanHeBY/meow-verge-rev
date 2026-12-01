@@ -1664,3 +1664,7 @@ mod windows_pipe_tests {
         assert!(!sddl.contains(";;;AU)"));
     }
 }
+
+// Not linked into service behavior until exact-child and network cleanup are qualified.
+#[cfg(all(test, target_os = "linux"))]
+mod retained_stop;
