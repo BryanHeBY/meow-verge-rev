@@ -1,0 +1,34 @@
+name: Retained MVR boot supervisor validation
+on:
+  push:
+    branches: [ci/mvr-pending-boot-supervisor]
+permissions:
+  contents: read
+concurrency:
+  group: pending-mvr-service
+  cancel-in-progress: true
+jobs:
+  service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: vendor/meow-verge-service-ipc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/meow-verge-service-ipc
+          key: pending-boot-service
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Exercise readiness and shutdown with no controller socket
+        run: |
+          set -eo pipefail
+          cargo test --locked --features standalone,client,test --lib core::manager::pending_ipc -- --nocapture | tee pending.log
+          for test in pending_ipc_can_stop_without_a_controller_socket stop_wins_over_simultaneous_ipc_readiness ipc_readiness_completes_without_consuming_runtime_shutdown; do
+            grep -F "$test ... ok" pending.log
+          done
+          cargo test --locked --features standalone,client,test --lib stop_reaps_the_retained_offline_child_without_waiting_for_ipc -- --nocapture | tee stop.log
+          grep -F 'stop_reaps_the_retained_offline_child_without_waiting_for_ipc ... ok' stop.log
