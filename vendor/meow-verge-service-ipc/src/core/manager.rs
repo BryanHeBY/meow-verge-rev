@@ -37,6 +37,23 @@ fn term_grace(kill_by: Option<Instant>) -> Duration {
     })
 }
 
+// Enable only in the same integration commit that pins a core which
+// supports shutdown while waiting and resumes TUN after egress returns.
+const ENABLE_RETAINED_BOOT_CORE: bool = false;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupReadiness {
+    Bounded,
+    RetainedBoot,
+}
+
+impl StartupReadiness {
+    #[cfg(unix)]
+    fn ipc_deadline(self) -> Option<tokio::time::Instant> {
+        (self == Self::Bounded).then(|| tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT)
+    }
+}
+
 #[derive(Debug)]
 pub struct CoreExitInfo {
     pub exit_code: Option<i32>,
@@ -96,7 +113,7 @@ impl ChildGuard {
         self.child.take()
     }
 
-    async fn await_ipc(&mut self, path: String, owner: OwnerIdentity) -> Result<()> {
+    async fn await_ipc(&mut self, path: String, owner: OwnerIdentity, readiness: StartupReadiness) -> Result<()> {
         let child = self.inner().context("core process is unavailable during startup")?;
         let pid = child.id();
         tokio::select! {
@@ -105,7 +122,7 @@ impl ChildGuard {
                 self.drain_output().await;
                 Err(InitialCoreExit(status).into())
             }
-            result = secure_core_ipc_socket(path, owner, pid) => result,
+            result = secure_core_ipc_socket(path, owner, pid, readiness) => result,
         }
     }
 
@@ -285,14 +302,19 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
 }
 
 mod launch_args;
+mod pending_ipc;
 
-fn core_args(config: &ClashConfig) -> Vec<String> {
-    launch_args::core_argv(
+fn core_args(config: &ClashConfig, readiness: StartupReadiness) -> Vec<String> {
+    let mut args = launch_args::core_argv(
         &config.core_config.config_dir,
         &config.core_config.config_path,
         &config.core_config.core_ipc_path,
         cfg!(windows),
-    )
+    );
+    if readiness == StartupReadiness::RetainedBoot {
+        args.push("--wait-for-physical-route".to_owned());
+    }
+    args
 }
 
 fn log_core_exit(status: &std::process::ExitStatus, uptime: Duration) -> String {
@@ -358,6 +380,7 @@ pub(super) struct CoreStatusSnapshot {
     pub(super) last_core_exit_reason: Option<String>,
     pub(super) restart_count: u32,
     pub(super) last_recovery_at: Option<u64>,
+    pub(super) pending_boot_ipc: bool,
 }
 
 impl CoreStatusSnapshot {
@@ -369,6 +392,7 @@ impl CoreStatusSnapshot {
     fn stopped(&mut self) {
         self.core_pid = None;
         self.core_started_at = None;
+        self.pending_boot_ipc = false;
     }
 }
 
@@ -401,7 +425,11 @@ impl CoreManager {
     }
 
     pub(super) fn running_core_config(&self) -> Option<(u32, ClashConfig)> {
-        let pid = self.status.read().core_pid?;
+        let status = self.status.read();
+        if status.pending_boot_ipc {
+            return None;
+        }
+        let pid = status.core_pid?;
         self.running_config.clone().map(|config| (pid, config))
     }
 
@@ -470,19 +498,30 @@ impl CoreManager {
         info!("Starting core with config: {:?}", config);
 
         prepare_core_ipc_socket(&config.core_config.core_ipc_path, &owner)?;
-        let args = core_args(&config);
+        let startup = if cfg!(target_os = "linux") && ENABLE_RETAINED_BOOT_CORE && cancelled.is_some() {
+            StartupReadiness::RetainedBoot
+        } else {
+            StartupReadiness::Bounded
+        };
+        let args = core_args(&config, startup);
 
         set_or_update_writer(&config.log_config).await?;
         check_boot_start_allowed(cancelled.as_deref())?;
         let mut child_guard = run_with_logging(&config.core_config, &args, &owner, prepared).await?;
         let child_pid = child_guard.id();
 
-        let ready = await_core_start_readiness(
-            child_guard.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone()),
-            cancelled.as_deref_mut(),
-        )
-        .await
-        .and_then(|()| check_boot_start_allowed(cancelled.as_deref()));
+        let ready = if startup == StartupReadiness::RetainedBoot {
+            // An offline child must be recorded before releasing the manager
+            // and owner locks, but it has not yet earned controller readiness.
+            check_boot_start_allowed(cancelled.as_deref())
+        } else {
+            await_core_start_readiness(
+                child_guard.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                cancelled.as_deref_mut(),
+            )
+            .await
+            .and_then(|()| check_boot_start_allowed(cancelled.as_deref()))
+        };
         if let Err(error) = ready {
             if let Err(kill_error) = child_guard.terminate_failed_start().await {
                 self.status.write().started(child_pid);
@@ -523,11 +562,16 @@ impl CoreManager {
             let mut status = self.status.write();
             *status = CoreStatusSnapshot::default();
             status.started(child_pid);
+            status.pending_boot_ipc = startup == StartupReadiness::RetainedBoot;
         }
         self.running_config = Some(config.clone());
 
-        self.start_watchdog(child_guard, config, owner, execution);
-        set_core_lifecycle_state(ServiceLifecycleState::Running);
+        set_core_lifecycle_state(if startup == StartupReadiness::RetainedBoot {
+            ServiceLifecycleState::RecoveringCore
+        } else {
+            ServiceLifecycleState::Running
+        });
+        self.start_watchdog(child_guard, config, owner, execution, startup);
 
         Ok(())
     }
@@ -585,6 +629,7 @@ impl CoreManager {
         config: ClashConfig,
         owner: OwnerIdentity,
         execution: Arc<crate::execution::CoreExecutionGuard>,
+        startup: StartupReadiness,
     ) {
         let proxy = Arc::clone(&self.proxy);
         let shared_status = Arc::clone(&self.status);
@@ -600,6 +645,42 @@ impl CoreManager {
             let mut restart_timestamps: Vec<Instant> = Vec::new();
             let mut consecutive_attempt = 0u32;
             let mut core_started = Instant::now();
+
+            if startup == StartupReadiness::RetainedBoot {
+                let mut pending = child_guard.take().expect("initial watchdog child");
+                use pending_ipc::PendingIpc;
+                match pending_ipc::wait(
+                    pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                    &mut shutdown_rx,
+                )
+                .await
+                {
+                    PendingIpc::Ready(Ok(())) => {
+                        shared_status.write().pending_boot_ipc = false;
+                        set_core_lifecycle_state(ServiceLifecycleState::Running);
+                        child_guard = Some(pending);
+                    }
+                    transition => {
+                        let (grace, error) = match transition {
+                            PendingIpc::Stopped(deadline) => (term_grace(deadline), None),
+                            PendingIpc::Ready(Err(error)) => (CORE_TERM_GRACE, Some(error)),
+                            PendingIpc::Ready(Ok(())) => unreachable!(),
+                        };
+                        if let Err(terminate_error) = pending.terminate(grace).await {
+                            *failed_child_arc.lock().await = Some(pending);
+                            set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                            return Err(terminate_error.context("failed to terminate the pending boot core"));
+                        }
+                        shared_status.write().stopped();
+                        remove_core_runtime_record().await;
+                        if let Some(error) = error {
+                            set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                            warn!("Pending boot core did not become ready: {error:#}");
+                        }
+                        return Ok(());
+                    }
+                }
+            }
 
             'watchdog: loop {
                 let Some(mut current_guard) = child_guard.take() else {
@@ -691,12 +772,16 @@ impl CoreManager {
                         restart_timestamps.push(now);
                         continue;
                     }
-                    let args = core_args(&config);
+                    let args = core_args(&config, StartupReadiness::Bounded);
                     match run_with_logging(&config.core_config, &args, &owner, None).await {
                         Ok(mut new_guard) => {
                             let new_pid = new_guard.id();
                             if let Err(error) = new_guard
-                                .await_ipc(config.core_config.core_ipc_path.clone(), owner.clone())
+                                .await_ipc(
+                                    config.core_config.core_ipc_path.clone(),
+                                    owner.clone(),
+                                    StartupReadiness::Bounded,
+                                )
                                 .await
                             {
                                 error!("Failed to secure restarted core IPC: {error:#}");
@@ -1071,7 +1156,12 @@ fn grant_core_ipc_directory_to_owner(target: &std::path::Path, uid: u32, gid: u3
     result
 }
 
-async fn secure_core_ipc_socket(core_ipc_path: String, owner: OwnerIdentity, expected_pid: Option<u32>) -> Result<()> {
+async fn secure_core_ipc_socket(
+    core_ipc_path: String,
+    owner: OwnerIdentity,
+    expected_pid: Option<u32>,
+    readiness: StartupReadiness,
+) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -1083,7 +1173,7 @@ async fn secure_core_ipc_socket(core_ipc_path: String, owner: OwnerIdentity, exp
         };
         let target = std::path::PathBuf::from(core_ipc_path);
         let mut found = false;
-        let deadline = tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT;
+        let deadline = readiness.ipc_deadline();
         loop {
             match tokio::fs::symlink_metadata(&target).await {
                 Ok(metadata) if metadata.file_type().is_socket() => {
@@ -1094,7 +1184,7 @@ async fn secure_core_ipc_socket(core_ipc_path: String, owner: OwnerIdentity, exp
                     anyhow::bail!("core IPC path {target:?} is not a socket");
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if tokio::time::Instant::now() >= deadline {
+                    if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                         break;
                     }
                     tokio::time::sleep(CORE_IPC_POLL_INTERVAL).await;
@@ -1130,6 +1220,7 @@ async fn secure_core_ipc_socket(core_ipc_path: String, owner: OwnerIdentity, exp
 
     #[cfg(windows)]
     {
+        let _ = readiness;
         use std::os::windows::ffi::OsStrExt as _;
         use std::os::windows::io::FromRawHandle as _;
         use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
@@ -1319,6 +1410,18 @@ while read -r input; do :; done"#,
     #[tokio::test]
     #[serial_test::serial]
     async fn proxy_cleanup_failure_still_joins_and_reaps_the_owned_core() -> anyhow::Result<()> {
+        assert_native_watchdog_stop(super::StartupReadiness::Bounded).await
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test"))]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn stop_reaps_the_retained_offline_child_without_waiting_for_ipc() -> anyhow::Result<()> {
+        assert_native_watchdog_stop(super::StartupReadiness::RetainedBoot).await
+    }
+
+    #[cfg(feature = "test")]
+    async fn assert_native_watchdog_stop(startup: super::StartupReadiness) -> anyhow::Result<()> {
         use super::*;
         let child = Command::new(std::env::current_exe()?)
             .args(["--exact", "core::manager::tests::proxy_cleanup_fixture_child"])
@@ -1348,7 +1451,16 @@ while read -r input; do :; done"#,
             },
         };
         let mut manager = CoreManager::new();
-        manager.status.write().started(Some(pid));
+        {
+            let mut status = manager.status.write();
+            status.started(Some(pid));
+            status.pending_boot_ipc = startup == StartupReadiness::RetainedBoot;
+        }
+        manager.running_config = Some(config.clone());
+        assert_eq!(
+            manager.running_core_config().is_none(),
+            startup == StartupReadiness::RetainedBoot
+        );
         let reservation = Arc::new(crate::execution::CoreExecutionGuard::acquire()?);
         manager.start_watchdog(
             guard,
@@ -1358,6 +1470,7 @@ while read -r input; do :; done"#,
                 gid: unsafe { platform_lib::getegid() },
             },
             reservation,
+            startup,
         );
         let error = tokio::time::timeout(
             Duration::from_secs(5),
@@ -1412,7 +1525,13 @@ while read -r input; do :; done"#,
         prepare_core_ipc_socket(&path.to_string_lossy(), &owner)?;
         drop(listener);
         let listener = tokio::net::UnixListener::bind(&path)?;
-        secure_core_ipc_socket(path.to_string_lossy().into_owned(), owner, None).await?;
+        secure_core_ipc_socket(
+            path.to_string_lossy().into_owned(),
+            owner,
+            None,
+            super::StartupReadiness::Bounded,
+        )
+        .await?;
 
         let mut mode = 0;
         for _ in 0..40 {

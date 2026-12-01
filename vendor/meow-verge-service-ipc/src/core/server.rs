@@ -819,9 +819,10 @@ async fn start_core_request(ctx: kode_bridge::RequestContext, verified: bool) ->
         }
         #[cfg(target_os = "linux")]
         if !supersede_boot_restore
-            && previous_owner
-                .as_ref()
-                .is_some_and(crate::core::boot_restore::is_pending)
+            && previous_owner.as_ref().is_some_and(|owner| {
+                crate::core::boot_restore::is_pending(owner)
+                    || crate::core::manager::core_status_snapshot().pending_boot_ipc
+            })
         {
             return service_error(ServiceError::boot_recovery_pending());
         }
