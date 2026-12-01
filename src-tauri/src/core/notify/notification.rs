@@ -370,6 +370,7 @@ fn sample_frontend_events(uid: &str) -> Vec<(FrontendEvent<'_>, &'static str, se
     let state = crate::core::runstate::RunState {
         core_connection_generation: None,
         boot_core_phase: None,
+        service_tun_observed: false,
         health: Default::default(),
         pending: None,
         sidecar_allowed: false,

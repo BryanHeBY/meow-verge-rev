@@ -61,6 +61,7 @@ struct TrayMenuOptions<'a> {
 #[derive(Clone)]
 struct TrayState {}
 
+#[derive(Debug)]
 enum IconKind {
     Common,
     SysProxy,
@@ -68,6 +69,8 @@ enum IconKind {
 }
 
 pub struct Tray {
+    #[cfg(target_os = "linux")]
+    icon_update: tokio::sync::Mutex<()>,
     limiter: SystemLimiter,
     #[cfg(target_os = "macos")]
     speed_controller: speed_task::TraySpeedController,
@@ -77,7 +80,7 @@ impl TrayState {
     async fn get_tray_icon(verge: &IVerge) -> (bool, Cow<'_, [u8]>) {
         let tun_mode = crate::core::runstate::RUN_STATE
             .state()
-            .tun_is_app_active(verge.enable_tun_mode.unwrap_or(false));
+            .tun_is_visible_in_tray(verge.enable_tun_mode.unwrap_or(false));
         let system_mode = verge.enable_system_proxy.unwrap_or(false);
         let kind = if tun_mode {
             IconKind::Tun
@@ -86,6 +89,7 @@ impl TrayState {
         } else {
             IconKind::Common
         };
+        logging!(debug, Type::Tray, "selecting tray icon: {kind:?}");
         Self::load_icon(verge, kind).await
     }
 
@@ -156,6 +160,8 @@ impl Default for Tray {
     #[allow(clippy::unwrap_used)]
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            icon_update: tokio::sync::Mutex::new(()),
             limiter: Limiter::new(Duration::from_millis(TRAY_CLICK_DEBOUNCE_MS), SystemClock),
             #[cfg(target_os = "macos")]
             speed_controller: speed_task::TraySpeedController::new(),
@@ -312,12 +318,30 @@ impl Tray {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn refresh_icon_after_run_state(&self) -> Result<()> {
+        if handle::Handle::global().is_exiting() {
+            return Ok(());
+        }
+        if crate::APP_HANDLE
+            .get()
+            .and_then(|app| app.tray_by_id(TRAY_ID))
+            .is_none()
+        {
+            return Ok(());
+        }
+        let verge = Config::verge().await.data_arc();
+        self.update_icon(&verge).await
+    }
+
     pub async fn update_icon(&self, verge: &IVerge) -> Result<()> {
         if handle::Handle::global().is_exiting() {
             logging!(debug, Type::Tray, "应用正在退出，跳过托盘图标更新");
             return Ok(());
         }
 
+        #[cfg(target_os = "linux")]
+        let _icon_update = self.icon_update.lock().await;
         let app_handle = handle::Handle::app_handle();
 
         let Some(tray) = app_handle.tray_by_id(TRAY_ID) else {
@@ -327,19 +351,11 @@ impl Tray {
 
         let (_is_custom_icon, icon_bytes) = TrayState::get_tray_icon(verge).await;
 
-        let template = {
-            #[cfg(target_os = "macos")]
-            {
-                verge.tray_icon.as_ref().is_none_or(|v| v == "monochrome")
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                false
-            }
-        };
         let icon = Some(tauri::image::Image::from_bytes(&icon_bytes)?);
-
-        logging_error!(Type::Tray, tray.set_icon_with_as_template(icon, template));
+        #[cfg(target_os = "macos")]
+        tray.set_icon_with_as_template(icon, verge.tray_icon.as_ref().is_none_or(|v| v == "monochrome"))?;
+        #[cfg(not(target_os = "macos"))]
+        tray.set_icon(icon)?;
 
         Ok(())
     }
@@ -432,6 +448,8 @@ impl Tray {
 
         logging!(info, Type::Tray, "正在从AppHandle创建系统托盘");
 
+        #[cfg(target_os = "linux")]
+        let _icon_update = self.icon_update.lock().await;
         let verge = Config::verge().await.data_arc();
 
         let icon_bytes = TrayState::get_tray_icon(&verge).await.1;

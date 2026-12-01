@@ -49,6 +49,7 @@ pub struct RunState {
     pub mode: RunningMode,
     pub core_connection_generation: Option<u64>,
     pub boot_core_phase: Option<crate::core::boot_observation::BootCorePhase>,
+    pub(crate) service_tun_observed: bool,
     pub is_admin: bool,
     /// A privileged operation is currently in flight, so `health` may be stale.
     pub op_in_flight: bool,
@@ -78,6 +79,20 @@ impl RunState {
                 || (matches!(self.mode, RunningMode::Service)
                     && self.core_connection_generation.is_some()
                     && self.boot_core_phase.is_none()))
+    }
+
+    /// The tray may indicate a proven service-owned TUN without conferring
+    /// any app session, readiness generation, or proxy/PAC permission.
+    pub(crate) const fn tun_is_visible_in_tray(&self, wanted: bool) -> bool {
+        self.tun_is_app_active(wanted)
+            || (cfg!(target_os = "linux")
+                && !self.op_in_flight
+                && matches!(self.mode, RunningMode::NotRunning)
+                && matches!(
+                    self.boot_core_phase,
+                    Some(crate::core::boot_observation::BootCorePhase::RecoveredUnmanaged)
+                )
+                && self.service_tun_observed)
     }
 
     /// In-flight, absent, and accepted-Sidecar states require no user decision.
@@ -190,6 +205,7 @@ mod tests {
             mode: RunningMode::NotRunning,
             core_connection_generation: None,
             boot_core_phase: None,
+            service_tun_observed: false,
             is_admin,
             op_in_flight,
         }

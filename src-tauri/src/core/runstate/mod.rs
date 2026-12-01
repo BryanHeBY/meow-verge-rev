@@ -220,23 +220,58 @@ impl<E: RunStateEnv> RunStateStore<E> {
         BootObservationAdmission::Published
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn update_boot_observation(
+    #[cfg(all(target_os = "linux", test))]
+    fn update_boot_observation(
         &self,
         epoch: u64,
         expected: super::boot_observation::BootCoreObservation,
         phase: super::boot_observation::BootCorePhase,
     ) {
+        self.publish_boot_observation_update(
+            epoch,
+            super::boot_observation::BootCoreObservation {
+                phase,
+                tun_verified: false,
+                ..expected
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn publish_boot_observation_update(
+        &self,
+        epoch: u64,
+        update: super::boot_observation::BootCoreObservation,
+    ) {
         let mut current = self.boot_observation.lock();
         if current.epoch == epoch
-            && let Some(sample) = current
-                .sample
-                .as_mut()
-                .filter(|sample| sample.same_lease(expected) && sample.phase != phase)
+            && current.mutations == 0
+            && let Some(sample) = current.sample.as_mut().filter(|sample| sample.same_lease(update))
+            && *sample != update
         {
-            sample.phase = phase;
+            *sample = update;
             drop(current);
             self.announce();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn clear_boot_tun_verification(
+        &self,
+        epoch: u64,
+        expected: super::boot_observation::BootCoreObservation,
+    ) {
+        if let Some(sample) = self
+            .boot_observation(epoch)
+            .filter(|sample| sample.same_lease(expected) && sample.tun_verified)
+        {
+            self.publish_boot_observation_update(
+                epoch,
+                super::boot_observation::BootCoreObservation {
+                    tun_verified: false,
+                    ..sample
+                },
+            );
         }
     }
 
@@ -642,9 +677,9 @@ impl<E: RunStateEnv> RunStateStore<E> {
     }
 
     fn snapshot(&self, service: StoredService) -> RunState {
-        let (runtime, boot_core_phase) = {
+        let (runtime, boot_sample) = {
             let boot = self.boot_observation.lock();
-            (self.runtime.load(), boot.sample.map(|sample| sample.phase))
+            (self.runtime.load(), boot.sample)
         };
         RunState {
             health: service.health,
@@ -652,7 +687,8 @@ impl<E: RunStateEnv> RunStateStore<E> {
             sidecar_allowed: service.sidecar_allowed,
             mode: *runtime.mode,
             core_connection_generation: runtime.ready_generation,
-            boot_core_phase,
+            boot_core_phase: boot_sample.map(|sample| sample.phase),
+            service_tun_observed: boot_sample.is_some_and(|sample| sample.tun_verified),
             is_admin: self.env.is_elevated(),
             op_in_flight: self.operation_running.load(Ordering::Acquire),
         }
@@ -713,6 +749,7 @@ mod tests {
             generation: 4,
             desired_generation: 6,
             phase: BootCorePhase::Recovering,
+            tun_verified: false,
         };
         let epoch = store.boot_observation_epoch().expect("idle observation");
         assert_eq!(
@@ -736,6 +773,23 @@ mod tests {
         store.update_boot_observation(epoch, sample, BootCorePhase::RecoveredUnmanaged);
         assert_eq!(store.state().boot_core_phase, Some(BootCorePhase::RecoveredUnmanaged));
         assert!(!store.state().tun_is_app_active(true));
+        assert!(!store.state().tun_is_visible_in_tray(true));
+        store.publish_boot_observation_update(
+            epoch,
+            BootCoreObservation {
+                phase: BootCorePhase::RecoveredUnmanaged,
+                tun_verified: true,
+                ..sample
+            },
+        );
+        let viewed = store.state();
+        assert!(viewed.tun_is_visible_in_tray(true));
+        assert!(!viewed.tun_is_app_active(true));
+        assert!(viewed.core_connection_generation.is_none());
+        assert_ne!(store.env().pac_available(), Some(true));
+        store.clear_boot_tun_verification(epoch, sample);
+        assert!(!store.state().tun_is_visible_in_tray(true));
+
         store.core_started_with_readiness(RunningMode::Service, Some(9));
         // These replies belong to reads issued before this owned lifecycle.
         store.update_boot_observation(epoch, sample, BootCorePhase::Unavailable);
@@ -770,6 +824,7 @@ mod tests {
             generation: 4,
             desired_generation: 6,
             phase: BootCorePhase::Recovering,
+            tun_verified: false,
         };
         let pre_start = store.boot_observation_epoch().expect("idle before Start");
         {
@@ -835,6 +890,7 @@ mod tests {
             generation: 8,
             desired_generation: 2,
             phase: BootCorePhase::Recovering,
+            tun_verified: false,
         };
         let epoch = store.boot_observation_epoch().expect("idle before observation");
         assert_eq!(
@@ -868,6 +924,7 @@ mod tests {
             generation: 7,
             desired_generation: 4,
             phase: BootCorePhase::Recovering,
+            tun_verified: false,
         };
         let idle = store.boot_observation_epoch().expect("idle observation");
         assert_eq!(

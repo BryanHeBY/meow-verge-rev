@@ -19,6 +19,7 @@ pub(super) struct BootCoreObservation {
     pub(super) generation: u64,
     pub(super) desired_generation: u64,
     pub(super) phase: BootCorePhase,
+    pub(super) tun_verified: bool,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -45,6 +46,7 @@ fn classify_boot(status: &ServiceStatusSnapshot) -> Option<BootCoreObservation> 
         generation,
         desired_generation: status.desired_generation,
         phase,
+        tun_verified: false,
     })
 }
 
@@ -60,6 +62,63 @@ async fn read_owned_status() -> anyhow::Result<ServiceStatusSnapshot> {
     response
         .data
         .ok_or_else(|| anyhow::anyhow!("service did not return owner status"))
+}
+
+// This client has no write API at its call sites and cannot fall back to the
+// app's mutable controller or to a TCP proxy.
+#[cfg(target_os = "linux")]
+fn read_only_core_client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .unix_socket(crate::utils::dirs::ipc_path()?)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_millis(700))
+        .build()?)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn same_ready_core(before: &ServiceStatusSnapshot, after: &ServiceStatusSnapshot) -> bool {
+    before.core_pid.is_some()
+        && before.core_pid == after.core_pid
+        && before.core_started_at == after.core_started_at
+        && classify_boot(before)
+            .zip(classify_boot(after))
+            .is_some_and(|(before, after)| {
+                before.same_lease(after)
+                    && before.phase == BootCorePhase::RecoveredUnmanaged
+                    && after.phase == BootCorePhase::RecoveredUnmanaged
+            })
+}
+
+#[cfg(target_os = "linux")]
+async fn verify_running_tun(client: &reqwest::Client, status: &ServiceStatusSnapshot) -> bool {
+    #[derive(serde::Deserialize)]
+    struct TunConfig {
+        enable: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ConfigResponse {
+        tun: Option<TunConfig>,
+    }
+
+    let result = async {
+        let config = client
+            .get("http://localhost/configs")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<ConfigResponse>()
+            .await?;
+        Ok::<_, reqwest::Error>(config.tun.is_some_and(|tun| tun.enable))
+    }
+    .await;
+    // The fixed socket can be reused after recovery. Do not attach an answer
+    // to an old service lease or child when a replacement crossed the GET.
+    result.unwrap_or(false)
+        && read_owned_status()
+            .await
+            .is_ok_and(|after| same_ready_core(status, &after))
 }
 
 /// Suppress legacy startup when the service owns the lease, or when a local
@@ -179,6 +238,7 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
     use super::runstate::RUN_STATE;
     use std::time::Duration;
 
+    let client = read_only_core_client().ok();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if !RUN_STATE
@@ -188,14 +248,25 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             break;
         }
         let Ok(status) = read_owned_status().await else {
-            // A temporary IPC failure is not proof that this lease is gone.
+            // Keep the observation, but do not keep showing verified TUN on
+            // the strength of a stale controller sample.
+            RUN_STATE.clear_boot_tun_verification(epoch, observed);
             continue;
         };
-        let phase = classify_boot(&status)
+        let mut sample = classify_boot(&status)
             .filter(|sample| sample.same_lease(observed))
-            .map_or(BootCorePhase::Unavailable, |sample| sample.phase);
-        RUN_STATE.update_boot_observation(epoch, observed, phase);
-        if phase == BootCorePhase::Unavailable {
+            .unwrap_or(BootCoreObservation {
+                phase: BootCorePhase::Unavailable,
+                tun_verified: false,
+                ..observed
+            });
+        if sample.phase == BootCorePhase::RecoveredUnmanaged
+            && let Some(client) = client.as_ref()
+        {
+            sample.tun_verified = verify_running_tun(client, &status).await;
+        }
+        RUN_STATE.publish_boot_observation_update(epoch, sample);
+        if sample.phase == BootCorePhase::Unavailable {
             break;
         }
     }
@@ -214,16 +285,22 @@ fn only_existing_owner_leases_suppress_automatic_start() -> anyhow::Result<()> {
         generation: 7,
         desired_generation: 4,
         phase: BootCorePhase::Recovering,
+        tun_verified: false,
     });
     assert_eq!(classify_boot(&status), waiting);
     status.service_state = ServiceLifecycleState::Running;
     status.core_pid = Some(42);
+    assert!(same_ready_core(&status, &status));
+    let mut replaced = status.clone();
+    replaced.core_pid = Some(43);
+    assert!(!same_ready_core(&status, &replaced));
     assert_eq!(
         classify_boot(&status),
         Some(BootCoreObservation {
             generation: 7,
             desired_generation: 4,
             phase: BootCorePhase::RecoveredUnmanaged,
+            tun_verified: false,
         })
     );
     status.desired_generation = 5;
