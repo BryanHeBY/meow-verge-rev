@@ -10,8 +10,8 @@ function Test-BrandPalette($Sampled, $Clear, $Yellow, $Blue, $Dark) {
   $Sampled -ge 180 -and $Clear -ge ($Sampled * 0.07) -and
     $Yellow -ge ($Sampled * 0.22) -and $Blue -le ($Sampled * 0.02) -and $Dark -ge 1
 }
-function Test-VisibleLoaded($Offscreen, $Enabled) {
-  !$Offscreen -and $Enabled
+function Test-VisibleLoadedToggle($Offscreen, $Enabled, $HasTogglePattern) {
+  !$Offscreen -and $Enabled -and $HasTogglePattern
 }
 function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
   # Use the built-in Windows cryptographic provider; the child can lack
@@ -31,9 +31,16 @@ if ($SelfTest) {
       (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
     throw 'Shell palette must accept the approved cat and reject the legacy blue, opaque, and rimless fixtures'
   }
-  if (!(Test-VisibleLoaded $false $true) -or (Test-VisibleLoaded $true $true) -or
-      (Test-VisibleLoaded $false $false)) {
-    throw 'Only visible loaded controls qualify; offscreen and disabled controls must be rejected'
+  # WebView2 may project a role=switch as a native Button. Its action-button
+  # lookalike can have the same type, but never qualifies without TogglePattern.
+  $switchButton = [pscustomobject]@{ Type = 'Button'; Toggle = $true }
+  $actionButton = [pscustomobject]@{ Type = 'Button'; Toggle = $false }
+  if ($switchButton.Type -ne $actionButton.Type -or
+      !(Test-VisibleLoadedToggle $false $true $switchButton.Toggle) -or
+      (Test-VisibleLoadedToggle $false $true $actionButton.Toggle) -or
+      (Test-VisibleLoadedToggle $true $true $switchButton.Toggle) -or
+      (Test-VisibleLoadedToggle $false $false $switchButton.Toggle)) {
+    throw 'Only visible loaded controls with TogglePattern qualify, independent of native role'
   }
   $hashFixture = [IO.Path]::GetTempFileName()
   try {
@@ -180,17 +187,22 @@ function Get-Named([System.Windows.Automation.AutomationElement]$Scope, [string]
 function Get-VisibleNamed([string]$Name) {
   Get-Named $root $Name | Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }
 }
-function Get-AllowLanSwitch {
-  Get-Named $root 'Allow LAN' | Where-Object {
-    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox
+function Get-AllowLanCandidates {
+  Get-Named $root 'Allow LAN' | ForEach-Object {
+    $current = $_.Current
+    $pattern = $null
+    $hasToggle = $_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)
+    [pscustomobject]@{ SameOwner = $current.ProcessId -eq $AppProcessId;
+      Type = $current.ControlType.ProgrammaticName; Offscreen = $current.IsOffscreen;
+      Enabled = $current.IsEnabled; HasToggle = $hasToggle; Pattern = $pattern }
   }
 }
 function Describe-AllowLan {
-  $matches = @(Get-AllowLanSwitch)
+  $matches = @(Get-AllowLanCandidates)
   $flags = @($matches | ForEach-Object {
-    "offscreen=$($_.Current.IsOffscreen),enabled=$($_.Current.IsEnabled)"
+    "type=$($_.Type),owner=$($_.SameOwner),offscreen=$($_.Offscreen),enabled=$($_.Enabled),toggle=$($_.HasToggle)"
   })
-  "Allow LAN checkbox candidates=$($matches.Count) [$($flags -join '; ')]"
+  "Allow LAN exact-name candidates=$($matches.Count) [$($flags -join '; ')]"
 }
 $settings = Wait-ForValue 'the unique Settings navigation item' {
   $matches = @(Get-VisibleNamed 'Settings' | Where-Object {
@@ -238,17 +250,15 @@ Assert-SearchFocused
 # Settings search handles Enter by locating the selected result and calling
 # scrollIntoView; no Enter is ever sent to a checkbox or other control.
 $shell.SendKeys('{ENTER}')
-$allowLan = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
-  $matches = @(Get-AllowLanSwitch)
-  if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN switch' }
-  if ($matches.Count -eq 1 -and (Test-VisibleLoaded $matches[0].Current.IsOffscreen $matches[0].Current.IsEnabled)) {
-    $matches[0]
+$toggle = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
+  $matches = @(Get-AllowLanCandidates | Where-Object {
+    $_.SameOwner -and $_.HasToggle
+  })
+  if ($matches.Count -gt 1) { throw "Ambiguous Allow LAN switch. $(Describe-AllowLan)" }
+  if ($matches.Count -eq 1 -and (Test-VisibleLoadedToggle $matches[0].Offscreen $matches[0].Enabled $matches[0].HasToggle)) {
+    $matches[0].Pattern
   }
 } { "Before locate: $beforeLocate. After locate: $(Describe-AllowLan)." }
-$toggle = $null
-if (!$allowLan.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
-  throw 'Allow LAN is not exposed as a real switch'
-}
 if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
   throw 'Packaged Allow LAN is not Off'
 }
