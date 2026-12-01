@@ -48,7 +48,6 @@ enum StartupReadiness {
 }
 
 impl StartupReadiness {
-    #[cfg(unix)]
     fn ipc_deadline(self) -> Option<tokio::time::Instant> {
         (self == Self::Bounded).then(|| tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT)
     }
@@ -87,6 +86,8 @@ impl CoreExitInfo {
 pub struct ChildGuard {
     child: Option<Child>,
     readers: Vec<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    startup_progress: Option<tokio::net::unix::pipe::Receiver>,
 }
 
 #[derive(Debug)]
@@ -114,15 +115,32 @@ impl ChildGuard {
     }
 
     async fn await_ipc(&mut self, path: String, owner: OwnerIdentity, readiness: StartupReadiness) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let progress = self.startup_progress.take();
         let child = self.inner().context("core process is unavailable during startup")?;
         let pid = child.id();
+        let secure = async {
+            #[cfg(target_os = "linux")]
+            let deadline = match progress {
+                Some(reader) => {
+                    debug_assert_eq!(readiness, StartupReadiness::RetainedBoot);
+                    Some(startup_progress::bootstrap_deadline(reader, CORE_IPC_READY_TIMEOUT).await?)
+                }
+                None if readiness == StartupReadiness::Bounded => readiness.ipc_deadline(),
+                None => anyhow::bail!("retained boot child has no startup progress pipe"),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let deadline = readiness.ipc_deadline();
+            secure_core_ipc_socket(path, owner, pid, deadline).await
+        };
         tokio::select! {
+            biased;
             status = child.wait() => {
                 let status = status.context("failed to wait for the starting core")?;
                 self.drain_output().await;
                 Err(InitialCoreExit(status).into())
             }
-            result = secure_core_ipc_socket(path, owner, pid, readiness) => result,
+            result = secure => result,
         }
     }
 
@@ -303,6 +321,8 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
 
 mod launch_args;
 mod pending_ipc;
+#[cfg(target_os = "linux")]
+mod startup_progress;
 
 fn core_args(config: &ClashConfig, readiness: StartupReadiness) -> Vec<String> {
     let mut args = launch_args::core_argv(
@@ -507,7 +527,7 @@ impl CoreManager {
 
         set_or_update_writer(&config.log_config).await?;
         check_boot_start_allowed(cancelled.as_deref())?;
-        let mut child_guard = run_with_logging(&config.core_config, &args, &owner, prepared).await?;
+        let mut child_guard = run_with_logging(&config.core_config, &args, &owner, prepared, startup).await?;
         let child_pid = child_guard.id();
 
         let ready = if startup == StartupReadiness::RetainedBoot {
@@ -671,7 +691,14 @@ impl CoreManager {
                             set_core_lifecycle_state(ServiceLifecycleState::Fatal);
                             return Err(terminate_error.context("failed to terminate the pending boot core"));
                         }
-                        shared_status.write().stopped();
+                        {
+                            let mut status = shared_status.write();
+                            status.stopped();
+                            if let Some(exit) = error.as_ref().and_then(|error| error.downcast_ref::<InitialCoreExit>())
+                            {
+                                status.last_core_exit_reason = Some(log_core_exit(&exit.0, core_started.elapsed()));
+                            }
+                        }
                         remove_core_runtime_record().await;
                         if let Some(error) = error {
                             set_core_lifecycle_state(ServiceLifecycleState::Fatal);
@@ -773,7 +800,7 @@ impl CoreManager {
                         continue;
                     }
                     let args = core_args(&config, StartupReadiness::Bounded);
-                    match run_with_logging(&config.core_config, &args, &owner, None).await {
+                    match run_with_logging(&config.core_config, &args, &owner, None, StartupReadiness::Bounded).await {
                         Ok(mut new_guard) => {
                             let new_pid = new_guard.id();
                             if let Err(error) = new_guard
@@ -912,6 +939,7 @@ async fn run_with_logging(
     args: &[String],
     owner: &OwnerIdentity,
     prepared: Option<HeldCore>,
+    startup: StartupReadiness,
 ) -> Result<ChildGuard> {
     // Every spawn is checked here rather than at the IPC boundary alone: desired-state
     // restoration and watchdog restarts reach this point without passing through
@@ -943,6 +971,17 @@ async fn run_with_logging(
         anyhow::bail!("verified core launch is not supported on this platform");
     };
 
+    command.args(args);
+    #[cfg(target_os = "linux")]
+    let (progress_writer, progress_reader) = if startup == StartupReadiness::RetainedBoot {
+        let (writer, reader) = startup_progress::attach(&mut command)?;
+        (Some(writer), Some(reader))
+    } else {
+        (None, None)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = startup;
+
     #[cfg(windows)]
     let child = {
         let OwnerIdentity::Windows { sid } = owner else {
@@ -950,7 +989,6 @@ async fn run_with_logging(
         };
         command
             .kill_on_drop(true)
-            .args(args)
             .env("LISTEN_NAMEDPIPE_SDDL", windows_owner_pipe_sddl(sid))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -962,7 +1000,6 @@ async fn run_with_logging(
         let _ = owner;
         command
             .kill_on_drop(true)
-            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .pre_exec(|| {
@@ -972,9 +1009,13 @@ async fn run_with_logging(
             .spawn()?
     };
 
+    #[cfg(target_os = "linux")]
+    drop(progress_writer);
     let mut child_guard = ChildGuard {
         child: Some(child),
         readers: Vec::new(),
+        #[cfg(target_os = "linux")]
+        startup_progress: progress_reader,
     };
     #[cfg(target_os = "linux")]
     if let Some(held) = prepared.as_ref() {
@@ -1160,7 +1201,7 @@ async fn secure_core_ipc_socket(
     core_ipc_path: String,
     owner: OwnerIdentity,
     expected_pid: Option<u32>,
-    readiness: StartupReadiness,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<()> {
     #[cfg(unix)]
     {
@@ -1173,7 +1214,6 @@ async fn secure_core_ipc_socket(
         };
         let target = std::path::PathBuf::from(core_ipc_path);
         let mut found = false;
-        let deadline = readiness.ipc_deadline();
         loop {
             match tokio::fs::symlink_metadata(&target).await {
                 Ok(metadata) if metadata.file_type().is_socket() => {
@@ -1220,7 +1260,7 @@ async fn secure_core_ipc_socket(
 
     #[cfg(windows)]
     {
-        let _ = readiness;
+        let _ = deadline;
         use std::os::windows::ffi::OsStrExt as _;
         use std::os::windows::io::FromRawHandle as _;
         use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
@@ -1385,6 +1425,8 @@ while read -r input; do :; done"#,
         let mut guard = ChildGuard {
             child: Some(child),
             readers: Vec::new(),
+            #[cfg(target_os = "linux")]
+            startup_progress: None,
         };
 
         assert_eq!(
@@ -1431,9 +1473,18 @@ while read -r input; do :; done"#,
             .stderr(Stdio::null())
             .spawn()?;
         let pid = child.id().unwrap();
+        #[cfg(target_os = "linux")]
+        let (mut progress_writer, progress_receiver) = tokio::net::unix::pipe::pipe()?;
+        #[cfg(target_os = "linux")]
+        if startup == StartupReadiness::RetainedBoot {
+            use tokio::io::AsyncWriteExt as _;
+            progress_writer.write_all(b"waiting\n").await?;
+        }
         let guard = ChildGuard {
             child: Some(child),
             readers: Vec::new(),
+            #[cfg(target_os = "linux")]
+            startup_progress: (startup == StartupReadiness::RetainedBoot).then_some(progress_receiver),
         };
         let directory = std::env::temp_dir().join(format!("proxy-core-stop-{}", std::process::id()));
         let config = ClashConfig {
@@ -1529,7 +1580,7 @@ while read -r input; do :; done"#,
             path.to_string_lossy().into_owned(),
             owner,
             None,
-            super::StartupReadiness::Bounded,
+            super::StartupReadiness::Bounded.ipc_deadline(),
         )
         .await?;
 
