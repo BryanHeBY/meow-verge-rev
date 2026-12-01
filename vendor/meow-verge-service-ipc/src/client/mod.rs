@@ -1,3 +1,10 @@
+#[cfg(target_os = "linux")]
+mod linux_session_cache;
+#[cfg(target_os = "linux")]
+pub use linux_session_cache::{
+    LinuxSavedSessionProof, clear_linux_session_proof, load_linux_session_proof, save_linux_session_proof,
+};
+
 use std::{
     path::Path,
     sync::{Arc, Weak},
