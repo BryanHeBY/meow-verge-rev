@@ -28,6 +28,8 @@ pub(crate) struct HeldCore {
     file: File,
     #[cfg(target_os = "linux")]
     launch_name: PathBuf,
+    #[cfg(target_os = "linux")]
+    sha256: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -61,6 +63,23 @@ impl HeldCore {
         Ok(Self {
             file,
             launch_name: path.to_owned(),
+            sha256: actual,
+        })
+    }
+
+    /// Package build provenance is independent of a client-provided hash.
+    /// Until a native-qualified package stamps its digest, do not pass the
+    /// optional private descriptor. Matching versions or pathnames are not evidence.
+    #[allow(dead_code, reason = "held launch gate awaits watchdog transport wiring")]
+    pub(super) fn qualifies_scoped_tun_off(&self) -> bool {
+        self.matches_scoped_package_digest(option_env!("MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256"))
+    }
+
+    fn matches_scoped_package_digest(&self, qualified: Option<&str>) -> bool {
+        qualified.is_some_and(|digest| {
+            digest.len() == 64
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && self.sha256.eq_ignore_ascii_case(digest)
         })
     }
 
@@ -170,7 +189,12 @@ fn executes_the_checked_inode_when_the_approved_name_is_replaced() -> anyhow::Re
     let held = HeldCore {
         file: open_elf(&approved, false)?,
         launch_name: approved.clone(),
+        sha256: "ba".repeat(32),
     };
+    assert!(!held.matches_scoped_package_digest(None));
+    assert!(!held.matches_scoped_package_digest(Some(&"aa".repeat(32))));
+    assert!(!held.matches_scoped_package_digest(Some(&"gz".repeat(32))));
+    assert!(held.matches_scoped_package_digest(Some(&"BA".repeat(32))));
     let alias = root.0.join("alias");
     std::os::unix::fs::symlink(&approved, &alias)?;
     assert!(open_elf(&alias, false).is_err());
