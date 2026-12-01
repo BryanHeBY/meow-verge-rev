@@ -88,7 +88,8 @@ if [[ $scoped_off == 1 && -n $legacy_helper ]]; then
     # Test actual helper repair in the existing private PID/mount/net
     # fixture. The OpenRC adapter starts only this fixture's installed path.
     mount -t overlay overlay -o lowerdir=/usr/sbin,upperdir=/tmp/sbin,workdir=/tmp/sbin-work /usr/sbin
-    installed=/var/lib/meow-verge-service/install/meow-verge-service
+    # Match ServicePaths::install_dir; OpenRC must run the installer-published file.
+    installed=/var/lib/meow-verge-service/bin/meow-verge-service
     socket=/run/meow-verge-service/service.sock
     archive_helper=$package/usr/bin/meow-verge-service
     cmp "$archive_helper" /usr/bin/meow-verge-service
@@ -138,7 +139,7 @@ case "$2" in
         if [[ -f $pidfile ]]; then
             read -r pid <"$pidfile"
             [[ $pid =~ ^[0-9]+$ ]]
-            [[ $(readlink "/proc/$pid/exe") == /var/lib/meow-verge-service/install/meow-verge-service ]]
+            [[ $(readlink "/proc/$pid/exe") == /var/lib/meow-verge-service/bin/meow-verge-service ]]
             kill -TERM "$pid"
             for _ in {1..30}; do
                 [[ ! -S /run/meow-verge-service/service.sock ]] && break
@@ -148,7 +149,9 @@ case "$2" in
         fi
         ;;
     restart)
-        /var/lib/meow-verge-service/install/meow-verge-service >/run/mvr-scoped-repaired.log 2>&1 < /dev/null &
+        # Verify the real installer generated the exact expected OpenRC command.
+        grep -Fx 'command="/var/lib/meow-verge-service/bin/meow-verge-service"' /etc/init.d/meow-verge-service
+        /var/lib/meow-verge-service/bin/meow-verge-service >/run/mvr-scoped-repaired.log 2>&1 < /dev/null &
         printf '%s\n' "$!" > "$pidfile"
         ;;
     *) exit 1 ;;
