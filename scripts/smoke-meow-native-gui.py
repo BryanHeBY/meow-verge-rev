@@ -202,24 +202,55 @@ def open_tun_panel(driver):
     switch = f"document.querySelector({json.dumps(TUN_SWITCH)})"
     selected = f"({tab})?.getAttribute('aria-selected') === 'true'"
     visible = f"Boolean(({row})?.getClientRects().length && ({switch}))"
+    def diagnostic(label):
+        snapshot = driver.read(f"""(() => {{
+            const tab = {tab};
+            const row = {row};
+            const rect = tab?.getBoundingClientRect();
+            const hit = rect && document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+            return {{
+                tunTab: Boolean(tab), selected: tab?.getAttribute('aria-selected') === 'true',
+                focused: document.activeElement === tab, disabled: tab?.disabled ?? null,
+                hitTab: Boolean(hit && tab?.contains(hit)), hitTag: hit?.tagName ?? null,
+                hitRole: hit?.getAttribute('role') ?? null, dialogOpen: Boolean(document.querySelector('[role=dialog]')),
+                rowPresent: Boolean(row), rowRects: row?.getClientRects().length ?? 0,
+                checkboxCount: row?.querySelectorAll('input[type=checkbox]').length ?? 0,
+                events: window.__mvrTunProbe ?? [],
+            }};
+        }})()""")
+        print("TUN panel", label + ":", json.dumps(snapshot, sort_keys=True), flush=True)
+
+    driver.read(f"""(() => {{
+        if (window.__mvrTunProbe) return true;
+        window.__mvrTunProbe = [];
+        for (const type of ["pointerdown", "click", "keydown"]) {{
+            document.addEventListener(type, event => {{
+                if (window.__mvrTunProbe.length >= 12) return;
+                const target = event.target instanceof Element ? event.target : null;
+                window.__mvrTunProbe.push({{
+                    type, trusted: event.isTrusted, matchingTab: Boolean(target?.closest({json.dumps(TUN_TAB)})),
+                    tag: target?.tagName ?? null
+                }});
+            }}, true);
+        }}
+        return true;
+    }})()""")
+    diagnostic("before activation")
     if not driver.read(selected):
         driver.click("native TUN mode tab", tab)
     try:
+        eventually("native TUN tab selected by pointer", lambda: driver.read(selected), seconds=1)
+    except AssertionError:
+        diagnostic("after pointer")
+        # GTK's automation pointer may not activate an unfocused window.
+        # Use the button's real keyboard interaction, not an injected DOM click.
+        element = driver.element("native TUN tab for keyboard activation", tab)
+        driver.request("POST", driver.session + f"/element/{element}/value", {"text": "\uE007"})
+    try:
         eventually("native TUN tab is selected", lambda: driver.read(selected), seconds=5)
         eventually("visible packaged TUN row and accessible checkbox", lambda: driver.read(visible))
-    except AssertionError:
-        snapshot = driver.read(f"""({{
-            tabCount:document.querySelectorAll('[role=tab]').length,
-            tunTab:Boolean({tab}),
-            tunSelected:({tab})?.getAttribute('aria-selected') === 'true',
-            rowPresent:Boolean({row}),
-            rowRects:({row})?.getClientRects().length ?? 0,
-            checkboxCount:({row})?.querySelectorAll('input[type=checkbox]').length ?? 0,
-            switchRole:({switch})?.getAttribute('role') === 'switch',
-            domReady:document.readyState === 'complete'
-        }})""")
-        print("TUN panel structure:", json.dumps(snapshot, sort_keys=True), flush=True)
-        raise
+    finally:
+        diagnostic("after activation")
     return switch, visible
 
 
@@ -442,6 +473,8 @@ class ColdBoot:
         app = self.process_ids("meow-verge-rev")
         assert len(app) == 1, "need one exact packaged GUI process"
         print("VERIFIED native TUN row visible and disabled before daemon IPC and physical route", flush=True)
+        if os.getenv("MVR_COLD_TUN_PANEL_ONLY") == "1":
+            return
 
         log_path = self.root / "cold-daemon.log"
         with log_path.open("wb", buffering=0) as log, \

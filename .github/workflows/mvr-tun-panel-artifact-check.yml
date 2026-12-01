@@ -1,0 +1,38 @@
+name: Native MVR TUN panel artifact diagnostic
+on:
+  push:
+    branches: [ci/mvr-tun-panel-artifact-check]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46563242954
+          name: meow-verge-rev-linux-arm64-dev
+          path: previous
+      - name: Install fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver xvfb xdotool dbus-daemon iproute2 kmod util-linux libayatana-appindicator3-1 libxdo3 libwebkit2gtk-4.1-0 librsvg2-2
+          if [ ! -c /dev/net/tun ]; then sudo modprobe tun; fi
+      - name: Verify packaged source and drive the cold TUN tab
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(gh api repos/"$GITHUB_REPOSITORY"/actions/runs/46563242954 --jq '.head_sha')" = 6aee4680545239eba21f52a53a3767b291e1633d
+          mapfile -t packages < <(find previous -type f -name '*.deb')
+          test "${#packages[@]}" -eq 1
+          dst=$(mktemp -d)
+          dpkg-deb -x "${packages[0]}" "$dst"
+          expected="$(sha256sum "$dst/usr/bin/verge-meow" | cut -d ' ' -f1)"
+          sudo env MVR_COLD_TUN_PANEL_ONLY=1 bash scripts/smoke-meow-native-gui.sh "$dst" --cold-boot "$expected" | tee panel.log
+          grep -Fx 'VERIFIED native TUN row visible and disabled before daemon IPC and physical route' panel.log
+        env:
+          GH_TOKEN: ${{ github.token }}
