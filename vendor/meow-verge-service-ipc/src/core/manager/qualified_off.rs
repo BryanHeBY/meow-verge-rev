@@ -39,6 +39,7 @@ pub(super) enum Next {
     RouteWon,
     Uncertain,
     Resume,
+    Retry,
 }
 
 pub(super) async fn select<T>(
@@ -72,7 +73,7 @@ pub(super) async fn act(pending: &mut ChildGuard, request: Request, launch: &Lau
     };
     let Some(staged) = staged else {
         let _ = request.reply.send(Outcome::NotApplied);
-        return Next::Resume;
+        return Next::Retry;
     };
     if matches!(staged, StageDecision::WriteUncertain) {
         drop(pending.scoped_tun_cancel.take());
@@ -239,7 +240,7 @@ async fn teardown_before_durable_stage_never_admits_or_signals() -> anyhow::Resu
             drop(durable);
         },
     );
-    assert!(matches!(next, Next::Resume));
+    assert!(matches!(next, Next::Retry));
     assert!(matches!(result.await?, Outcome::NotApplied));
     Ok(())
 }

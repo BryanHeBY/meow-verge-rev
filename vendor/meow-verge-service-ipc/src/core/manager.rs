@@ -817,50 +817,69 @@ impl CoreManager {
                 use pending_ipc::PendingIpc;
                 #[cfg(target_os = "linux")]
                 let pid = pending.id();
-                let readiness = pending_ipc::wait(
-                    pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
-                    &mut shutdown_rx,
-                );
                 #[cfg(target_os = "linux")]
                 let transition = if let Some((launch, mut requests)) = qualified_off {
-                    let selected = qualified_off::select(readiness, &mut requests, &launch, pid).await;
-                    match selected {
-                        std::ops::ControlFlow::Continue(transition) => transition,
-                        std::ops::ControlFlow::Break(request) => {
-                            match qualified_off::act(&mut pending, request, &launch).await {
-                                qualified_off::Next::Exited => {
-                                    pending.drain_output().await;
-                                    shared_status.write().stopped();
-                                    remove_core_runtime_record().await;
-                                    return Ok(());
+                    let mut replay = false;
+                    loop {
+                        let path = config.core_config.core_ipc_path.clone();
+                        let ready_owner = owner.clone();
+                        let readiness = pending_ipc::wait(
+                            async {
+                                if replay {
+                                    pending.resume_scoped_ipc(path, ready_owner).await
+                                } else {
+                                    pending.await_ipc(path, ready_owner, startup).await
                                 }
-                                qualified_off::Next::RouteWon => {
-                                    drop(requests);
-                                    let readiness = secure_core_ipc_socket(
-                                        config.core_config.core_ipc_path.clone(),
-                                        owner.clone(),
-                                        pending.id(),
-                                        Some(tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT),
-                                    );
-                                    pending_ipc::wait(readiness, &mut shutdown_rx).await
-                                }
-                                qualified_off::Next::Resume => {
-                                    drop(requests);
-                                    let readiness = pending
-                                        .resume_scoped_ipc(config.core_config.core_ipc_path.clone(), owner.clone());
-                                    pending_ipc::wait(readiness, &mut shutdown_rx).await
-                                }
-                                qualified_off::Next::Uncertain => {
-                                    // No generic Term/kill fallback for an OFF attempt.
-                                    // Leave the owned process available for independent recovery/stop.
-                                    *failed_child_arc.lock().await = Some(pending);
-                                    set_core_lifecycle_state(ServiceLifecycleState::Fatal);
-                                    return Err(anyhow!("scoped TUN outcome requires explicit recovery"));
+                            },
+                            &mut shutdown_rx,
+                        );
+                        let selected = qualified_off::select(readiness, &mut requests, &launch, pid).await;
+                        match selected {
+                            std::ops::ControlFlow::Continue(transition) => break transition,
+                            std::ops::ControlFlow::Break(request) => {
+                                match qualified_off::act(&mut pending, request, &launch).await {
+                                    qualified_off::Next::Exited => {
+                                        pending.drain_output().await;
+                                        shared_status.write().stopped();
+                                        remove_core_runtime_record().await;
+                                        return Ok(());
+                                    }
+                                    qualified_off::Next::RouteWon => {
+                                        drop(requests);
+                                        let readiness = secure_core_ipc_socket(
+                                            config.core_config.core_ipc_path.clone(),
+                                            owner.clone(),
+                                            pending.id(),
+                                            Some(tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT),
+                                        );
+                                        break pending_ipc::wait(readiness, &mut shutdown_rx).await;
+                                    }
+                                    qualified_off::Next::Resume => {
+                                        drop(requests);
+                                        let readiness = pending
+                                            .resume_scoped_ipc(config.core_config.core_ipc_path.clone(), owner.clone());
+                                        break pending_ipc::wait(readiness, &mut shutdown_rx).await;
+                                    }
+                                    qualified_off::Next::Retry => {
+                                        replay = true;
+                                        continue;
+                                    }
+                                    qualified_off::Next::Uncertain => {
+                                        // No generic Term/kill fallback for an OFF attempt.
+                                        // Leave the owned process available for independent recovery/stop.
+                                        *failed_child_arc.lock().await = Some(pending);
+                                        set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                        return Err(anyhow!("scoped TUN outcome requires explicit recovery"));
+                                    }
                                 }
                             }
                         }
                     }
                 } else if let Some((launch, mut requests)) = scoped_stop {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
                     use retained_stop::{ObservedChild, ReapError, ScopedReap, authorize_reap};
                     use std::ops::ControlFlow;
                     let decision =
@@ -923,10 +942,21 @@ impl CoreManager {
                         }
                     }
                 } else {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
                     readiness.await
                 };
                 #[cfg(not(target_os = "linux"))]
-                let transition = readiness.await;
+                let transition = {
+                    let readiness = pending_ipc::wait(
+                        pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
+                        &mut shutdown_rx,
+                    );
+                    readiness.await
+                };
+
                 match transition {
                     PendingIpc::Ready(Ok(())) => {
                         #[cfg(target_os = "linux")]

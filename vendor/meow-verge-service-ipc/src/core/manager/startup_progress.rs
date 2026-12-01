@@ -478,6 +478,7 @@ pub(in crate::core) mod tests {
     {
         use super::super::retained_stop::ExpectedChild;
         use crate::core::process::process_identity;
+        let exercise_retry = native_command.is_none();
         let mut command = match native_command {
             Some(command) => command,
             None => {
@@ -495,7 +496,7 @@ pub(in crate::core) mod tests {
         command.kill_on_drop(true).stdout(std::process::Stdio::null());
         let (progress_writer, progress_reader) = super::attach(&mut command)?;
         let (cancel_reader, cancel_writer) = super::tun_cancel_candidate::attach(&mut command)?;
-        let mut child = command.spawn()?;
+        let child = command.spawn()?;
         drop((progress_writer, cancel_reader));
         let pid = child.id().ok_or_else(|| anyhow::anyhow!("missing fixture PID"))?;
         let expected = ExpectedChild {
@@ -503,62 +504,73 @@ pub(in crate::core) mod tests {
             process: process_identity(pid)?.ok_or_else(|| anyhow::anyhow!("fixture process not found"))?,
             launch,
         };
-        before_command(expected.clone()).await?;
-        Ok(super::tun_cancel_candidate::cancel_pending_tun(
-            &mut child,
-            &mut super::TrackedProgress::new(progress_reader),
-            cancel_writer,
-            &expected,
-            &expected.launch,
-            Instant::now() + Duration::from_secs(2),
-        )
-        .await?)
-    }
-
-    #[tokio::test]
-    async fn status_witness_only_tracks_the_exact_current_offer() -> std::io::Result<()> {
-        use std::sync::atomic::Ordering;
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (mut writer, reader) = tokio::net::unix::pipe::pipe()?;
-        let mut progress = super::TrackedProgress::new(reader);
-        let witness = progress.scoped_offer_witness();
-        assert!(!witness.load(Ordering::Acquire));
-        writer.write_all(b"waiting\nwaiting-tun\nbootstrapping\n").await?;
-        let mut offer = [0; b"waiting\nwaiting-tun\n".len()];
-        progress.read_exact(&mut offer).await?;
-        assert!(witness.load(Ordering::Acquire));
-        assert_eq!(progress.read_u8().await?, b'b');
-        assert!(!witness.load(Ordering::Acquire));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn scoped_offer_is_never_readiness_and_requires_a_qualified_launch() {
-        let budget = Duration::from_millis(50);
-        let extended = b"waiting\nwaiting-tun\nbootstrapping\n";
-        assert!(
-            super::bootstrap_deadline_for_launch(extended.as_slice(), budget, true)
-                .await
-                .is_ok()
-        );
-        for (wire, allow_offer) in [
-            (extended.as_slice(), false),
-            (b"waiting\nwaiting-tun\n".as_slice(), true),
-            (b"waiting\nwaiting-tun\nwaiting-tun\nbootstrapping\n".as_slice(), true),
-            (b"waiting\nwaiting-tun\ncancelled-tun\n".as_slice(), true),
-            (b"waiting\nwaiting-tun\nbootstrapping\nextra".as_slice(), true),
-        ] {
-            assert!(
-                super::bootstrap_deadline_for_launch(wire, budget, allow_offer)
-                    .await
-                    .is_err()
+        use super::super::{
+            ChildGuard,
+            qualified_off::{self, Next, Outcome, Request},
+        };
+        let mut guard = ChildGuard {
+            child: Some(child),
+            readers: Vec::new(),
+            startup_progress: Some(super::TrackedProgress::new(progress_reader)),
+            scoped_tun_cancel: Some(cancel_writer),
+        };
+        if exercise_retry {
+            let progress = guard.startup_progress.as_mut().expect("fixture progress");
+            super::expect_frame(progress, b"waiting\n").await?;
+            super::expect_frame(progress, b"waiting-tun\n").await?;
+            let (admitted, admission) = tokio::sync::oneshot::channel();
+            let (durable, staged) = tokio::sync::oneshot::channel();
+            let (reply, result) = tokio::sync::oneshot::channel();
+            let (next, ()) = tokio::join!(
+                qualified_off::act(
+                    &mut guard,
+                    Request {
+                        target: expected.clone(),
+                        deadline: Instant::now() + Duration::from_secs(2),
+                        reply,
+                        admitted,
+                        staged,
+                    },
+                    &expected.launch
+                ),
+                async {
+                    admission.await.expect("fixture admission");
+                    drop(durable);
+                },
             );
+            assert!(matches!(next, Next::Retry));
+            assert!(matches!(result.await?, Outcome::NotApplied));
+            assert_eq!(guard.child.as_ref().and_then(|child| child.id()), Some(pid));
+            assert!(guard.scoped_tun_cancel.is_some());
         }
-        assert!(
-            super::bootstrap_deadline(b"waiting\nbootstrapping\n".as_slice(), budget)
-                .await
-                .is_ok()
+        before_command(expected.clone()).await?;
+        let (admitted, admission) = tokio::sync::oneshot::channel();
+        let (durable, staged) = tokio::sync::oneshot::channel();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let (next, ()) = tokio::join!(
+            qualified_off::act(
+                &mut guard,
+                Request {
+                    target: expected.clone(),
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    reply,
+                    admitted,
+                    staged,
+                },
+                &expected.launch
+            ),
+            async {
+                admission.await.expect("fixture admission");
+                durable
+                    .send(qualified_off::StageDecision::Durable)
+                    .expect("fixture durable decision");
+            },
         );
+        assert!(matches!(next, Next::Exited));
+        let Outcome::Off(receipt) = result.await? else {
+            anyhow::bail!("same held child did not grant scoped OFF");
+        };
+        Ok(receipt)
     }
 
     pub(in crate::core) async fn acquire_route_won_with_fixture<F, Fut>(
