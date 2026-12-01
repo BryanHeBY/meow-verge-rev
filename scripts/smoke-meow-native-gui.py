@@ -778,8 +778,8 @@ class ColdBoot:
         sidebar = ("[...document.querySelectorAll(" + json.dumps(ROW) + ")]"
                    ".find(x=>x.innerText.replace(/\\s/g,'')==='设置')")
         driver.press("open Settings through the sidebar", sidebar, "\uE007")
-        toggle = ("document.querySelector('[data-setting-target="
-                  "\"settings.sections.clash.form.fields.allowLan\"'] input[role=\"switch\"]')")
+        selector = '[data-setting-target="settings.sections.clash.form.fields.allowLan"] input[role="switch"]'
+        toggle = f"document.querySelector({json.dumps(selector)})"
         for expected in (True, False):
             eventually("LAN switch editable with the confirmed inverse core state", lambda: driver.read(
                 f"Boolean(({toggle}) && !({toggle}).disabled && ({toggle}).checked === {str(not expected).lower()})"))
