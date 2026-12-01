@@ -214,13 +214,35 @@ async fn expect_frame(reader: &mut (impl AsyncRead + Unpin), expected: &[u8]) ->
     ))
 }
 
-pub(super) async fn bootstrap_deadline(mut reader: impl AsyncRead + Unpin, budget: Duration) -> io::Result<Instant> {
+pub(super) async fn bootstrap_deadline(reader: impl AsyncRead + Unpin, budget: Duration) -> io::Result<Instant> {
+    bootstrap_deadline_for_launch(reader, budget, false).await
+}
+
+/// Taking the optional frame is not an admission grant. Only an attested
+/// launch that owns a dedicated cancel pipe can allow this wire extension.
+async fn bootstrap_deadline_for_launch(
+    mut reader: impl AsyncRead + Unpin,
+    budget: Duration,
+    allow_scoped_offer: bool,
+) -> io::Result<Instant> {
     tokio::time::timeout(budget, expect_frame(&mut reader, b"waiting\n"))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "core did not report initial startup progress"))??;
     // Only the explicitly typed waiting phase has no cutoff; caller monitors
     // the child's exit and the owner's shutdown concurrently.
-    expect_frame(&mut reader, b"bootstrapping\n").await?;
+    match reader.read_u8().await? {
+        b'b' => expect_frame(&mut reader, b"ootstrapping\n").await?,
+        b'w' if allow_scoped_offer => {
+            expect_frame(&mut reader, b"aiting-tun\n").await?;
+            expect_frame(&mut reader, b"bootstrapping\n").await?;
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected startup progress frame",
+            ));
+        }
+    }
     let deadline = Instant::now() + budget;
     tokio::time::timeout_at(deadline, async {
         match reader.read_u8().await {
@@ -407,6 +429,35 @@ pub(in crate::core) mod tests {
             Instant::now() + Duration::from_secs(2),
         )
         .await?)
+    }
+
+    #[tokio::test]
+    async fn scoped_offer_is_never_readiness_and_requires_a_qualified_launch() {
+        let budget = Duration::from_millis(50);
+        let extended = b"waiting\nwaiting-tun\nbootstrapping\n";
+        assert!(
+            super::bootstrap_deadline_for_launch(extended.as_slice(), budget, true)
+                .await
+                .is_ok()
+        );
+        for (wire, allow_offer) in [
+            (extended.as_slice(), false),
+            (b"waiting\nwaiting-tun\n".as_slice(), true),
+            (b"waiting\nwaiting-tun\nwaiting-tun\nbootstrapping\n".as_slice(), true),
+            (b"waiting\nwaiting-tun\ncancelled-tun\n".as_slice(), true),
+            (b"waiting\nwaiting-tun\nbootstrapping\nextra".as_slice(), true),
+        ] {
+            assert!(
+                super::bootstrap_deadline_for_launch(wire, budget, allow_offer)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            super::bootstrap_deadline(b"waiting\nbootstrapping\n".as_slice(), budget)
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
