@@ -1,0 +1,62 @@
+name: Exact MVR Linux recovery settings acceptance
+on:
+  push:
+    branches:
+      - ci/mvr-f441e7ab-recovery-settings
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  linux-recovered-settings:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        saved_proxy: ['on', 'off']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download exact already-built ARM64 development package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: meow-verge-rev-linux-arm64-dev
+          run-id: 46766982877
+          github-token: ${{ github.token }}
+          path: artifact
+      - name: Install native GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver \
+            xvfb xdotool dbus-daemon libglib2.0-bin dconf-service gsettings-desktop-schemas \
+            iproute2 kmod util-linux libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
+      - name: Verify package provenance and isolated native settings behavior
+        shell: bash
+        env:
+          SAVED_PROXY: ${{ matrix.saved_proxy }}
+        run: |
+          set -euo pipefail
+          cd artifact
+          test "$(cat APP_COMMIT)" = f441e7ab39607f3829d66287e9d4ca9b7a2d0715
+          test "$(cat MEOW_COMMIT)" = 194ef343d8bbb47aa8b1c8c3a3d484952c226c3e
+          sha256sum -c SHA256SUMS
+          shopt -s nullglob
+          packages=( ./*.deb )
+          test "${#packages[@]}" -eq 1
+          root=$(mktemp -d "$RUNNER_TEMP/mvr-native-settings.XXXXXXXX")
+          dpkg-deb -x "${packages[0]}" "$root"
+          (cd "$root/usr/bin" && sha256sum -c "$GITHUB_WORKSPACE/artifact/LINUX_SERVICE_SHA256SUMS")
+          digest=$(sha256sum "$root/usr/bin/verge-meow")
+          digest=${digest%% *}
+          if [[ ! -c /dev/net/tun ]]; then sudo modprobe tun; fi
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            MVR_TEST_RECOVERED_REATTACH=1 MVR_TEST_RECOVERED_SETTINGS="$SAVED_PROXY" \
+            bash "$GITHUB_WORKSPACE/scripts/smoke-meow-native-gui.sh" "$root" --cold-boot "$digest" \
+            | tee "$RUNNER_TEMP/mvr-recovery-$SAVED_PROXY.txt"
+          grep -Fx "VERIFIED private dconf recovered proxy=$SAVED_PROXY" "$RUNNER_TEMP/mvr-recovery-$SAVED_PROXY.txt"
+          grep -Fx 'VERIFIED native Allow LAN toggled on/off with live and persisted values' "$RUNNER_TEMP/mvr-recovery-$SAVED_PROXY.txt"
+          grep -Fx 'VERIFIED reattached GUI can make an authorized TUN change' "$RUNNER_TEMP/mvr-recovery-$SAVED_PROXY.txt"
