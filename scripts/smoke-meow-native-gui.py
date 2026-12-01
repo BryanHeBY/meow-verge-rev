@@ -334,7 +334,9 @@ class ColdBoot:
 
     def __init__(self, root, profile, env, digest, events):
         self.root, self.digest, self.events = root, digest, events
-        self.reattach = os.getenv("MVR_TEST_RECOVERED_REATTACH") == "1"
+        self.scoped_off = os.getenv("MVR_TEST_SCOPED_OFFLINE_TUN") == "1"
+        self.service_exe = os.getenv("MVR_SCOPED_SERVICE_EXE", "/usr/bin/meow-verge-service")
+        self.reattach = self.scoped_off or os.getenv("MVR_TEST_RECOVERED_REATTACH") == "1"
         # The executable here is the sanitized package under the existing
         # private overlay. The app itself receives the independent local profile.
         self.yaml = json.dumps({
@@ -439,7 +441,7 @@ class ColdBoot:
         self.assert_no_daemon_or_route()
         print("VERIFIED exact packaged binary returned 75 before daemon IPC/TUN", flush=True)
         self.physical_route("add")
-        with child("/usr/bin/meow-verge-service", env=self.env, stdout=subprocess.DEVNULL,
+        with child(self.service_exe, env=self.env, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL) as daemon:
             eventually("seed private service IPC", self.status, seconds=8)
             result = self.ipc("POST", "/clash/start-verified-v8", {
@@ -475,7 +477,7 @@ class ColdBoot:
 
     def exercise(self, driver):
         tun, row_visible = open_tun_panel(driver)
-        assert driver.read(f"({tun}).disabled") and not driver.read(f"({tun}).checked")
+        assert driver.read(f"({tun}).disabled") and driver.read(f"({tun}).checked")
         self.assert_no_daemon_or_route()
         app = self.process_ids("meow-verge-rev")
         assert len(app) == 1, "need one exact packaged GUI process"
@@ -483,7 +485,7 @@ class ColdBoot:
 
         log_path = self.root / "cold-daemon.log"
         with log_path.open("wb", buffering=0) as log, \
-                child("/usr/bin/meow-verge-service", env=self.env, stdout=log, stderr=log) as daemon:
+                child(self.service_exe, env=self.env, stdout=log, stderr=log) as daemon:
             daemon_key = self.process_identity(daemon.pid)
             eventually("late private daemon IPC", self.status, seconds=8)
             eventually("same GUI observes recovered owner waiting",
@@ -507,6 +509,52 @@ class ColdBoot:
             print("VERIFIED one approved pending PID survives both old startup deadlines", flush=True)
             assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
             assert not ip("-4", "route", "show", "default").strip()
+            if self.scoped_off:
+                pending = eventually(
+                    "same installed helper offers authenticated scoped OFF",
+                    lambda: (value if (value := self.status()) and value.get("scoped_offline_tun_offer") else None),
+                )
+                assert pending["core_pid"] == pending_key[0]
+                offered = pending["scoped_offline_tun_offer"]
+                assert re.fullmatch(r"[a-f0-9]{64}", offered)
+                service_proof = {"generation": pending["active_generation"], "token": self.token}
+                denied = self.ipc("POST", "/clash/scoped-offline-tun-v10",
+                                  {"offer": "0" * 64}, service_proof, protocol="2.10")
+                assert denied["code"] != 0 and self.approved_worker_ids(daemon.pid) == [pending_key]
+                denied = self.ipc("POST", "/clash/scoped-offline-tun-v10",
+                                  {"offer": offered}, service_proof, protocol="2.9")
+                assert denied["code"] != 0 and self.approved_worker_ids(daemon.pid) == [pending_key]
+                eventually("pending desired ON switch offers OFF, without route",
+                           lambda: driver.read(f"{row_visible} && !({tun}).disabled && ({tun}).checked"))
+                def capture():
+                    return ([ip(family, "route", "show", "table", "all") for family in ("-4", "-6")],
+                            [ip(family, "rule", "show") for family in ("-4", "-6")],
+                            links(), Path("/etc/resolv.conf").read_bytes())
+                before = capture()
+                driver.press("turn off the exact qualified waiting child", tun, " ")
+                def scoped_off_committed():
+                    value = self.status()
+                    return (value if value and value.get("scoped_offline_tun_disabled")
+                            and not value["desired_core_should_be_running"]
+                            and value["core_pid"] is None else None)
+                after = eventually("typed scoped OFF committed for the same owner", scoped_off_committed)
+                assert after["active_generation"] == pending["active_generation"]
+                assert after["desired_generation"] == pending["desired_generation"] + 1
+                assert not self.approved_worker_ids(daemon.pid)
+                assert not self.CONTROLLER.exists() and capture() == before
+                eventually("desktop mirrors proven service OFF",
+                           lambda: re.search(r"(?m)^enable_tun_mode: false\s*$", self.preferences.read_text()))
+                replay = self.ipc("POST", "/clash/scoped-offline-tun-v10",
+                                  {"offer": offered}, service_proof, protocol="2.10")
+                assert replay["code"] != 0
+                self.physical_route("add")
+                for _ in range(8):
+                    assert not self.approved_worker_ids(daemon.pid)
+                    assert self.status().get("scoped_offline_tun_disabled")
+                    assert not self.CONTROLLER.exists()
+                    time.sleep(0.25)
+                print("VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch", flush=True)
+                return
             assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
             self.physical_route("add")
 

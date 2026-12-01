@@ -37,6 +37,10 @@ on:
       - 'src-tauri/tauri.conf*.json'
   workflow_dispatch:
     inputs:
+      scoped_offline_qualification:
+        description: Verify exact installed Linux desktop scoped offline TUN OFF without uploading packages
+        type: boolean
+        default: false
       native_gui_smoke:
         description: Run the isolated native GUI/service TUN and IPv4 cold-boot regressions
         type: boolean
@@ -105,7 +109,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || inputs.scoped_offline_qualification || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         run: sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
@@ -300,7 +304,46 @@ jobs:
           grep -Eq '^package_upgrade=deb .* old_process_retained=yes$' arm64-dev-artifact/DEBIAN_UPGRADE_RECEIPT
           grep -Eq '^launched_sha256=[a-f0-9]{64} service_mode=yes private_version=yes$' arm64-dev-artifact/DEBIAN_UPGRADE_RECEIPT
 
+      - name: Verify generated desktop command bindings for scoped OFF
+        if: ${{ inputs.scoped_offline_qualification }}
+        run: pnpm gen:contract --check
+
+      - name: Verify exact packaged scoped offline TUN OFF
+        if: ${{ inputs.scoped_offline_qualification }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(target/"$TARGET"/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          unpack=$(mktemp -d "$RUNNER_TEMP/mvr-scoped-package.XXXXXX")
+          trap 'rm -rf -- "$unpack"' EXIT
+          dpkg-deb -x "${packages[0]}" "$unpack"
+          cmp "$MEOW_TARGET_DIR/release/meow" "$unpack/usr/bin/verge-meow"
+          cmp "src-tauri/sidecar/meow-verge-service-$TARGET" "$unpack/usr/bin/meow-verge-service"
+          sha256sum "${packages[0]}" "$unpack/usr/bin/verge-meow" "$unpack/usr/bin/meow-verge-service"
+          core_digest=$(sha256sum "$unpack/usr/bin/verge-meow" | cut -d ' ' -f 1)
+          sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" MVR_TEST_SCOPED_OFFLINE_TUN=1 \
+            bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
+            | tee "$RUNNER_TEMP/scoped-offline-qualification.log"
+          grep -Fx 'VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch' "$RUNNER_TEMP/scoped-offline-qualification.log"
+          # An unstamped build represents the old installed protocol. Keep
+          # archive bytes untouched; repair must replace the runtime helper.
+          env -u MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 cargo build --locked --release \
+            --manifest-path vendor/meow-verge-service-ipc/Cargo.toml --target "$TARGET" \
+            --target-dir "$CARGO_TARGET_DIR" --features standalone,client --bin meow-verge-service
+          legacy="$unpack/unstamped-meow-verge-service"
+          install -m755 "$CARGO_TARGET_DIR/$TARGET/release/meow-verge-service" "$legacy"
+          ! cmp -s "$legacy" "$unpack/usr/bin/meow-verge-service"
+          sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" MVR_TEST_SCOPED_OFFLINE_TUN=1 \
+            MVR_TEST_SCOPED_LEGACY_HELPER="$legacy" \
+            bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
+            | tee "$RUNNER_TEMP/scoped-offline-repair.log"
+          grep -Fx 'VERIFIED core-only refresh kept revision 9 and approved helper repair installed exact revision 10' "$RUNNER_TEMP/scoped-offline-repair.log"
+          grep -Fx 'VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch' "$RUNNER_TEMP/scoped-offline-repair.log"
+
       - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.scoped_offline_qualification }}
         with:
           name: meow-verge-rev-linux-arm64-dev
           path: arm64-dev-artifact/
@@ -311,7 +354,7 @@ jobs:
       # separate RPM result job reports failures without gating pacman output.
       - name: Bundle and verify unsigned RPM
         id: rpm-bundle
-        if: ${{ inputs.native_rpm_smoke }}
+        if: ${{ !inputs.scoped_offline_qualification && inputs.native_rpm_smoke }}
         continue-on-error: true
         timeout-minutes: 15
         shell: bash
@@ -335,7 +378,7 @@ jobs:
 
       - name: Upload only the verified unsigned RPM
         id: rpm-upload
-        if: ${{ inputs.native_rpm_smoke && steps.rpm-bundle.outcome == 'success' }}
+        if: ${{ !inputs.scoped_offline_qualification && inputs.native_rpm_smoke && steps.rpm-bundle.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@v7
@@ -362,6 +405,7 @@ jobs:
 
   arch-package:
     needs: arm64
+    if: ${{ !inputs.scoped_offline_qualification }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
