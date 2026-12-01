@@ -51,6 +51,27 @@ def eventually(description, condition, seconds=8):
     raise AssertionError(f"not observed: {description}")
 
 
+
+def bind_readonly_for_fault(path, cleanup):
+    target = str(path)
+    subprocess.run(["mount", "--bind", target, target], check=True, timeout=4)
+
+    def unmount():
+        subprocess.run(["umount", "--", target], check=True, timeout=4)
+        # util-linux mountpoint distinguishes "not a mountpoint" (32) from errors (1).
+        outcome = subprocess.run(["mountpoint", "-q", "--", target], check=False, timeout=4)
+        if outcome.returncode != 32:
+            raise RuntimeError(f"fault-injected bind cleanup not confirmed (mountpoint={outcome.returncode})")
+
+    # Register before remount or verification can fail. The caller keeps the
+    # scope open through the complete daemon and desktop restart exercise.
+    cleanup.callback(unmount)
+    subprocess.run(["mount", "-o", "remount,bind,ro", target], check=True, timeout=4)
+    opts = subprocess.check_output(
+        ["findmnt", "--mountpoint", target, "-nro", "VFS-OPTIONS"], text=True, timeout=4,
+    ).strip().split(",")
+    assert "ro" in opts
+
 @contextlib.contextmanager
 def child(*args, **kwargs):
     process = subprocess.Popen(args, **kwargs)
@@ -276,7 +297,7 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
     cold = ColdBoot(root, profile, env, cold_digest, events) if cold_digest else None
     if cold:
         cold.seed()
-    with child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
+    with contextlib.ExitStack() as fault_cleanup, child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
                env=env, stdout=subprocess.PIPE, text=True) as display:
         env["DISPLAY"] = ":" + display.stdout.readline().strip()
         daemon = (contextlib.nullcontext() if cold else
@@ -316,7 +337,7 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                 driver.start()
                 try:
                     if cold:
-                        cold.exercise(driver)
+                        cold.exercise(driver, fault_cleanup)
                     elif approval_digest:
                         eventually("packaged app in service mode",
                                    lambda: driver.read("document.body.innerText.includes('服务模式')"))
@@ -480,7 +501,7 @@ class ColdBoot:
                 continue
         return result
 
-    def exercise(self, driver):
+    def exercise(self, driver, fault_cleanup):
         tun, row_visible = open_tun_panel(driver)
         assert driver.read(f"({tun}).disabled") and driver.read(f"({tun}).checked")
         self.assert_no_daemon_or_route()
@@ -537,15 +558,7 @@ class ColdBoot:
                             links(), Path("/etc/resolv.conf").read_bytes())
                 before = capture()
                 if self.force_local_save_failure:
-                    subprocess.run(["mount", "--bind", str(self.preferences), str(self.preferences)],
-                                   check=True, timeout=4)
-                    subprocess.run(["mount", "-o", "remount,bind,ro", str(self.preferences)],
-                                   check=True, timeout=4)
-                    opts = subprocess.check_output(
-                        ["findmnt", "--mountpoint", str(self.preferences), "-nro", "VFS-OPTIONS"],
-                        text=True, timeout=4,
-                    ).strip().split(",")
-                    assert "ro" in opts
+                    bind_readonly_for_fault(self.preferences, fault_cleanup)
                 driver.press("turn off the exact qualified waiting child", tun, " ")
                 def scoped_off_committed():
                     value = self.status()

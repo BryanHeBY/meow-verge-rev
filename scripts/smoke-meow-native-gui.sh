@@ -23,7 +23,7 @@ if [[ $# == 3 ]]; then
     command -v curl >/dev/null || die "missing curl"
 fi
 [[ -c /dev/net/tun ]] || die "/dev/net/tun character device is required"
-for command in findmnt install ip mount openbox python3 sha256sum timeout unshare WebKitWebDriver Xvfb; do
+for command in findmnt install ip mount mountpoint openbox python3 sha256sum timeout umount unshare WebKitWebDriver Xvfb; do
     command -v "$command" >/dev/null || die "missing $command"
 done
 driver=$(realpath "$(dirname "$0")/smoke-meow-native-gui.py")
