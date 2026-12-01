@@ -1,24 +1,19 @@
-import { NativeSelect, Stack, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { TooltipIcon } from '@/components/base'
+import { Switch, TooltipIcon } from '@/components/base'
 
 import { SettingItem } from './setting-comp'
 
-type Policy = 'inherit' | 'on' | 'off'
-
 interface Props {
-  override?: boolean | null
   effective?: boolean | null
-  patchClash: (patch: { 'allow-lan': boolean | null }) => Promise<void>
+  patchClash: (patch: { 'allow-lan': boolean }) => Promise<void>
   refresh: () => Promise<unknown>
   onError: (error: Error) => void
 }
 
 export function AllowLanSetting({
-  override,
   effective,
   patchClash,
   refresh,
@@ -28,20 +23,15 @@ export function AllowLanSetting({
   const [updating, setUpdating] = useState(false)
   const label = t('settings.sections.clash.form.fields.allowLan')
   const hint = t('settings.sections.clash.form.tooltips.allowLan')
-  const policy: Policy = override == null ? 'inherit' : override ? 'on' : 'off'
-
-  const change = useLockFn(async (next: Policy) => {
-    if (override === undefined || next === policy) return
+  const change = useLockFn(async (next: boolean) => {
+    if (effective == null || next === effective) return
     setUpdating(true)
     try {
-      // Keep the read-back selection until the owned apply has completed.
-      await patchClash({
-        'allow-lan': next === 'inherit' ? null : next === 'on',
-      })
+      await patchClash({ 'allow-lan': next })
     } catch (error) {
       onError(error instanceof Error ? error : new Error(String(error)))
-      await refresh().catch(() => undefined)
     } finally {
+      await refresh().catch(() => undefined)
       setUpdating(false)
     }
   })
@@ -52,37 +42,12 @@ export function AllowLanSetting({
       label={label}
       extra={<TooltipIcon title={hint} sx={{ opacity: '0.7' }} />}
     >
-      <Stack direction="column" sx={{ py: 0.5, alignItems: 'end' }}>
-        <NativeSelect
-          value={override === undefined ? '' : policy}
-          disabled={override === undefined || updating}
-          inputProps={{ 'aria-label': label }}
-          onChange={({ target }) => {
-            const next = target.value
-            if (next === 'inherit' || next === 'on' || next === 'off') {
-              void change(next)
-            }
-          }}
-        >
-          {override === undefined && <option value="">—</option>}
-          <option value="inherit">
-            {t('settings.sections.clash.form.allowLanMode.inherit')}
-          </option>
-          <option value="on">
-            {t('settings.sections.clash.form.allowLanMode.on')}
-          </option>
-          <option value="off">
-            {t('settings.sections.clash.form.allowLanMode.off')}
-          </option>
-        </NativeSelect>
-        <Typography variant="caption" color="text.secondary">
-          {effective === true
-            ? t('settings.sections.clash.form.allowLanMode.effectiveOn')
-            : effective === false
-              ? t('settings.sections.clash.form.allowLanMode.effectiveOff')
-              : t('settings.sections.clash.form.allowLanMode.unavailable')}
-        </Typography>
-      </Stack>
+      <Switch
+        checked={effective === true}
+        disabled={effective == null || updating}
+        slotProps={{ input: { role: 'switch', 'aria-label': label } }}
+        onChange={(_, enabled) => void change(enabled)}
+      />
     </SettingItem>
   )
 }

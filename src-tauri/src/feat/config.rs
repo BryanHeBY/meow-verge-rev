@@ -12,7 +12,7 @@ pub async fn patch_clash(patch: &Mapping) -> Result<()> {
         && !value.is_bool()
         && !value.is_null()
     {
-        anyhow::bail!("allow-lan must be a boolean or null to follow the profile");
+        anyhow::bail!("allow-lan must be a boolean (legacy null resets to Off)");
     }
     let config_write = Config::try_lock_config_write()?;
     super::executor::apply(

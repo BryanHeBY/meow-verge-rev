@@ -70,6 +70,7 @@ impl IClashTemp {
     pub fn template() -> Self {
         let mut map = Mapping::new();
         map.insert(ALLOW_LAN_POLICY_KEY.into(), true.into());
+        map.insert("allow-lan".into(), false.into());
         let mut tun_config = Mapping::new();
         let mut cors_map = Mapping::new();
 
@@ -162,8 +163,8 @@ impl IClashTemp {
             // The TUN editor only sends changed GUI fields. Merge them into
             // the saved config, not the runtime projection of the profile.
             if key.as_str() == Some("allow-lan") && value.is_null() {
-                // A reset removes the override from the saved document.
-                self.0.remove(key);
+                // Preserve the old reset input without inheriting from profiles.
+                self.0.insert(key.to_owned(), false.into());
             } else if key.as_str() == Some("tun")
                 && let Some(Value::Mapping(saved)) = self.0.get_mut(key)
                 && let Value::Mapping(changes) = value
@@ -301,22 +302,12 @@ pub(crate) fn allow_lan_override(saved: &Mapping) -> Option<bool> {
     saved.get("allow-lan").map(|value| value.as_bool().unwrap_or(false))
 }
 
-pub(crate) fn effective_allow_lan(profile: &Mapping, saved: &Mapping) -> bool {
-    allow_lan_override(saved).unwrap_or_else(|| profile.get("allow-lan").and_then(Value::as_bool).unwrap_or(false))
+pub(crate) fn effective_allow_lan(saved: &Mapping) -> bool {
+    allow_lan_override(saved).unwrap_or(false)
 }
 
 fn normalize_saved_allow_lan(saved: &mut Mapping) {
-    let knows_inheritance = saved.get(ALLOW_LAN_POLICY_KEY).and_then(Value::as_bool) == Some(true);
-    if !knows_inheritance && !saved.contains_key("allow-lan") {
-        // Old files without the key were also read as Off by the old template.
-        // Preserve that on upgrade so a profile cannot open LAN unexpectedly.
-        saved.insert("allow-lan".into(), false.into());
-    }
-    if let Some(value) = saved.get_mut("allow-lan")
-        && !value.is_bool()
-    {
-        *value = false.into();
-    }
+    saved.insert("allow-lan".into(), effective_allow_lan(saved).into());
     saved.insert(ALLOW_LAN_POLICY_KEY.into(), true.into());
 }
 
@@ -471,43 +462,33 @@ mod allow_lan_tests {
     use super::*;
 
     #[test]
-    fn saved_allow_lan_overrides_or_inherits_without_changing_legacy_off() -> anyhow::Result<()> {
-        for (saved, policy) in [
-            ("{}", Some(false)),
-            ("{x-mvr-allow-lan-policy-v1: true}", None),
-            ("{x-mvr-allow-lan-policy-v1: false}", Some(false)),
-            ("{allow-lan: true}", Some(true)),
-            ("{allow-lan: false}", Some(false)),
-            ("{allow-lan: null}", Some(false)),
-            ("{allow-lan: unexpected}", Some(false)),
+    fn saved_allow_lan_migrates_inheritance_to_off_and_keeps_explicit_choices() -> anyhow::Result<()> {
+        for (yaml, enabled) in [
+            ("{}", false),
+            ("{x-mvr-allow-lan-policy-v1: true}", false),
+            ("{allow-lan: true}", true),
+            ("{allow-lan: false}", false),
+            ("{allow-lan: null}", false),
+            ("{allow-lan: unexpected}", false),
         ] {
-            let mut saved: Mapping = serde_yaml_ng::from_str(saved)?;
+            let mut saved: Mapping = serde_yaml_ng::from_str(yaml)?;
             normalize_saved_allow_lan(&mut saved);
-            assert_eq!(allow_lan_override(&saved), policy);
-            for (profile, inherited) in [
-                ("{}", false),
-                ("{allow-lan: false}", false),
-                ("{allow-lan: true}", true),
-                ("{allow-lan: null}", false),
-                ("{allow-lan: 'true'}", false),
-            ] {
-                let profile = serde_yaml_ng::from_str(profile)?;
-                assert_eq!(effective_allow_lan(&profile, &saved), policy.unwrap_or(inherited));
-            }
+            assert_eq!(allow_lan_override(&saved), Some(enabled));
+            assert_eq!(effective_allow_lan(&saved), enabled);
         }
         Ok(())
     }
 
     #[test]
-    fn allow_lan_reset_removes_the_key_across_saved_yaml_roundtrip() -> anyhow::Result<()> {
+    fn allow_lan_choice_persists_and_legacy_reset_becomes_off() -> anyhow::Result<()> {
         let mut saved = IClashTemp::template();
-        assert!(!saved.0.contains_key("allow-lan"));
+        assert_eq!(allow_lan_override(&saved.0), Some(false));
         for value in ["true", "false", "null"] {
             saved.patch_config(&serde_yaml_ng::from_str(&format!("allow-lan: {value}"))?);
             let encoded = serde_yaml_ng::to_string(&saved.0)?;
             let mut decoded = serde_yaml_ng::from_str(&encoded)?;
             normalize_saved_allow_lan(&mut decoded);
-            assert_eq!(allow_lan_override(&decoded), value.parse().ok());
+            assert_eq!(allow_lan_override(&decoded), Some(value == "true"));
         }
         Ok(())
     }
