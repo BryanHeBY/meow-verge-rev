@@ -2,7 +2,7 @@
 // This is an installed-app test, not a code-path shortcut through the core CLI.
 import { spawn, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, writeFile, access } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile, access } from 'node:fs/promises'
 import { createServer, createConnection } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -14,7 +14,6 @@ const DEST = '192.0.2.42' // RFC 5737 fixture; never connected without owned rou
 const DEVICE = 'MvrCiTun'
 const SERVICE = 'meow_verge_service'
 const PROOF = '/mvr-native-tun-fixture'
-const SWITCH = '[data-setting-target="settings.sections.system.toggles.tunMode"] input[role="switch"]'
 
 async function poll(label, attempt, timeout = 45_000) {
   const deadline = Date.now() + timeout
@@ -68,94 +67,18 @@ async function privateDiagnosticTail(file) {
   }
 }
 
-async function webviewDiagnostics(app, directory, expectedPort, browserLog, output) {
-  const snapshot = await ps(String.raw`
-    $appProcess = Get-CimInstance Win32_Process -Filter "ProcessId=${app.pid ?? 0}";
-    $runner = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}";
-    $runtime = @(Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients','HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients' -ErrorAction SilentlyContinue |
-      Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { $_.name -match 'WebView2' } | ForEach-Object pv | Sort-Object -Unique);
-    $related = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
-      Where-Object { $_.ParentProcessId -eq ${app.pid ?? 0} -or $_.CommandLine -match '--remote-debugging-port=${expectedPort}(\s|$)' } |
-      ForEach-Object { @{pid=$_.ProcessId; parent=$_.ParentProcessId; session=$_.SessionId;
-        requestedPort=($_.CommandLine -match '--remote-debugging-port=${expectedPort}(\s|$)')} });
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ${expectedPort} -ErrorAction SilentlyContinue |
-      ForEach-Object { @{address=$_.LocalAddress; pid=$_.OwningProcess} });
-    @{ child=$appProcess.ProcessId; childSession=$appProcess.SessionId; runnerSession=$runner.SessionId;
-       webviewRuntime=$runtime; browsers=$related; listeners=$listeners } | ConvertTo-Json -Compress -Depth 5
-  `).catch((error) => `Process snapshot failed: ${error.code ?? error.name}`)
-  console.error('Installed desktop launch evidence:', JSON.stringify({
-    exitCode: app.exitCode, signal: app.signalCode, snapshot,
-    output: output.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]'),
-    appLog: await privateDiagnosticTail(join(directory, 'logs', 'latest.log')),
-    browserLog: await privateDiagnosticTail(browserLog),
-  }))
-}
-
-async function waitForInstalledWebview(app, port, launchFailure) {
-  const deadline = Date.now() + 90_000
-  let observation = 'no listener response'
-  while (Date.now() < deadline) {
-    if (launchFailure()) throw new Error(`Installed app could not launch: ${launchFailure().code ?? launchFailure().name}`)
-    if (app.exitCode !== null || app.signalCode !== null) {
-      throw new Error(`Installed app exited before WebView2 connected: ${app.exitCode ?? app.signalCode}`)
-    }
-    try {
-      const endpoint = `http://127.0.0.1:${port}`
-      const result = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(1500) })
-      if (!result.ok) {
-        observation = `DevTools target list returned HTTP ${result.status}`
-      } else {
-        const targets = await result.json()
-        const page = targets.find((target) => target.type === 'page' &&
-          /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?:[/:]|$)/.test(target.url))
-        if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
-        observation = `CDP connected; ${targets.length} target(s), no installed Tauri page`
-      }
-    } catch (error) {
-      observation = `DevTools loopback unavailable: ${error.cause?.code ?? error.code ?? error.name}`
-    }
-    await delay(350)
+async function nativeUi(app, action) {
+  if (app.exitCode !== null || app.signalCode !== null) {
+    throw new Error(`Installed app exited before native UI action ${action}: ${app.exitCode ?? app.signalCode}`)
   }
-  throw new Error(`Timed out waiting for installed WebView2: ${observation}`)
-}
-
-function cdp(url) {
-  const ws = new WebSocket(url)
-  let serial = 0
-  const pending = new Map()
-  ws.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data)
-    if (!message.id || !pending.has(message.id)) return
-    const { resolve, reject, timer } = pending.get(message.id)
-    pending.delete(message.id)
-    clearTimeout(timer)
-    if (message.error) reject(new Error(message.error.message))
-    else resolve(message.result)
-  })
-  const opened = new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true })
-    ws.addEventListener('error', () => reject(new Error('WebView2 devtools socket unavailable')), { once: true })
-  })
-  const call = async (method, params) => {
-    await opened
-    const id = ++serial
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id)
-        reject(new Error(`WebView2 command timed out: ${method}`))
-      }, 4_000)
-      pending.set(id, { resolve, reject, timer })
-      ws.send(JSON.stringify({ id, method, params }))
-    })
-  }
-  return {
-    async evaluate(expression, awaitPromise = true) {
-      const result = await call('Runtime.evaluate', { expression, awaitPromise, returnByValue: true })
-      if (result.exceptionDetails) throw new Error('The installed application rejected the UI operation')
-      return result.result.value
-    },
-    close() { ws.close() },
-  }
+  const { stdout } = await run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+      join(process.cwd(), 'scripts', 'windows-native-tun-uia.ps1'),
+      '-AppProcessId', String(app.pid), '-Action', action],
+    { timeout: 10_000 },
+  )
+  return stdout.trim()
 }
 
 async function listen(server) {
@@ -166,18 +89,11 @@ async function listen(server) {
   return server.address().port
 }
 
-async function loopbackPort() {
-  const server = createServer()
-  const port = await listen(server)
-  await new Promise((resolve) => server.close(resolve))
-  return port
-}
-
 async function writeFixture(dataRoot, peer) {
   await mkdir(join(dataRoot, 'profiles'), { recursive: true })
   await writeFile(join(dataRoot, 'verge.yaml'),
     'language: en\nenable_system_proxy: false\nenable_proxy_guard: false\n' +
-    'enable_tun_mode: false\nenable_auto_launch: false\nenable_silent_start: false\nauto_check_update: false\n')
+    'enable_tun_mode: false\nenable_auto_launch: false\nenable_silent_start: false\nauto_check_update: false\nenable_global_hotkey: true\nhotkeys: ["quit,Ctrl+Shift+F9"]\n')
   await writeFile(join(dataRoot, 'profiles.yaml'),
     'current: Lfixture\nitems:\n- uid: Lfixture\n  type: local\n  name: Native-Fixture.yaml\n  file: fixture.yaml\n  updated: 1795840000\n')
   await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify({
@@ -243,21 +159,13 @@ async function main() {
     })
   })
   let app
-  let ui
+  let appOutput = ''
   try {
     await writeFixture(dataDir, await listen(proxy))
-    const port = await loopbackPort()
-    const browserDir = await mkdtemp(join(process.env.RUNNER_TEMP, 'mvr-webview2-'))
-    const browserLog = join(browserDir, 'chromium.log')
     const appEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
       !name.toLowerCase().endsWith('_proxy') && !name.toUpperCase().startsWith('WEBVIEW2_')))
-    // Separate browser profile: no reused WebView process or locked inherited
-    // UDF can hide the per-launch CDP port on the disposable native runner.
-    appEnv.WEBVIEW2_USER_DATA_FOLDER = browserDir
-    appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port} --enable-logging --log-file="${browserLog}"`
     app = spawn(executable, [], { cwd: installDir, env: appEnv, stdio: ['ignore', 'pipe', 'pipe'] })
     let launchError
-    let appOutput = ''
     for (const output of [app.stdout, app.stderr]) {
       output.on('data', (bytes) => {
         appOutput = (appOutput + bytes.toString('utf8')).slice(-1600)
@@ -265,41 +173,37 @@ async function main() {
     }
     app.on('error', (error) => { launchError = error })
     console.log('Launched installed app process', app.pid ?? 'pending')
-    let endpoint
-    try {
-      endpoint = await waitForInstalledWebview(app, port, () => launchError)
-    } catch (error) {
-      await webviewDiagnostics(app, dataDir, port, browserLog, appOutput)
-      throw error
+    const act = (action) => {
+      if (launchError) throw launchError
+      return nativeUi(app, action)
     }
-    console.log('VERIFIED installed WebView2 renderer attached')
-    ui = cdp(endpoint)
-    const evaluate = (...args) => ui.evaluate(...args)
-    const target = `document.querySelector(${JSON.stringify(SWITCH)})`
-    const runtime = () => evaluate("window.__TAURI_INTERNALS__.invoke('get_runtime_state')")
-    await poll('Home TUN tab', () => evaluate(
-      "(() => { const tab = document.querySelector('[role=tab][id$=\"-tun\"]'); if (!tab) return false; tab.click(); return true })()"))
-    await poll('visible enabled TUN/service entry', () => evaluate(`Boolean(${target} && !${target}.disabled)`))
-    assert.equal(await evaluate(`${target}.checked`), false)
-    if (!(await runtime()).serviceUsable) {
-      await evaluate(`${target}.click()`)
-      await poll('explicit service-install consent dialog', () => evaluate(
-        "(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find((button) => button.textContent.trim() === 'Install Service'); if (!button || button.disabled) return false; button.click(); return true })()"))
-      await poll('trusted Windows service', async () => (await runtime()).serviceUsable, 100_000)
-      if (!(await evaluate(`${target}.checked`))) {
-        // Candidate builds that finish service installation before enabling TUN.
-        await poll('enabled TUN switch after service install', () => evaluate(`Boolean(${target} && !${target}.disabled)`))
-        await evaluate(`${target}.click()`)
+    const readSwitch = async () => {
+      const result = await act('switch')
+      return result ? JSON.parse(result) : null
+    }
+    await poll('Home TUN tab via Windows accessibility', async () => (await act('tab')) === 'ok')
+    const initialSwitch = await poll('enabled TUN/service entry via Windows accessibility', async () => {
+      const state = await readSwitch()
+      return state?.enabled && state
+    })
+    assert.equal(initialSwitch.checked, false)
+    assert.equal((await capture()).serviceExists, false, 'fixture must start before explicit service consent')
+    await poll('open installed TUN consent via Windows accessibility', async () => (await act('enable')) === 'ok')
+    await poll('activate visible Install Service button', async () => (await act('install')) === 'ok')
+    await poll('Windows service after UI consent', async () => (await capture()).servicePid, 100_000)
+    if (!(await readSwitch())?.checked) {
+      const switchState = await poll('enabled TUN switch after service install', async () => {
+        const state = await readSwitch()
+        return state?.enabled && state
+      })
+      if (!switchState.checked) {
+        await poll('enable TUN from the installed switch', async () => (await act('enable')) === 'ok')
       }
-    } else {
-      await evaluate(`${target}.click()`)
     }
 
     const owned = await poll('verified service core, TUN adapter and route', async () => {
       const result = await capture()
-      const state = await runtime()
-      if (state.mode !== 'Service' || !state.serviceUsable || !state.coreConnectionGeneration ||
-          !result.servicePid || result.tun.length !== 1 || !(await evaluate(`${target}.checked`))) return
+      if (!result.servicePid || result.tun.length !== 1 || !(await readSwitch())?.checked) return
       const core = result.core.find((item) => item.path && item.owner === result.servicePid)
       if (!core || (await digest(core.path)) !== packagedDigest) return
       if ((await fixtureRouteIndex()) !== result.tun[0]) return
@@ -311,16 +215,23 @@ async function main() {
     })
     assert.ok(receipts >= 1, 'local synthetic proxy must see the requested fixture')
     console.log('VERIFIED Windows TUN UI, approved service-owned binary, owned route and local HTTP 204')
-    // Native app exit action (same application command as Quit), not a forced process stop.
-    await evaluate("(window.__TAURI_INTERNALS__.invoke('exit_app'), true)", false)
+    // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
+    await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
     await poll('native application and TUN cleanup', async () => {
       const result = await capture()
       return app.exitCode === 0 && result.tun.length === 0 &&
         result.core.length === 0 && JSON.stringify(result.routes) === JSON.stringify(baseline.routes)
     }, 60_000)
     console.log('VERIFIED application quit retired the owned core, adapter and routes')
+  } catch (error) {
+    console.error('Installed desktop UI Automation evidence:', JSON.stringify({
+      pid: app?.pid, exitCode: app?.exitCode,
+      namedControls: app ? await nativeUi(app, 'snapshot').catch(() => null) : null,
+      appLog: await privateDiagnosticTail(join(dataDir, 'logs', 'latest.log')),
+      output: appOutput.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]'),
+    }))
+    throw error
   } finally {
-    ui?.close()
     app?.kill()
     proxy.close()
     if ((await capture()).serviceExists) {
