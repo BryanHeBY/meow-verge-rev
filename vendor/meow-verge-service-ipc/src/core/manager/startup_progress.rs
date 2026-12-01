@@ -1,5 +1,6 @@
 //! Linux-only progress from the verified child on a private inherited pipe.
 //! This does not grant readiness: the caller still secures the real controller.
+const MAX_TRACKED_PROGRESS: usize = b"waiting\nwaiting-tun\ncancelled-tun\n".len();
 use std::{io, os::fd::AsRawFd as _, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
@@ -20,7 +21,7 @@ impl TrackedProgress {
     pub(super) fn new(reader: pipe::Receiver) -> Self {
         Self {
             reader,
-            prefix: Vec::with_capacity(24),
+            prefix: Vec::with_capacity(MAX_TRACKED_PROGRESS),
             overflow: false,
         }
     }
@@ -61,7 +62,7 @@ impl AsyncRead for TrackedProgress {
         match std::pin::Pin::new(&mut self.reader).poll_read(cx, dst) {
             std::task::Poll::Ready(Ok(())) => {
                 let read = &dst.filled()[before..];
-                if self.prefix.len().saturating_add(read.len()) <= 24 {
+                if self.prefix.len().saturating_add(read.len()) <= MAX_TRACKED_PROGRESS {
                     self.prefix.extend_from_slice(read);
                 } else {
                     self.overflow = true;
@@ -123,6 +124,21 @@ mod tun_cancel_candidate {
         Ok((reader, writer))
     }
 
+    async fn complete_prefix(progress: &mut TrackedProgress, expected: &[u8]) -> io::Result<()> {
+        loop {
+            if progress.overflow || !expected.starts_with(&progress.prefix) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected scoped TUN startup transcript",
+                ));
+            }
+            if progress.prefix == expected {
+                return Ok(());
+            }
+            progress.read_u8().await?;
+        }
+    }
+
     /// This transfer can never signal or kill a process. If bootstrapping
     /// raced the offer, the core closes its command reader and no receipt
     /// is granted even if a pipe write reached its buffer.
@@ -135,8 +151,8 @@ mod tun_cancel_candidate {
         deadline: Instant,
     ) -> io::Result<()> {
         tokio::time::timeout_at(deadline, async {
-            expect_frame(progress, b"waiting\n").await?;
-            expect_frame(progress, b"waiting-tun\n").await?;
+            // Readiness may already have consumed a partial offer.
+            complete_prefix(progress, b"waiting\nwaiting-tun\n").await?;
             let pid = child.id().ok_or_else(|| io::Error::other("owned child has exited"))?;
             let identity = process_identity(pid)
                 .map_err(io::Error::other)?
@@ -152,7 +168,7 @@ mod tun_cancel_candidate {
             .map_err(|_| io::Error::other("pending TUN target no longer identifies the owned child"))?;
             writer.write_all(b"cancel-tun\n").await?;
             drop(writer);
-            expect_frame(progress, b"cancelled-tun\n").await?;
+            complete_prefix(progress, b"waiting\nwaiting-tun\ncancelled-tun\n").await?;
             if !matches!(progress.read_u8().await, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof) {
                 return Err(io::Error::other("pending TUN proof must end at EOF"));
             }
@@ -338,8 +354,17 @@ mod tests {
     async fn scoped_tun_command_requires_offer_identity_and_complete_receipt() -> anyhow::Result<()> {
         use super::super::retained_stop::{ExpectedChild, LaunchIdentity};
         use crate::core::process::process_identity;
+        use tokio::io::AsyncReadExt as _;
         use tokio::process::Command;
-        for (mode, success) in [("clean", true), ("late", false), ("legacy", false), ("stale", false)] {
+        for (mode, consumed, success) in [
+            ("clean", 0, true),
+            ("clean", 8, true),
+            ("clean", 11, true),
+            ("clean", 20, true),
+            ("late", 8, false),
+            ("legacy", 0, false),
+            ("stale", 11, false),
+        ] {
             let launch = || LaunchIdentity {
                 owner_key: "fixture".into(),
                 owner_generation: 1,
@@ -370,6 +395,8 @@ mod tests {
                 launch: launch(),
             };
             let mut progress = super::TrackedProgress::new(progress_reader);
+            let mut prior = vec![0; consumed];
+            tokio::time::timeout(Duration::from_secs(2), progress.read_exact(&mut prior)).await??;
             let result = super::tun_cancel_candidate::cancel_pending_tun(
                 &mut child,
                 &mut progress,
