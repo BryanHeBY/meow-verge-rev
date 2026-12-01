@@ -515,7 +515,7 @@ class ColdBoot:
             daemon_key = self.process_identity(daemon.pid)
             eventually("late private daemon IPC", self.status, seconds=8)
             eventually("same GUI observes recovered owner waiting",
-                       lambda: driver.read("document.body.innerText.includes('Meow 服务正在恢复上次的会话')"))
+                       lambda: driver.read("document.body.innerText.includes('正在等待 Meow 内核就绪，无需手动重启。')"))
             def waiting_child():
                 state = self.status()
                 return (state if state and state["service_state"] == "RecoveringCore"
