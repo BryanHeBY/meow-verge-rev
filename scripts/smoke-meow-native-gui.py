@@ -261,7 +261,7 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
             "  name: Demo-local.yaml\n  file: local.yaml\n  updated: 1795840000\n")
         if lan_mode:
             profile = {**profile, "allow-lan": True}
-            (directory / "clash.yaml").write_text("mixed-port: 27889\nallow-lan: false\n")
+            (directory / "config.yaml").write_text("mixed-port: 27889\nallow-lan: false\n")
         (directory / "profiles/local.yaml").write_text(json.dumps(profile))
 
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
@@ -740,7 +740,7 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
     # This fixture is loaded only by the isolated wrapper. Our peer lives in
     # a separate netns: a loopback-only bind cannot satisfy its TCP receipt.
     mixed_port = 27889
-    save = root / "data/io.github.bryanheby.meow-verge-rev/clash.yaml"
+    save = root / "data/io.github.bryanheby.meow-verge-rev/config.yaml"
     link = "[...document.querySelectorAll('.MuiListItemButton-root')].find(e=>e.innerText.replace(/\\s/g,'')==='设置')"
     selector = "document.querySelector('[data-setting-target=\"settings.sections.clash.form.fields.allowLan\"] select[aria-label]')"
     with Path("/usr/bin/verge-meow").open("rb") as executable:
@@ -763,9 +763,9 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
             return None
         return pid, start
 
-    def loopback_ready():
+    def loopback_ready(port=mixed_port):
         try:
-            with socket.create_connection(("127.0.0.1", mixed_port), timeout=0.3):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
                 return True
         except OSError:
             return False
@@ -841,7 +841,36 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
         except (OSError, ValueError, AssertionError):
             print("Allow LAN fixture typed readiness unavailable", flush=True)
         raise
-    original = eventually(f"{mode}: initial local-only listener", lambda: worker() if loopback_ready() else None, seconds=30)
+    try:
+        original = eventually(f"{mode}: initial local-only listener", lambda: worker() if loopback_ready() else None, seconds=30)
+    except AssertionError:
+        diagnostic = {
+            "expectedPortListening": loopback_ready(),
+            "defaultPortListening": loopback_ready(7890),
+            "savedFixturePath": save.is_file(),
+            "savedExpectedPort": save.is_file() and bool(re.search(r"(?m)^mixed-port: 27889\s*$", save.read_text())),
+            "sidecarWorkerCount": len(ColdBoot.process_ids("verge-meow")),
+            "serviceWorkerCount": len(ColdBoot.approved_worker_ids(service.pid)) if service else 0,
+            "sidecarSocket": save.with_name("verge-meow.sock").is_socket(),
+            "serviceSocket": ColdBoot.SERVICE.is_socket(),
+        }
+        print("Allow LAN fixture initial listener:", json.dumps(diagnostic, sort_keys=True), flush=True)
+        try:
+            state = driver.request("POST", driver.session + "/execute/async", {
+                "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    const invoke = window.__TAURI_INTERNALS__.invoke;
+                    Promise.all([invoke('get_runtime_state', {}), invoke('get_clash_info', {})])
+                        .then(([state, config]) => done({
+                            mode: state.mode, connected: state.coreConnectionGeneration != null,
+                            mixedPort: config.mixed_port, effectiveLan: config.allow_lan_effective
+                        })).catch(() => done({unavailable: true}));""",
+                "args": [],
+            })
+            print("Allow LAN fixture initial typed state:", json.dumps(state, sort_keys=True), flush=True)
+        except (OSError, ValueError, AssertionError):
+            print("Allow LAN fixture initial typed state unavailable", flush=True)
+        raise
     assert driver.read(f"({selector})?.value === 'off'")
     assert persisted("off")
     probe_peer(False)
