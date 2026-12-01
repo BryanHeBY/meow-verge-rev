@@ -504,11 +504,7 @@ impl CoreManager {
     }
 
     #[cfg(target_os = "linux")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "caller will be enabled only once offline cleanup can be proven")
-    )]
-    async fn reap_retained_for_intent(
+    pub(super) async fn reap_retained_for_intent(
         &self,
         expected: retained_stop::ExpectedChild,
         deadline: tokio::time::Instant,
@@ -1859,4 +1855,4 @@ mod windows_pipe_tests {
 }
 
 #[cfg(target_os = "linux")]
-mod retained_stop;
+pub(super) mod retained_stop;
