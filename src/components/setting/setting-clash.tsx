@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { LogLevel } from 'tauri-plugin-mihomo-api'
 
 import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
-import { useClash } from '@/hooks/use-clash'
+import { useClash, useClashInfo } from '@/hooks/use-clash'
 import { useClashLog } from '@/hooks/use-clash-log'
 import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useProfiles } from '@/hooks/use-profiles'
@@ -33,6 +33,7 @@ const SettingClash = ({ onError }: Props) => {
   const { t } = useTranslation()
 
   const { clash, version, mutateClash, patchClash } = useClash()
+  const { clashInfo, mutateInfo } = useClashInfo()
   const { verge, mutateVerge } = useVerge()
   const { current: currentProfile } = useProfiles()
   const dnsEnabled = currentProfile
@@ -221,9 +222,12 @@ const SettingClash = ({ onError }: Props) => {
       </SettingItem>
 
       <AllowLanSetting
-        value={clash?.['allow-lan']}
+        override={
+          clashInfo?.allow_lan_override ?? (clashInfo ? null : undefined)
+        }
+        effective={clashInfo?.allow_lan_effective}
         patchClash={patchClash}
-        refresh={mutateClash}
+        refresh={() => Promise.all([mutateClash(), mutateInfo()])}
         onError={onError}
       />
 

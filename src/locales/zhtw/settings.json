@@ -143,6 +143,14 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "跟隨設定檔",
+          "on": "開啟",
+          "off": "關閉",
+          "effectiveOn": "目前生效：開啟",
+          "effectiveOff": "目前生效：關閉",
+          "unavailable": "目前狀態無法取得"
+        },
         "tooltips": {
           "allowLan": "允許區域網路內的其他裝置使用本機代理。在不受信任的網路上請保持關閉。",
           "networkInterface": "網路介面",

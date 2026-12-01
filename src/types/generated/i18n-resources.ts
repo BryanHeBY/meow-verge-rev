@@ -1313,6 +1313,14 @@ export interface TranslationResources {
         }
         clash: {
           form: {
+            allowLanMode: {
+              effectiveOff: string
+              effectiveOn: string
+              inherit: string
+              off: string
+              on: string
+              unavailable: string
+            }
             fields: {
               allowLan: string
               clashCore: string

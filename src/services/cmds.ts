@@ -140,7 +140,11 @@ export async function updateProxyChainConfigInRuntime(
   return outcome
 }
 
-export type ClashConfigPatch = Omit<Partial<IConfigData>, 'tun'> & {
+export type ClashConfigPatch = Omit<
+  Partial<IConfigData>,
+  'tun' | 'allow-lan'
+> & {
+  'allow-lan'?: boolean | null
   tun?: Partial<IConfigData['tun']>
 }
 

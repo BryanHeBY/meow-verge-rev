@@ -99,6 +99,14 @@
     "clash": {
       "title": "Pengaturan Meow",
       "form": {
+        "allowLanMode": {
+          "inherit": "Ikuti profil",
+          "on": "Aktif",
+          "off": "Nonaktif",
+          "effectiveOn": "Status efektif: aktif",
+          "effectiveOff": "Status efektif: nonaktif",
+          "unavailable": "Status efektif tidak tersedia"
+        },
         "fields": {
           "allowLan": "Izinkan LAN",
           "dnsOverwrite": "DNS Overwrite",

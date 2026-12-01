@@ -143,6 +143,14 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "Follow profile",
+          "on": "On",
+          "off": "Off",
+          "effectiveOn": "Effective: on",
+          "effectiveOff": "Effective: off",
+          "unavailable": "Effective state unavailable"
+        },
         "tooltips": {
           "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Network Interface",

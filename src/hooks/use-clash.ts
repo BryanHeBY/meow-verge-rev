@@ -115,7 +115,10 @@ export const useClash = () => {
   const patchClash = useLockFn(async (patch: ClashConfigPatch) => {
     await mutate(() => patchClashConfig(patch), {
       id: 'patch-clash-config',
-      revalidate: [['getRuntimeConfig']],
+      revalidate:
+        'allow-lan' in patch
+          ? [['getRuntimeConfig'], ['getClashInfo']]
+          : [['getRuntimeConfig']],
       errorNotice: false,
     })
   })

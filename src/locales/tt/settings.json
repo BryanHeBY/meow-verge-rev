@@ -99,6 +99,14 @@
     "clash": {
       "title": "Meow көйләүләре",
       "form": {
+        "allowLanMode": {
+          "inherit": "Профиль буенча",
+          "on": "Кабызылган",
+          "off": "Сүндерелгән",
+          "effectiveOn": "Гамәлдә: кабызылган",
+          "effectiveOff": "Гамәлдә: сүндерелгән",
+          "unavailable": "Гамәлдәге хәл билгесез"
+        },
         "fields": {
           "allowLan": "Локаль челтәргә рөхсәт",
           "dnsOverwrite": "DNS Overwrite",

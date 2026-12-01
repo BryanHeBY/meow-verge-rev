@@ -99,6 +99,14 @@
     "clash": {
       "title": "Configurações do Meow",
       "form": {
+        "allowLanMode": {
+          "inherit": "Seguir perfil",
+          "on": "Ativado",
+          "off": "Desativado",
+          "effectiveOn": "Estado efetivo: ativado",
+          "effectiveOff": "Estado efetivo: desativado",
+          "unavailable": "Estado efetivo indisponível"
+        },
         "fields": {
           "allowLan": "Permitir LAN",
           "dnsOverwrite": "Sobrescrever DNS",

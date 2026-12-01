@@ -99,6 +99,14 @@
     "clash": {
       "title": "Meow 설정",
       "form": {
+        "allowLanMode": {
+          "inherit": "프로필 따르기",
+          "on": "켜기",
+          "off": "끄기",
+          "effectiveOn": "실제 적용: 켜짐",
+          "effectiveOff": "실제 적용: 꺼짐",
+          "unavailable": "실제 적용 상태를 확인할 수 없음"
+        },
         "fields": {
           "allowLan": "LAN 허용",
           "dnsOverwrite": "DNS 덮어쓰기",

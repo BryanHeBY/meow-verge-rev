@@ -143,6 +143,14 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "跟随配置",
+          "on": "开启",
+          "off": "关闭",
+          "effectiveOn": "当前生效：开启",
+          "effectiveOff": "当前生效：关闭",
+          "unavailable": "当前状态不可用"
+        },
         "tooltips": {
           "allowLan": "允许局域网内的其他设备使用本机代理。在不可信的网络上请保持关闭。",
           "networkInterface": "网络接口",

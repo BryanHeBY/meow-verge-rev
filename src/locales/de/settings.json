@@ -99,6 +99,14 @@
     "clash": {
       "title": "Clash-Einstellungen",
       "form": {
+        "allowLanMode": {
+          "inherit": "Profil folgen",
+          "on": "An",
+          "off": "Aus",
+          "effectiveOn": "Wirksam: an",
+          "effectiveOff": "Wirksam: aus",
+          "unavailable": "Wirksamer Zustand nicht verfügbar"
+        },
         "fields": {
           "allowLan": "Netzwerkverbindung im lokalen Netzwerk zulassen",
           "dnsOverwrite": "DNS-Überschreibung",

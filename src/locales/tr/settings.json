@@ -99,6 +99,14 @@
     "clash": {
       "title": "Meow Ayarı",
       "form": {
+        "allowLanMode": {
+          "inherit": "Profili izle",
+          "on": "Açık",
+          "off": "Kapalı",
+          "effectiveOn": "Geçerli durum: açık",
+          "effectiveOff": "Geçerli durum: kapalı",
+          "unavailable": "Geçerli durum kullanılamıyor"
+        },
         "fields": {
           "allowLan": "LAN'a İzin Ver",
           "dnsOverwrite": "DNS Üzerine Yazma",

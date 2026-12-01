@@ -4,9 +4,9 @@ import { expect, it, vi } from 'vitest'
 
 import { AllowLanSetting } from './allow-lan-setting'
 
-const testState = vi.hoisted(() => ({
-  toggle: undefined as
-    | ((event: unknown, checked: boolean) => Promise<void>)
+const state = vi.hoisted(() => ({
+  select: undefined as
+    | ((event: { target: { value: string } }) => void)
     | undefined,
 }))
 
@@ -14,44 +14,78 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock('@/components/base', async (importOriginal) => {
-  const base = await importOriginal<typeof import('@/components/base')>()
+vi.mock('@mui/material', async (importOriginal) => {
+  const mui = await importOriginal<typeof import('@mui/material')>()
   return {
-    ...base,
-    Switch: (props: Parameters<typeof base.Switch>[0]) => {
-      testState.toggle = props.onChange as typeof testState.toggle
-      return createElement(base.Switch, props)
+    ...mui,
+    NativeSelect: (props: Parameters<typeof mui.NativeSelect>[0]) => {
+      state.select = props.onChange as typeof state.select
+      return createElement(mui.NativeSelect, props)
     },
   }
 })
 
-it.each([undefined, false, true])(
-  'shows only the confirmed Allow LAN value (%s)',
-  (value) => {
+const field = 'settings.sections.clash.form.fields.allowLan'
+const mode = 'settings.sections.clash.form.allowLanMode'
+
+it.each([
+  [undefined, undefined, '', 'unavailable'],
+  [null, true, 'inherit', 'effectiveOn'],
+  [false, false, 'off', 'effectiveOff'],
+  [true, false, 'on', 'effectiveOff'],
+] as const)(
+  'keeps saved policy %s distinct from effective policy %s',
+  (override, effective, selected, status) => {
     const patchClash = vi.fn(async () => {})
     const html = renderToStaticMarkup(
       createElement(AllowLanSetting, {
-        value,
+        override,
+        effective,
         patchClash,
         refresh: vi.fn(),
         onError: vi.fn(),
       }),
     )
-    expect(html).toContain(
-      'data-setting-target="settings.sections.clash.form.fields.allowLan"',
+    expect(html).toContain('data-setting-target="' + field + '"')
+    expect(html).toContain('aria-label="' + field + '"')
+    expect(html).toContain('<option value="' + selected + '" selected=""')
+    expect(html).toContain(mode + '.' + status)
+    expect(/<select\b[^>]*\bdisabled=""/.test(html)).toBe(
+      override === undefined,
     )
-    const input = html.match(
-      /<input[^>]*aria-label="settings\.sections\.clash\.form\.fields\.allowLan"[^>]*>/,
-    )?.[0]
-    expect(input).toBeDefined()
-    expect(input?.includes('checked=""')).toBe(value === true)
-    expect(input?.includes('disabled=""')).toBe(value === undefined)
     expect(patchClash).not.toHaveBeenCalled()
   },
 )
 
-it('persists only allow-lan and rereads runtime after an error', async () => {
-  const error = new Error('reload failed')
+it.each([
+  [null, 'on', true],
+  [null, 'off', false],
+  [false, 'inherit', null],
+] as const)(
+  'writes an explicit policy from %s to %s',
+  async (override, choice, expected) => {
+    const patchClash = vi.fn(async () => {})
+    renderToStaticMarkup(
+      createElement(AllowLanSetting, {
+        override,
+        effective: false,
+        patchClash,
+        refresh: vi.fn(),
+        onError: vi.fn(),
+      }),
+    )
+    expect(state.select).toBeDefined()
+    state.select?.({ target: { value: choice } })
+    await vi.waitFor(() =>
+      expect(patchClash).toHaveBeenCalledExactlyOnceWith({
+        'allow-lan': expected,
+      }),
+    )
+  },
+)
+
+it('keeps the choice unchanged on rejection and rereads saved and effective state', async () => {
+  const error = new Error('restart failed')
   const patchClash = vi.fn(async () => {
     throw error
   })
@@ -59,15 +93,14 @@ it('persists only allow-lan and rereads runtime after an error', async () => {
   const onError = vi.fn()
   renderToStaticMarkup(
     createElement(AllowLanSetting, {
-      value: false,
+      override: false,
+      effective: false,
       patchClash,
       refresh,
       onError,
     }),
   )
-  expect(testState.toggle).toBeDefined()
-  await testState.toggle?.({}, true)
-  expect(patchClash).toHaveBeenCalledExactlyOnceWith({ 'allow-lan': true })
+  state.select?.({ target: { value: 'on' } })
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce())
   expect(onError).toHaveBeenCalledExactlyOnceWith(error)
-  expect(refresh).toHaveBeenCalledOnce()
 })

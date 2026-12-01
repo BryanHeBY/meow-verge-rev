@@ -99,6 +99,14 @@
     "clash": {
       "title": "Clash設定",
       "form": {
+        "allowLanMode": {
+          "inherit": "プロファイルに従う",
+          "on": "オン",
+          "off": "オフ",
+          "effectiveOn": "適用状態：オン",
+          "effectiveOff": "適用状態：オフ",
+          "unavailable": "適用状態を取得できません"
+        },
         "fields": {
           "allowLan": "LAN接続を許可",
           "dnsOverwrite": "DNS上書き",

@@ -99,6 +99,14 @@
     "clash": {
       "title": "إعدادات Meow",
       "form": {
+        "allowLanMode": {
+          "inherit": "اتباع الملف الشخصي",
+          "on": "تشغيل",
+          "off": "إيقاف",
+          "effectiveOn": "الحالة الفعلية: تشغيل",
+          "effectiveOff": "الحالة الفعلية: إيقاف",
+          "unavailable": "الحالة الفعلية غير متاحة"
+        },
         "fields": {
           "allowLan": "السماح بالشبكة المحلية",
           "dnsOverwrite": "DNS Overwrite",

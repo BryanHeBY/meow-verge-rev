@@ -99,6 +99,14 @@
     "clash": {
       "title": "تنظیمات Meow",
       "form": {
+        "allowLanMode": {
+          "inherit": "پیروی از نمایه",
+          "on": "روشن",
+          "off": "خاموش",
+          "effectiveOn": "وضعیت مؤثر: روشن",
+          "effectiveOff": "وضعیت مؤثر: خاموش",
+          "unavailable": "وضعیت مؤثر در دسترس نیست"
+        },
         "fields": {
           "allowLan": "اجازه LAN",
           "dnsOverwrite": "بازنویسی DNS",

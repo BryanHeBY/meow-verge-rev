@@ -99,6 +99,14 @@
     "clash": {
       "title": "Настройки Meow",
       "form": {
+        "allowLanMode": {
+          "inherit": "Следовать профилю",
+          "on": "Вкл.",
+          "off": "Выкл.",
+          "effectiveOn": "Действует: вкл.",
+          "effectiveOff": "Действует: выкл.",
+          "unavailable": "Действующее состояние недоступно"
+        },
         "fields": {
           "allowLan": "Разрешить доступ из локальной сети",
           "dnsOverwrite": "Переопределение настроек DNS",
