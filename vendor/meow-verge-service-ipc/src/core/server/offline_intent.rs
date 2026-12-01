@@ -146,6 +146,59 @@ async fn run_tracked_offline_intent(
         .map_err(|error| kode_bridge::KodeBridgeError::custom(error.to_string()))?
 }
 
+// Hold the revision-10 envelope in test scope until a core advertises a
+// cancellable TUN-only wait, rather than a generic pre-bootstrap wait.
+#[cfg(test)]
+mod wire {
+    pub(super) const REVISION: u16 = 10;
+
+    #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Target {
+        pub(super) expected_generation: u64,
+        pub(super) core_pid: u32,
+        pub(super) process_start_ticks: u64,
+    }
+
+    impl Target {
+        pub(super) fn validate(self) -> bool {
+            self.expected_generation != 0 && self.core_pid != 0 && self.process_start_ticks != 0
+        }
+
+        pub(super) fn matches(self, generation: u64, pid: u32, start_ticks: u64) -> bool {
+            self.validate()
+                && (self.expected_generation, self.core_pid, self.process_start_ticks) == (generation, pid, start_ticks)
+        }
+    }
+
+    #[test]
+    fn offline_tun_target_is_exact_and_does_not_parse_extra_scope() -> anyhow::Result<()> {
+        let target: Target =
+            serde_json::from_str(r#"{"expected_generation":4,"core_pid":53,"process_start_ticks":100}"#)?;
+        assert!(target.matches(4, 53, 100));
+        for (generation, pid, ticks) in [(5, 53, 100), (4, 54, 100), (4, 53, 101)] {
+            assert!(!target.matches(generation, pid, ticks));
+        }
+        for body in [
+            r#"{"expected_generation":4,"core_pid":53}"#,
+            r#"{"expected_generation":4,"core_pid":53,"process_start_ticks":100,"other":true}"#,
+        ] {
+            assert!(serde_json::from_str::<Target>(body).is_err());
+        }
+        for (expected_generation, core_pid, process_start_ticks) in [(0, 53, 100), (4, 0, 100), (4, 53, 0)] {
+            assert!(
+                !Target {
+                    expected_generation,
+                    core_pid,
+                    process_start_ticks
+                }
+                .validate()
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Test-only adapter: validates a negotiated envelope through the real
 /// service authentication path. No production router registers this command.
 #[cfg(test)]
@@ -155,30 +208,42 @@ async fn exercise_authenticated_offline_request(
     use super::{authenticate_request, bad_request, ok_json, service_error, service_unavailable};
     use crate::{AuthenticatedSessionRequest, ProtocolVersion, SERVICE_PROTOCOL_HEADER};
 
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct OfflineIntent {
-        expected_generation: u64,
-    }
-
     let epoch = super::OWNER_OPERATIONS.lock().epoch;
     let protocol = ctx
         .headers
         .get(SERVICE_PROTOCOL_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(ProtocolVersion::parse_header);
-    if !protocol.is_some_and(|version| version.epoch == ProtocolVersion::current().epoch && version.revision == 10) {
+    if !protocol
+        .is_some_and(|version| version.epoch == ProtocolVersion::current().epoch && version.revision == wire::REVISION)
+    {
         return service_error(crate::core::auth::ServiceError::protocol_mismatch());
     }
-    let (request, owner) = match authenticate_request::<AuthenticatedSessionRequest<OfflineIntent>>(&ctx) {
+    let (request, owner) = match authenticate_request::<AuthenticatedSessionRequest<wire::Target>>(&ctx) {
         std::ops::ControlFlow::Continue(authenticated) => authenticated,
         std::ops::ControlFlow::Break(response) => return response,
     };
-    if request.payload.expected_generation == 0 {
-        return bad_request("offline intent requires a nonzero desired generation");
+    if !request.payload.validate() {
+        return bad_request("offline intent requires an exact nonzero generation and process identity");
     }
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
     run_tracked_offline_intent(epoch, async move {
+        if require_active_session(&owner, &request.session).await.is_err() {
+            return service_unavailable("No exact pending child can be proven");
+        }
+        let record = match read_core_runtime_record().await {
+            Ok(Some(record)) => record,
+            _ => return service_unavailable("No exact pending child can be proven"),
+        };
+        let Ok(desired) = load_owner_desired_state(&owner.key).await else {
+            return service_unavailable("No exact pending child can be proven");
+        };
+        if !request
+            .payload
+            .matches(desired.generation, record.pid, record.identity.started_at)
+        {
+            return service_unavailable("No exact pending child can be proven");
+        }
         match inhibit_offline_owned_service(&owner, &request.session, request.payload.expected_generation, deadline)
             .await
         {
@@ -241,7 +306,7 @@ mod tests {
                 body: serde_json::to_vec(&serde_json::json!({
                     "credentials": credential,
                     "session": { "generation": 1, "token": "ac".repeat(32) },
-                    "payload": { "expected_generation": generation }
+                    "payload": { "expected_generation": generation, "core_pid": 53, "process_start_ticks": 100 }
                 }))?
                 .into(),
                 client_info: ClientInfo {
