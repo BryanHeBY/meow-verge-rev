@@ -1,0 +1,40 @@
+name: Linux tray observation validation
+on:
+  push:
+    branches: [ci/mvr-linux-tray-observation]
+permissions:
+  contents: read
+concurrency:
+  group: mvr-linux-tray-observation
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  tray-observation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          prefix-key: v1-rust
+          workspaces: '. -> target'
+      - name: Install Linux Tauri build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Verify source formatting
+        run: cargo fmt --all -- --check
+      - name: Compile desktop and verify read-only run-state transitions
+        run: |
+          set -euo pipefail
+          cargo test --locked -p clash-verge --features clippy --lib boot -- --nocapture | tee "$RUNNER_TEMP/tray-state.log"
+          grep -F 'borrowed_service_boot_status_never_confers_readiness_or_pac ... ok' "$RUNNER_TEMP/tray-state.log"
+          grep -F 'only_existing_owner_leases_suppress_automatic_start ... ok' "$RUNNER_TEMP/tray-state.log"
