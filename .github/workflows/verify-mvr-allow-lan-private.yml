@@ -1,0 +1,89 @@
+name: Validate MVR Allow LAN policy
+on:
+  push:
+    branches: [ci/mvr-allow-lan-b31df1c]
+
+permissions:
+  contents: read
+
+env:
+  HUSKY: 0
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  contract-and-lan-policy:
+    if: github.repository == 'BryanHeBY/meow-verge-rev' && github.event_name == 'push' && github.ref == 'refs/heads/ci/mvr-allow-lan-b31df1c'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+          submodules: recursive
+      - name: Verify exact validation and application inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          test "$(git rev-parse HEAD~3)" = 7ed2a55292be7962e87a947d60f47ead7783085e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/verify-mvr-allow-lan-private.yml
+          test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+          prefix-key: 'v1-rust'
+          key: 'rust-shared-stable-ubuntu-22.04-x86_64-unknown-linux-gnu-contract'
+          workspaces: |
+            . -> target
+          cache-all-crates: true
+          cache-workspace-crates: true
+      - name: Install official desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Provision contract-only build placeholders
+        run: |
+          node --test scripts/meow-sidecar.test.mjs
+          node --input-type=module -e "import { verifyMeowSource } from './scripts/meow-sidecar.mjs'; await verifyMeowSource(process.cwd())"
+          mkdir -p src-tauri/sidecar src-tauri/resources dist
+          touch dist/index.html src-tauri/sidecar/verge-meow-x86_64-unknown-linux-gnu
+      - name: Verify generated contract
+        run: pnpm gen:contract --check
+      - name: Verify frontend type, locales and controls
+        run: |
+          pnpm typecheck
+          pnpm i18n:types
+          git diff --exit-code -- src/types/generated
+          pnpm test src/components/setting/mods/allow-lan-setting.test.ts
+      - name: Verify Rust LAN policy and restart decisions without listeners
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test_name in \
+            saved_allow_lan_overrides_or_inherits_without_changing_legacy_off \
+            allow_lan_reset_removes_the_key_across_saved_yaml_roundtrip \
+            allow_lan_profile_policy_does_not_export_migration_marker_or_accept_overrides \
+            lan_policy_restarts_on_effective_enable_disable_and_custom_address_change
+          do
+            receipt="$(mktemp)"
+            cargo test --locked -p clash-verge --lib "$test_name" | tee "$receipt"
+            grep -Eq "^test .*::$test_name ... ok$" "$receipt"
+            grep -q "^test result: ok. 1 passed;" "$receipt"
+            rm -f "$receipt"
+          done
+      - name: Strict desktop library Clippy
+        run: cargo clippy --locked -p clash-verge --lib -- -D warnings
