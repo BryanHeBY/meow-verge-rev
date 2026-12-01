@@ -346,6 +346,13 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             RUN_STATE.clear_boot_tun_verification(epoch, observed);
             continue;
         };
+        if service_off_controls_boot(&status)
+            && status.active_generation == Some(observed.generation)
+            && observed.desired_generation.checked_add(1) == Some(status.desired_generation)
+        {
+            RUN_STATE.retire_boot_observation_after_scoped_off(epoch, observed);
+            break;
+        }
         let mut sample = classify_boot(&status)
             .filter(|sample| sample.same_lease(observed))
             .unwrap_or(BootCoreObservation {

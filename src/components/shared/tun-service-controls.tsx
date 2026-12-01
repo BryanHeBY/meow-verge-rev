@@ -112,11 +112,10 @@ export const TunServiceControls = ({
     platform,
     isLoading ? null : runState,
   )
+  // Checked is the requested preference; highlighting is independently
+  // tied to confirmed current TUN activity, never mere configuration.
   const active =
-    // Display the user's pending ON intent, not an active TUN claim.
-    (runState.bootCorePhase === 'recovering' && Boolean(verge?.enable_tun_mode)) ||
-    presentation.observedServiceTunActive ||
-    Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
+    Boolean(verge?.enable_tun_mode) || presentation.observedServiceTunActive
   const canTurnOffOffline =
     presentation.canTurnOffOffline && Boolean(verge?.enable_tun_mode)
   const requestAction = availability.install

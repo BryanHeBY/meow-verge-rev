@@ -277,6 +277,30 @@ impl<E: RunStateEnv> RunStateStore<E> {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn retire_boot_observation_after_scoped_off(
+        &self,
+        epoch: u64,
+        expected: super::boot_observation::BootCoreObservation,
+    ) {
+        let changed = {
+            let mut slot = self.boot_observation.lock();
+            if slot.epoch == epoch
+                && slot.mutations == 0
+                && slot.sample.is_some_and(|current| current.same_lease(expected))
+            {
+                slot.sample = None;
+                slot.epoch = slot.epoch.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.announce();
+        }
+    }
+
     /// The last known Run State, without waiting and without probing.
     /// It reports when a privileged operation may make the snapshot stale.
     pub fn state(&self) -> RunState {
