@@ -172,6 +172,10 @@ jobs:
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
+      - name: Check Windows NSIS desktop provenance fixtures
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        run: node --test scripts/verify-windows-nsis-app.test.mjs
+
       - name: Inspect contents of the final Windows NSIS installer
         id: verify_windows_package
         if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'

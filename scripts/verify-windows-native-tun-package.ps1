@@ -31,10 +31,12 @@ foreach ($name in $names) {
 if ($nativeTun) {
     $appPayload = @($payload | Where-Object Name -EQ 'meow-verge-rev.exe')
     if ($appPayload.Count -ne 1) { throw 'Expected exactly one embedded Meow Verge Rev app' }
-    $appHash = (Get-FileHash -LiteralPath $appPayload[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($appHash -ne (Get-FileHash -LiteralPath (Join-Path $release 'meow-verge-rev.exe')).Hash.ToLowerInvariant()) {
-        throw 'Embedded Meow Verge Rev app does not match the compiler output'
+    $compilerApp = Join-Path $release 'meow-verge-rev.exe'
+    $appHash = node scripts/verify-windows-nsis-app.mjs $compilerApp ($appPayload[0].FullName)
+    if ($LASTEXITCODE -ne 0 -or $appHash -cnotmatch '^[a-f0-9]{64}$') {
+        throw 'Could not prove the exact embedded Windows desktop payload and NSIS transformation'
     }
+    Write-Output "VERIFIED exact compiler app after the Tauri NSIS marker patch: $appHash"
     "packedAppSha256=$appHash" >> $env:GITHUB_OUTPUT
 }
 
