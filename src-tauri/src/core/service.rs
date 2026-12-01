@@ -160,6 +160,8 @@ struct ServiceCapabilities {
     runtime_staging: bool,
     runtime_file_read: bool,
     runtime_geo_read: bool,
+    #[cfg(target_os = "linux")]
+    recovered_session: bool,
 }
 
 impl ServiceCapabilities {
@@ -168,8 +170,93 @@ impl ServiceCapabilities {
             runtime_staging: info.supports_runtime_staging(),
             runtime_file_read: info.supports_runtime_file_read(),
             runtime_geo_read: info.supports_runtime_geo_read(),
+            #[cfg(target_os = "linux")]
+            recovered_session: info.supports_recovered_session(),
         }
     }
+}
+
+fn install_service_session(proof: Arc<OwnerSessionProof>, capabilities: ServiceCapabilities) {
+    *ACTIVE_SERVICE_SESSION.lock() = Some(ActiveServiceSession {
+        proof,
+        supports_runtime_staging: capabilities.runtime_staging,
+        supports_runtime_file_read: capabilities.runtime_file_read,
+        supports_runtime_geo_read: capabilities.runtime_geo_read,
+    });
+}
+
+/// Candidate is inert until the manager validates the same controller and
+/// publishes readiness while owning its lifecycle lock. Never log the proof.
+#[cfg(target_os = "linux")]
+pub(super) struct VerifiedRecoveredSession {
+    credentials: clash_verge_service_ipc::OwnerCredentials,
+    proof: Arc<OwnerSessionProof>,
+    capabilities: ServiceCapabilities,
+    pub(super) evidence: clash_verge_service_ipc::RecoveredSessionEvidence,
+}
+
+#[cfg(target_os = "linux")]
+impl VerifiedRecoveredSession {
+    pub(super) async fn unchanged(&self) -> bool {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1200),
+            clash_verge_service_ipc::recovered_session_evidence(&self.credentials, &self.proof),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|response| response.code == 0 && response.data.as_ref() == Some(&self.evidence))
+    }
+
+    pub(super) fn publish(self) {
+        install_service_session(self.proof, self.capabilities);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn verify_saved_recovered_session() -> Option<VerifiedRecoveredSession> {
+    if active_service_session().is_ok() {
+        return None;
+    }
+    let credentials = current_owner_credentials().ok()?;
+    let load_credentials = credentials.clone();
+    let saved =
+        tokio::task::spawn_blocking(move || clash_verge_service_ipc::load_linux_session_proof(&load_credentials))
+            .await
+            .ok()?
+            .ok()??;
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_millis(700),
+        clash_verge_service_ipc::get_version(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let info = reply
+        .data
+        .filter(|info| reply.code == 0 && info.matches_bundled_helper())?;
+    let capabilities = ServiceCapabilities::of(&info);
+    if !capabilities.recovered_session {
+        return None;
+    }
+    let response = tokio::time::timeout(
+        std::time::Duration::from_millis(1200),
+        clash_verge_service_ipc::recovered_session_evidence(&credentials, saved.proof()),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let evidence = response.data.filter(|data| {
+        response.code == 0
+            && data.active_generation == saved.proof().generation
+            && data.core_sha256 == saved.core_sha256()
+    })?;
+    Some(VerifiedRecoveredSession {
+        credentials,
+        proof: Arc::new(saved.proof().clone()),
+        capabilities,
+        evidence,
+    })
 }
 
 /// Failed capability probes must not block startup.
@@ -754,6 +841,8 @@ async fn start_with_existing_service(config_file: &Path, supersede_boot_restore:
     };
     #[cfg(not(target_os = "linux"))]
     let digest: Option<std::string::String> = None;
+    #[cfg(target_os = "linux")]
+    let saved_core_digest = digest.clone();
     let request = StartClashRequest {
         runtime,
         proposed_session_token: generate_service_session_token()?,
@@ -820,15 +909,24 @@ async fn start_with_existing_service(config_file: &Path, supersede_boot_restore:
     tracing::Span::current().record("generation", result.session.generation);
     let capabilities = probe_service_capabilities().await;
     tracing::Span::current().record("staging", capabilities.runtime_staging);
-    *ACTIVE_SERVICE_SESSION.lock() = Some(ActiveServiceSession {
-        proof: Arc::new(OwnerSessionProof {
-            generation: result.session.generation,
-            token: request.proposed_session_token,
-        }),
-        supports_runtime_staging: capabilities.runtime_staging,
-        supports_runtime_file_read: capabilities.runtime_file_read,
-        supports_runtime_geo_read: capabilities.runtime_geo_read,
+    let proof = Arc::new(OwnerSessionProof {
+        generation: result.session.generation,
+        token: request.proposed_session_token,
     });
+    #[cfg(target_os = "linux")]
+    if capabilities.recovered_session
+        && let Some(digest) = saved_core_digest
+    {
+        let accepted = Arc::clone(&proof);
+        let saved = tokio::task::spawn_blocking(move || {
+            clash_verge_service_ipc::save_linux_session_proof(&credentials, &accepted, &digest)
+        })
+        .await;
+        if !saved.is_ok_and(|result| result.is_ok()) {
+            logging!(warn, Type::Service, "Could not save private service reattachment proof");
+        }
+    }
+    install_service_session(proof, capabilities);
 
     tracing::Span::current().record("outcome", "started");
     PENDING_SERVICE_FALLBACK_NOTICE.lock().take();
@@ -1449,6 +1547,20 @@ pub(super) async fn stop_core_by_service() -> Result<()> {
         bail!(err_msg);
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let cleared = tokio::task::spawn_blocking(move || {
+            clash_verge_service_ipc::clear_linux_session_proof(&credentials, &session)
+        })
+        .await;
+        if !cleared.is_ok_and(|result| result.is_ok()) {
+            logging!(
+                warn,
+                Type::Service,
+                "Could not retire the stopped private service proof"
+            );
+        }
+    }
     clear_active_service_session();
     tracing::Span::current().record("outcome", "stopped");
     logging!(info, Type::Service, "服务成功停止核心");
