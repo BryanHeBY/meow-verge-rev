@@ -4,14 +4,19 @@ import { spawn, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile, access } from 'node:fs/promises'
 import { createServer, createConnection } from 'node:net'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 
 const run = promisify(execFile)
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const DEST = '192.0.2.42' // RFC 5737 fixture; never connected without owned route proof.
+const FIXTURE_PREFIX = DEST + '/32'
 const DEVICE = 'MvrCiTun'
+const CONTROL_PLANE_PREFIXES = [
+  '0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1',
+]
 const SERVICE = 'meow_verge_service'
 const PROOF = '/mvr-native-tun-fixture'
 
@@ -23,6 +28,7 @@ async function poll(label, attempt, timeout = 45_000) {
       const result = await attempt()
       if (result) return result
     } catch (error) {
+      if (error.code === 'ERR_ASSERTION') throw error
       detail = error.message
     }
     await delay(350)
@@ -41,15 +47,45 @@ async function capture() {
     $service = Get-CimInstance Win32_Service -Filter "Name='${SERVICE}'";
     $tun = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -eq '${DEVICE}' });
     $index = @($tun | ForEach-Object ifIndex);
-    $routes = @(Get-NetRoute -ErrorAction SilentlyContinue | Where-Object {
-      $_.InterfaceIndex -in $index -or $_.DestinationPrefix -in @('0.0.0.0/1','128.0.0.0/1','${DEST}/32')
-    } | ForEach-Object { "$($_.InterfaceIndex) $($_.DestinationPrefix) $($_.NextHop)" } | Sort-Object -Unique);
+    $allRoutes = @(Get-NetRoute -PolicyStore ActiveStore);
+    $controlPlane = @($allRoutes | Where-Object {
+      $_.DestinationPrefix -in @(${CONTROL_PLANE_PREFIXES.map((prefix) => "'" + prefix + "'").join(',')})
+    } | ForEach-Object { "$($_.InterfaceIndex) $($_.DestinationPrefix) $($_.NextHop) $($_.RouteMetric)" } |
+      Sort-Object -Unique);
+    $fixture = @($allRoutes | Where-Object DestinationPrefix -eq '${FIXTURE_PREFIX}' |
+      ForEach-Object { @{ index = $_.InterfaceIndex; nextHop = $_.NextHop } });
+    $tunCatchAll = @($allRoutes | Where-Object {
+      $_.InterfaceIndex -in $index -and $_.DestinationPrefix -in @(${CONTROL_PLANE_PREFIXES.map((prefix) => "'" + prefix + "'").join(',')})
+    });
     $core = @(Get-CimInstance Win32_Process -Filter "Name='verge-meow.exe'" |
       ForEach-Object { @{owner = $_.ParentProcessId; path = $_.ExecutablePath} });
     @{ servicePid = $(if ($service) { $service.ProcessId } else { 0 });
-       serviceExists = [bool]$service; tun = $index; routes = $routes; core = $core } |
+       serviceExists = [bool]$service; tun = $index; controlPlane = $controlPlane;
+       fixture = $fixture; tunCatchAll = $tunCatchAll.Count; core = $core } |
         ConvertTo-Json -Compress -Depth 5
   `))
+}
+
+export function assertFixtureRouteIsolation(baseline, observed, owned = null) {
+  assert.ok(baseline.controlPlane.some((row) => row.includes(' 0.0.0.0/0 ')),
+    'a physical IPv4 default route snapshot is required')
+  assert.deepEqual(observed.controlPlane, baseline.controlPlane, 'default/split route sentinel changed')
+  assert.equal(observed.tunCatchAll, 0, 'the test adapter must not own a default or split route')
+  assert.deepEqual(observed.fixture, owned == null ? [] : [{ index: owned, nextHop: '0.0.0.0' }],
+    'the exact fixture host route is reserved for the test-owned adapter')
+}
+
+async function configureFixtureRoute(index) {
+  assert.ok(Number.isSafeInteger(index) && index > 0, 'verified Windows adapter index required')
+  await ps(`New-NetRoute -DestinationPrefix '${FIXTURE_PREFIX}' -InterfaceIndex ${index}
+    -NextHop '0.0.0.0' -PolicyStore ActiveStore | Out-Null`.replace(/\n\s*/g, ' '))
+}
+
+async function removeFixtureRoute(index) {
+  assert.ok(Number.isSafeInteger(index) && index > 0, 'verified Windows adapter index required')
+  await ps(`$route = Get-NetRoute -DestinationPrefix '${FIXTURE_PREFIX}' -InterfaceIndex ${index}
+    -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue;
+    if ($route) { $route | Remove-NetRoute -Confirm:$false }`.replace(/\n\s*/g, ' '))
 }
 
 async function fixtureRouteIndex() {
@@ -103,6 +139,20 @@ async function listen(server) {
   return server.address().port
 }
 
+export function isolatedFixtureConfig(peer) {
+  const tun = { device: DEVICE, stack: 'system', 'auto-route': false, 'dns-hijack': [] }
+  return {
+    gui: { mode: 'rule', ipv6: false, 'allow-lan': false, tun },
+    profile: {
+      mode: 'rule', 'allow-lan': false, 'log-level': 'warning',
+      proxies: [{ name: 'CI-local-proxy', type: 'http', server: '127.0.0.1', port: peer }],
+      'proxy-groups': [{ name: 'CI-fixture', type: 'select', proxies: ['CI-local-proxy'] }],
+      rules: [`IP-CIDR,${FIXTURE_PREFIX},CI-fixture,no-resolve`, 'MATCH,DIRECT'],
+      tun,
+    },
+  }
+}
+
 async function writeFixture(dataRoot, peer) {
   await mkdir(join(dataRoot, 'profiles'), { recursive: true })
   await writeFile(join(dataRoot, 'verge.yaml'),
@@ -110,13 +160,11 @@ async function writeFixture(dataRoot, peer) {
     'enable_tun_mode: false\nenable_auto_launch: false\nenable_silent_start: false\nauto_check_update: false\nenable_global_hotkey: true\nhotkeys: ["quit,Ctrl+Shift+F9"]\n')
   await writeFile(join(dataRoot, 'profiles.yaml'),
     'current: Lfixture\nitems:\n- uid: Lfixture\n  type: local\n  name: Native-Fixture.yaml\n  file: fixture.yaml\n  updated: 1795840000\n')
-  await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify({
-    mode: 'rule', 'allow-lan': false, 'log-level': 'warning',
-    proxies: [{ name: 'CI-local-proxy', type: 'http', server: '127.0.0.1', port: peer }],
-    'proxy-groups': [{ name: 'CI-fixture', type: 'select', proxies: ['CI-local-proxy'] }],
-    rules: ['MATCH,CI-fixture'],
-    tun: { device: DEVICE, stack: 'system', 'auto-route': true, 'dns-hijack': [] },
-  }))
+  const { gui, profile } = isolatedFixtureConfig(peer)
+  // MVR overlays saved config.yaml TUN fields over the profile. Seed both
+  // explicitly: an absent config.yaml would make the default globally route.
+  await writeFile(join(dataRoot, 'config.yaml'), JSON.stringify(gui))
+  await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify(profile))
 }
 
 function directFixtureRequest() {
@@ -145,6 +193,8 @@ async function main() {
   const baseline = await capture()
   assert.equal(baseline.serviceExists, false)
   assert.equal(baseline.tun.length + baseline.core.length, 0)
+  assertFixtureRouteIsolation(baseline, baseline)
+  console.log('VERIFIED clean baseline and physical default/split route sentinel')
   const installDir = join(process.env.ProgramFiles, 'Meow Verge Rev')
   const dataDir = join(process.env.APPDATA, 'io.github.bryanheby.meow-verge-rev')
   for (const path of [installDir, dataDir]) {
@@ -173,6 +223,7 @@ async function main() {
     })
   })
   let app
+  let fixtureRouteOwner
   let appOutput = ''
   try {
     if (process.env.MVR_EXPECTED_PACKAGED_CORE_SHA256) {
@@ -206,12 +257,16 @@ async function main() {
       return state?.enabled && state
     })
     assert.equal(initialSwitch.checked, false)
-    assert.equal((await capture()).serviceExists, false, 'fixture must start before explicit service consent')
+    const beforeConsent = await capture()
+    assert.equal(beforeConsent.serviceExists, false, 'fixture must start before explicit service consent')
+    assertFixtureRouteIsolation(baseline, beforeConsent)
     await recordUiEvidence(app, 'before-consent')
     await poll('open installed TUN consent via Windows accessibility', async () => (await act('enable')) === 'ok')
     await recordUiEvidence(app, 'after-toggle')
     await poll('activate visible Install Service button', async () => (await act('install')) === 'ok')
+    console.log('VERIFIED installed app submitted its visible service consent action')
     await poll('Windows service after UI consent', async () => (await capture()).servicePid, 100_000)
+    console.log('VERIFIED service registered and running after explicit consent')
     if (!(await readSwitch())?.checked) {
       const switchState = await poll('enabled TUN switch after service install', async () => {
         const state = await readSwitch()
@@ -222,28 +277,38 @@ async function main() {
       }
     }
 
-    const owned = await poll('verified service core, TUN adapter and route', async () => {
+    const owned = await poll('verified service core and TUN adapter', async () => {
       const result = await capture()
+      assertFixtureRouteIsolation(baseline, result)
       if (!result.servicePid || result.tun.length !== 1 || !(await readSwitch())?.checked) return
       const core = result.core.find((item) => item.path && item.owner === result.servicePid)
       if (!core || (await digest(core.path)) !== packagedDigest) return
-      if ((await fixtureRouteIndex()) !== result.tun[0]) return
       return result.tun[0]
     })
+    console.log('VERIFIED approved service-owned core, active Wintun and unchanged default/split routes')
+    // The fixture, not the product, creates this single throwaway host route.
+    fixtureRouteOwner = owned
+    await configureFixtureRoute(owned)
+    assertFixtureRouteIsolation(baseline, await capture(), owned)
+    console.log('VERIFIED test-owned 192.0.2.42/32; no default or split route change')
     await poll('synthetic HTTP from Windows TCP through owned TUN', async () => {
+      assertFixtureRouteIsolation(baseline, await capture(), owned)
       if ((await fixtureRouteIndex()) !== owned) return false
       return directFixtureRequest()
     })
+    assertFixtureRouteIsolation(baseline, await capture(), owned)
     assert.ok(receipts >= 1, 'local synthetic proxy must see the requested fixture')
-    console.log('VERIFIED Windows TUN UI, approved service-owned binary, owned route and local HTTP 204')
+    console.log('VERIFIED Windows TCP through the test-owned host route received local HTTP 204')
     // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
     await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
     await poll('native application and TUN cleanup', async () => {
       const result = await capture()
-      return app.exitCode === 0 && result.tun.length === 0 &&
-        result.core.length === 0 && JSON.stringify(result.routes) === JSON.stringify(baseline.routes)
+      if (app.exitCode !== 0 || result.tun.length !== 0 || result.core.length !== 0 || result.fixture.length !== 0) return false
+      assertFixtureRouteIsolation(baseline, result)
+      return true
     }, 60_000)
-    console.log('VERIFIED application quit retired the owned core, adapter and routes')
+    fixtureRouteOwner = undefined
+    console.log('VERIFIED ordinary application quit removed the core, adapter and test-owned route')
   } catch (error) {
     if (app) await recordUiEvidence(app, 'failure')
     console.error('Installed desktop UI Automation evidence:', JSON.stringify({
@@ -256,6 +321,7 @@ async function main() {
   } finally {
     app?.kill()
     proxy.close()
+    if (fixtureRouteOwner != null) await removeFixtureRoute(fixtureRouteOwner)
     if ((await capture()).serviceExists) {
       // The test explicitly installed the service from the UI; remove it via
       // the matching packaged helper, not a generic delete-service command.
@@ -263,10 +329,12 @@ async function main() {
       await poll('test service removed by its packaged helper', async () => !(await capture()).serviceExists)
     }
     await run(join(installDir, 'uninstall.exe'), ['/S'], { timeout: 120_000 })
+    assertFixtureRouteIsolation(baseline, await capture())
+    console.log('VERIFIED packaged SCM teardown, package uninstall and final route sentinel')
   }
 }
 
-main().catch((error) => {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
   console.error(error.message)
   process.exitCode = 1
 })

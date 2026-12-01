@@ -56,6 +56,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check synthetic Windows TUN route isolation
+        run: node --test scripts/smoke-windows-native-tun.test.mjs
       - name: Check native consent button matching
         shell: powershell
         run: ./scripts/windows-native-tun-uia.ps1 -Action self-test
