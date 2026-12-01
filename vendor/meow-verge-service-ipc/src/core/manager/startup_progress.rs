@@ -36,6 +36,11 @@ impl TrackedProgress {
         }
     }
 
+    /// A watcher admission with no durable stage must resume the same pipe.
+    pub(super) fn replay(&mut self) -> impl AsyncRead + Unpin + '_ {
+        std::io::Cursor::new(self.prefix.clone()).chain(self)
+    }
+
     pub(super) fn scoped_offer_witness(&self) -> Arc<AtomicBool> {
         self.scoped_offer.clone()
     }
@@ -422,7 +427,7 @@ pub(in crate::core) mod tests {
         let mut output = unsafe { std::fs::File::from_raw_fd(progress) };
         let input = unsafe { std::os::fd::OwnedFd::from_raw_fd(cancel) };
         output.write_all(b"waiting\n").unwrap();
-        if mode == "legacy" || mode == "early-held" {
+        if mode == "legacy" || mode == "early-held" || mode == "early-uncertain" {
             output.write_all(b"bootstrapping\n").unwrap();
         } else {
             output.write_all(b"waiting-tun\n").unwrap();
@@ -451,7 +456,7 @@ pub(in crate::core) mod tests {
                     drop(output);
                     tokio::time::sleep(Duration::from_secs(4)).await;
                 }
-                "early-held" => {
+                "early-held" | "early-uncertain" => {
                     assert!(command.is_empty(), "no offer cannot receive a command");
                     drop(output);
                     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -587,10 +592,9 @@ pub(in crate::core) mod tests {
             process: process_identity(pid)?.ok_or_else(|| anyhow::anyhow!("fixture process not found"))?,
             launch,
         };
-        before_command(expected.clone()).await?;
         use super::super::{
             ChildGuard,
-            qualified_off::{self, Next, Outcome, Request},
+            qualified_off::{self, Next, Outcome, Request, StageDecision},
         };
         let mut guard = ChildGuard {
             child: Some(child),
@@ -600,15 +604,32 @@ pub(in crate::core) mod tests {
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         let (reply, result) = tokio::sync::oneshot::channel();
+        let (admitted, admission) = tokio::sync::oneshot::channel();
+        let (durable, staged) = tokio::sync::oneshot::channel();
         let request = Request {
             target: expected.clone(),
             deadline,
             reply,
+            admitted,
+            staged,
         };
-        assert!(matches!(
-            qualified_off::act(&mut guard, request, &expected.launch).await,
-            Next::RouteWon
-        ));
+        let (decision, staged_result) =
+            tokio::join!(qualified_off::act(&mut guard, request, &expected.launch), async {
+                admission.await.expect("watchdog admitted fixture");
+                // Let the competing route pass while the durable decision
+                // has not been released. A reserved slot alone is not proof.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                before_command(expected.clone()).await?;
+                let decision = if mode == "early-uncertain" {
+                    StageDecision::WriteUncertain
+                } else {
+                    StageDecision::Durable
+                };
+                durable.send(decision).expect("watchdog waits for durable stage");
+                Ok::<_, anyhow::Error>(())
+            },);
+        staged_result?;
+        assert!(matches!(decision, Next::RouteWon));
         let Outcome::RouteWon(proof) = result.await? else {
             anyhow::bail!("route-won watchdog cannot grant OFF");
         };

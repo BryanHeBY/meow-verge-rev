@@ -154,6 +154,26 @@ impl ChildGuard {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    async fn resume_scoped_ipc(&mut self, path: String, owner: OwnerIdentity) -> Result<()> {
+        let reader = self
+            .startup_progress
+            .as_mut()
+            .context("missing retained progress transcript")?;
+        let child = self.child.as_mut().context("core process is unavailable")?;
+        let pid = child.id();
+        let ready = async {
+            let deadline =
+                startup_progress::bootstrap_deadline_for_launch(reader.replay(), CORE_IPC_READY_TIMEOUT, true).await?;
+            secure_core_ipc_socket(path, owner, pid, Some(deadline)).await
+        };
+        tokio::select! {
+            biased;
+            status = child.wait() => Err(InitialCoreExit(status?).into()),
+            result = ready => result,
+        }
+    }
+
     // A Linux child may already own TUN routes before the controller socket
     // or runtime record is secured. Let this owned child undo its state before
     // escalating; authorization/readiness failure still fails closed.
@@ -822,6 +842,12 @@ impl CoreManager {
                                         pending.id(),
                                         Some(tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT),
                                     );
+                                    pending_ipc::wait(readiness, &mut shutdown_rx).await
+                                }
+                                qualified_off::Next::Resume => {
+                                    drop(requests);
+                                    let readiness = pending
+                                        .resume_scoped_ipc(config.core_config.core_ipc_path.clone(), owner.clone());
                                     pending_ipc::wait(readiness, &mut shutdown_rx).await
                                 }
                                 qualified_off::Next::Uncertain => {

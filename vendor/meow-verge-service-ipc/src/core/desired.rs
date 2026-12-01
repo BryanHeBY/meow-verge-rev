@@ -846,6 +846,23 @@ mod owner_tests {
         );
         reconcile_authenticated_route_won(&owner, &session, &active, &early, None).await?;
         assert!(read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        let guard = LaunchIdentity {
+            owner_key: owner.key.clone(),
+            owner_generation: active.generation,
+            desired_generation: 19,
+        };
+        let uncertain = acquire_route_won_with_fixture(guard, "early-uncertain", |target| async move {
+            assert!(
+                stage_scoped_tun_off(active_ref, &target, BeforeDirectorySync)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?;
+        assert!(!read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
+        reconcile_authenticated_route_won(&owner, &session, &active, &uncertain, None).await?;
+        assert!(read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
         clear_active_owner().await?;
         Ok(())
     }

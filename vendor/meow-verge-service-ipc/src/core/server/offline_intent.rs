@@ -87,7 +87,7 @@ pub(super) async fn request_qualified_off(
     deadline: Instant,
 ) -> Result<crate::ScopedOfflineTunOutcome> {
     use crate::core::desired::{ScopedPersistenceFault, complete_scoped_tun_off, stage_scoped_tun_off};
-    use crate::core::manager::qualified_off::{Outcome, Request};
+    use crate::core::manager::qualified_off::{Outcome, Request, StageDecision};
     let _lifecycle = tokio::time::timeout_at(deadline, OWNER_LIFECYCLE_LOCK.lock()).await?;
     let desired_generation = load_owner_desired_state(&owner.key).await?.generation;
     let active = admit(owner, session, desired_generation).await?;
@@ -99,20 +99,49 @@ pub(super) async fn request_qualified_off(
     let (token, target) = collect_scoped_offer(&active, desired_generation, snapshot.core_pid).await?;
     ensure!(token == submitted_offer, "the offline TUN offer is stale");
     let manager = tokio::time::timeout_at(deadline, CORE_MANAGER.lock()).await?;
+    ensure!(
+        manager.has_qualified_off_offer(),
+        "the retained offer expired; retry through the ready controller"
+    );
     let mailbox = manager
         .qualified_off_sender()
         .context("the retained package is not qualified")?;
     drop(manager);
-    // Reserve before durable intent. A full/closed mailbox cannot write a marker.
-    let slot = tokio::time::timeout_at(deadline, mailbox.reserve()).await??;
-    stage_scoped_tun_off(&active, &target, ScopedPersistenceFault::None).await?;
     let (reply, outcome) = tokio::sync::oneshot::channel();
-    slot.send(Request {
-        target,
+    let (admitted, admission) = tokio::sync::oneshot::channel();
+    let (durable, staged) = tokio::sync::oneshot::channel();
+    tokio::time::timeout_at(
         deadline,
-        reply,
-    });
-    match tokio::time::timeout_at(deadline, outcome).await?? {
+        mailbox.send(Request {
+            target: target.clone(),
+            deadline,
+            reply,
+            admitted,
+            staged,
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!("qualified watcher ended before admission"))?;
+    // Only the owned watcher may admit. After that handshake it retains
+    // responsibility while persistence runs, even if IPC becomes ready.
+    tokio::time::timeout_at(deadline, admission).await??;
+    if let Err(error) = stage_scoped_tun_off(&active, &target, ScopedPersistenceFault::None).await {
+        if durable.send(StageDecision::WriteUncertain).is_ok()
+            && let Ok(Outcome::RouteWon(proof)) = outcome.await
+            && reconcile_authenticated_route_won(owner, session, &active, &proof, ScopedPersistenceFault::None)
+                .await
+                .is_ok()
+        {
+            return Ok(crate::ScopedOfflineTunOutcome::RetryWithReadyController);
+        }
+        return Err(error);
+    }
+    durable
+        .send(StageDecision::Durable)
+        .map_err(|_| anyhow::anyhow!("qualified watcher ended after durable staging"))?;
+    // The service-owned operation settles even if the desktop request
+    // timed out during disk I/O. The watchdog has its own bounded receipt window.
+    match outcome.await? {
         Outcome::Off(receipt) => {
             let current = require_active_session(owner, session)
                 .await
