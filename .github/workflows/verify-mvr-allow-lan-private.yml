@@ -27,10 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = ad7ceb71f678e7cb9b4cec1ddfc095649d14e65a
-          test "$(git rev-parse HEAD~2)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          test "$(git rev-parse HEAD^)" = 2368f983055d35692172852ac8faad0918d1edcf
+          test "$(git rev-parse HEAD~3)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
           expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
-          test "$(git diff --name-only HEAD~2 HEAD)" = "$expected"
+          test "$(git diff --name-only HEAD~3 HEAD)" = "$expected"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -49,7 +49,9 @@ jobs:
             build-essential clang cmake libclang-dev ninja-build pkg-config \
             binutils file patchelf libssl-dev libxdo-dev libxslt1.1 \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb xdotool dbus-daemon iproute2 util-linux curl openbox webkit2gtk-driver
+            xvfb xdotool dbus-daemon iproute2 util-linux curl openbox webkitgtk-webdriver
+          dpkg-query -W webkitgtk-webdriver
+          command -v WebKitWebDriver
       - uses: pnpm/action-setup@v6
         with:
           run_install: false
