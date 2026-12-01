@@ -1,5 +1,5 @@
-//! The offline OFF transaction is deliberately not routed until a concrete
-//! packaged-kernel cleanup verifier can prove the scoped runtime is gone.
+//! The offline OFF transaction is not routed. Only the exact retained
+//! child's positive pre-resource stop receipt can authorize a durable OFF.
 use crate::OwnerSessionProof;
 use crate::core::{
     auth::AuthenticatedOwner,
@@ -7,13 +7,12 @@ use crate::core::{
     desired::{ActiveOwnerState, load_owner_desired_state, persist_boot_inhibit},
     manager::{
         CORE_MANAGER, core_status_snapshot,
-        retained_stop::{ExpectedChild, LaunchIdentity},
+        retained_stop::{ExpectedChild, LaunchIdentity, ScopedReap},
     },
-    runtime::{CoreRuntimeRecord, read_core_runtime_record},
+    runtime::read_core_runtime_record,
     server::{OWNER_LIFECYCLE_LOCK, require_active_session},
 };
 use anyhow::{Context as _, Result, ensure};
-use std::future::Future;
 use tokio::time::Instant;
 
 async fn admit(
@@ -39,15 +38,13 @@ async fn admit(
 }
 
 /// Must be called as a service-owned task, not the cancellable request future.
-/// In the unregistered candidate, a typed cleanup check is mandatory so the
-/// caller cannot interpret a successful process reap as an applied OFF.
-#[expect(dead_code, reason = "not routed until exact kernel cleanup is proven")]
-pub(super) async fn inhibit_offline_owned_service<F: Future<Output = Result<()>>>(
+/// A blocked or crossed resource boundary is not an applied OFF.
+#[expect(dead_code, reason = "not routed until exact packaged flow is qualified")]
+pub(super) async fn inhibit_offline_owned_service(
     owner: &AuthenticatedOwner,
     proof: &OwnerSessionProof,
     expected_generation: u64,
     deadline: Instant,
-    verify_cleanup: impl FnOnce(CoreRuntimeRecord) -> F,
 ) -> Result<u64> {
     let initial = admit(owner, proof, expected_generation).await?;
     if let Some(ticket) = boot_restore::cancel_launch_for_intent(&initial, expected_generation) {
@@ -78,48 +75,119 @@ pub(super) async fn inhibit_offline_owned_service<F: Future<Output = Result<()>>
         pid: record.pid,
         process: record.identity.clone(),
     };
-    manager
+    let receipt = manager
         .reap_retained_for_intent(expected, deadline)
         .await
         .map_err(|error| anyhow::anyhow!("offline child reap was not confirmed: {error:?}"))?;
     drop(manager);
-    finish_after_cleanup(tokio::time::timeout_at(deadline, verify_cleanup(record)), async {
-        let current = admit(owner, proof, expected_generation).await?;
-        ensure!(current == active, "offline intent owner changed during cleanup");
-        Ok(persist_boot_inhibit(&current, expected_generation).await?.generation)
-    })
-    .await
+    commit_confirmed_inhibit(owner, proof, &active, expected_generation, receipt, deadline).await
 }
 
-/// Cleanup failure or expiry must leave the durable write unattempted.
-async fn finish_after_cleanup<T>(
-    cleanup: impl Future<Output = std::result::Result<Result<()>, tokio::time::error::Elapsed>>,
-    commit: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    cleanup.await.context("offline cleanup deadline expired")??;
-    commit.await
+/// Run while still holding the lifecycle permit. The scoped watchdog is the
+/// sole producer of the positive receipt, and storage performs its own CAS.
+async fn commit_confirmed_inhibit(
+    owner: &AuthenticatedOwner,
+    proof: &OwnerSessionProof,
+    active: &ActiveOwnerState,
+    expected_generation: u64,
+    receipt: ScopedReap,
+    deadline: Instant,
+) -> Result<u64> {
+    ensure!(
+        receipt == ScopedReap::PreResourceStopped,
+        "scoped core resources are not proven absent"
+    );
+    let current = admit(owner, proof, expected_generation).await?;
+    ensure!(&current == active, "offline intent owner changed during cleanup");
+    ensure!(
+        Instant::now() < deadline,
+        "offline intent acknowledgement deadline expired"
+    );
+    // Do not timeout an in-flight atomic write: it may have crossed rename
+    // while the parent-directory sync is still needed for a truthful receipt.
+    Ok(persist_boot_inhibit(&current, expected_generation).await?.generation)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use crate::core::desired::{
+        DesiredState, clear_active_owner, commit_active_owner_session, load_active_owner, persist_owner_core_started,
+    };
 
     #[tokio::test]
-    async fn cleanup_failure_never_commits_and_success_commits_once() -> Result<()> {
-        let writes = Cell::new(0);
-        let write = || async {
-            writes.set(writes.get() + 1);
-            Ok(8)
+    #[serial_test::serial]
+    async fn only_the_exact_confirmed_stop_commits_durable_off() -> Result<()> {
+        let _lifecycle = OWNER_LIFECYCLE_LOCK.lock().await;
+        let owner = AuthenticatedOwner {
+            key: "93241".into(),
+            identity: crate::OwnerIdentity::Unix { uid: 93_241, gid: 20 },
+            app_data_root: std::env::temp_dir(),
         };
-        let refusal = async { Ok(Err(anyhow::anyhow!("scoped cleanup not proven"))) };
-        assert!(finish_after_cleanup(refusal, write()).await.is_err());
-        assert_eq!(writes.get(), 0);
-        let expiry = tokio::time::timeout_at(Instant::now(), std::future::pending::<Result<()>>());
-        assert!(finish_after_cleanup(expiry, write()).await.is_err());
-        assert_eq!(writes.get(), 0);
-        assert_eq!(finish_after_cleanup(async { Ok(Ok(())) }, write()).await?, 8);
-        assert_eq!(writes.get(), 1);
+        let token = "7a".repeat(32);
+        let active = commit_active_owner_session(&owner, &token).await?;
+        let proof = OwnerSessionProof {
+            generation: active.generation,
+            token,
+        };
+        let initial = persist_owner_core_started(&owner, &crate::ClashConfig::default()).await?;
+        let newest = persist_owner_core_started(&owner, &crate::ClashConfig::default()).await?;
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        let state_path = crate::service_paths()?.for_owner_key(&owner.key).desired_state_path();
+        let unchanged = std::fs::read(&state_path)?;
+
+        assert!(
+            commit_confirmed_inhibit(
+                &owner,
+                &proof,
+                &active,
+                initial.generation,
+                ScopedReap::PreResourceStopped,
+                deadline
+            )
+            .await
+            .is_err()
+        );
+        for insufficient in [ScopedReap::Reaped, ScopedReap::AlreadyReaped] {
+            assert!(
+                commit_confirmed_inhibit(&owner, &proof, &active, newest.generation, insufficient, deadline)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            commit_confirmed_inhibit(
+                &owner,
+                &proof,
+                &active,
+                newest.generation,
+                ScopedReap::PreResourceStopped,
+                Instant::now()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(unchanged, std::fs::read(&state_path)?);
+        assert_eq!(
+            load_owner_desired_state(&owner.key).await?.generation,
+            newest.generation
+        );
+
+        let written = commit_confirmed_inhibit(
+            &owner,
+            &proof,
+            &active,
+            newest.generation,
+            ScopedReap::PreResourceStopped,
+            deadline,
+        )
+        .await?;
+        let durable: DesiredState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+        assert_eq!(written, newest.generation + 1);
+        assert_eq!(durable.generation, written);
+        assert!(!durable.core_should_be_running);
+        assert_eq!(load_active_owner().await?, Some(active));
+        clear_active_owner().await?;
         Ok(())
     }
 }
