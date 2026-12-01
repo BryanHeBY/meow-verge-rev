@@ -20,6 +20,7 @@ pub(in crate::core) struct ExpectedChild {
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::core) enum ScopedReap {
     Reaped,
+    PreResourceStopped,
     AlreadyReaped,
 }
 
