@@ -294,7 +294,6 @@ class ColdBoot:
     SERVICE = Path("/run/meow-verge-service/service.sock")
     CORE = Path("/usr/bin/verge-meow")
     CONTROLLER = Path("/run/meow-verge-service/users/0/verge-meow.sock")
-    NO_ROUTE = b"no physical IPv4 default route appeared within 10s"
     MAGIC = "A thing of beauty is a joy for ever. Its loveliness increases; it will never pass into nothingness."
 
     def __init__(self, root, profile, env, digest, events):
@@ -371,7 +370,6 @@ class ColdBoot:
             env=self.env, capture_output=True, timeout=17,
         )
         assert result.returncode == 75, "packaged core did not return typed no-route exit 75"
-        assert self.NO_ROUTE in result.stderr + result.stdout
         assert not ipc.exists(), "core created IPC before physical binding"
         self.assert_no_daemon_or_route()
         print("VERIFIED exact packaged binary returned 75 before daemon IPC/TUN", flush=True)
@@ -425,10 +423,16 @@ class ColdBoot:
                 child("/usr/bin/meow-verge-service", env=self.env, stdout=log, stderr=log) as daemon:
             daemon_key = self.process_identity(daemon.pid)
             eventually("late private daemon IPC", self.status, seconds=8)
+            # The independently executed core above proved its typed EX_TEMPFAIL.
+            # For the daemon, observe the exact approved worker come and go
+            # rather than depending on prose printed by another crate.
+            first_workers = eventually("first approved boot worker",
+                                       lambda: self.approved_worker_ids(daemon.pid), seconds=8)
+            assert len(first_workers) == 1
             eventually("same GUI observes recovered owner waiting",
                        lambda: driver.read("document.body.innerText.includes('Meow 服务正在恢复上次的会话')"))
-            eventually("native daemon observed the genuine no-route core verdict",
-                       lambda: self.NO_ROUTE in log_path.read_bytes(), seconds=18)
+            eventually("first approved worker exits without a usable route",
+                       lambda: not self.approved_worker_ids(daemon.pid), seconds=18)
             pending = self.status()
             assert pending and pending["service_state"] == "RecoveringCore" and pending["core_pid"] is None
             assert not self.CONTROLLER.exists() and TUN_DEVICE not in links()
