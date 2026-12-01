@@ -1,0 +1,106 @@
+name: Exact isolated MVR offline TUN interop
+'on':
+  push:
+    branches: [validation/linux-offline-interop-b477b0d1]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: b477b0d157d0ec7da0edbaa9341c1b82ae693fff
+          path: mvr
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: BryanHeBY/meow-rs
+          ref: 194ef343d8bbb47aa8b1c8c3a3d484952c226c3e
+          path: meow
+          persist-credentials: false
+      - name: Install pinned toolchains and native dependencies
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y build-essential clang libclang-dev cmake pkg-config iproute2
+          rustup toolchain install 1.98.1 1.100.0 --profile minimal
+      - name: Build exact core and obtain exact service test executable
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          test "$(git -C mvr rev-parse HEAD)" = b477b0d157d0ec7da0edbaa9341c1b82ae693fff
+          test "$(git -C meow rev-parse HEAD)" = 194ef343d8bbb47aa8b1c8c3a3d484952c226c3e
+          (cd meow && cargo +1.98.1 build --locked -p meow-app --bin meow)
+          (cd mvr/vendor/meow-verge-service-ipc && cargo +1.100.0 test --locked --features standalone,test --lib --no-run --message-format=json) > "$RUNNER_TEMP/service-build.jsonl"
+          mapfile -t tests < <(jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "clash_verge_service_ipc" and .executable != null) | .executable' "$RUNNER_TEMP/service-build.jsonl")
+          [[ ${#tests[@]} == 1 && -x "${tests[0]}" ]]
+          printf '%s\n' "${tests[0]}" > "$RUNNER_TEMP/service-test.path"
+      - name: Exercise exact owned child and durable state in two private namespaces
+        timeout-minutes: 2
+        run: |
+          if [ ! -c /dev/net/tun ]; then sudo -n modprobe tun; fi
+          cat > "$RUNNER_TEMP/verify-mvr-offline-interop.sh" <<'MVR_FIXTURE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS-} == true && ${RUNNER_ENVIRONMENT-} == github-hosted ]]
+          [[ $# == 3 ]]
+          core_source=$(realpath -e "$1")
+          core=$(realpath -e "$2")
+          service_test=$(realpath -e "$3")
+          test "$(git -C "$core_source" rev-parse HEAD)" = 194ef343d8bbb47aa8b1c8c3a3d484952c226c3e
+          git -C "$core_source" diff --quiet HEAD
+          test -x "$core"
+          test -x "$service_test"
+          test -c /dev/net/tun
+          outer=$(stat -Lc %i /proc/self/ns/net)
+          sha256sum "$core" "$service_test"
+          mount_outer=$(stat -Lc %i /proc/self/ns/mnt)
+          sudo -n unshare --mount --net bash -se -- "$outer" "$core" "$service_test" "$mount_outer" <<'NS'
+          set -euo pipefail
+          test "$(stat -Lc %i /proc/self/ns/net)" != "$1"
+          test "$(stat -Lc %i /proc/self/ns/mnt)" != "$4"
+          mount --make-rprivate /
+          test "$(findmnt -nro PROPAGATION -T /)" = private
+          export MVR_SCOPED_TUN_OUTER_NETNS=$1 MVR_SCOPED_TUN_NATIVE_CORE=$2
+          export MVR_SCOPED_TUN_WORK
+          MVR_SCOPED_TUN_WORK=$(mktemp -d /tmp/mvr-native-scoped.XXXXXXXX)
+          trap 'rm -rf -- "$MVR_SCOPED_TUN_WORK"' EXIT
+          export TMPDIR="$MVR_SCOPED_TUN_WORK"
+          resolver_target=$(realpath -e -- /etc/resolv.conf)
+          test -f "$resolver_target"
+          resolver_fixture="$TMPDIR/fixture-resolv.conf"
+          printf 'nameserver 127.0.0.1\n' > "$resolver_fixture"
+          mount --bind -- "$resolver_fixture" "$resolver_target"
+          mount -o remount,bind,ro -- "$resolver_target"
+          test "$resolver_fixture" -ef /etc/resolv.conf
+          findmnt --mountpoint "$resolver_target" -nro VFS-OPTIONS | grep -Eq '(^|,)ro(,|$)'
+          ip link set lo up
+          ip link add uplink type veth peer name peer
+          ip link set dev uplink addrgenmode none
+          ip link set dev peer addrgenmode none
+          ip address add 192.0.2.2/24 dev uplink
+          ip link set uplink up
+          ip link set peer up
+          snapshot() {
+            ip -4 route show table all
+            ip -6 route show table all
+            ip -4 rule show
+            ip -6 rule show
+            ip -o link show
+            stat -c '%F %i' /etc/resolv.conf
+            sha256sum /etc/resolv.conf
+            findmnt --mountpoint "$resolver_target" -nro VFS-OPTIONS
+          }
+          test -z "$(ip -4 route show default)"
+          test -z "$(ip -6 route show default)"
+          snapshot > "$TMPDIR/network.before"
+          "$3" --exact core::desired::owner_tests::native_scoped_tun_off_owned_child_and_durable_state --ignored --nocapture | tee "$TMPDIR/test.out"
+          grep -Eq '^test result: ok\. 1 passed;' "$TMPDIR/test.out"
+          snapshot > "$TMPDIR/network.after"
+          diff -u "$TMPDIR/network.before" "$TMPDIR/network.after"
+          echo 'Exact core and service: typed receipt, durable OFF, no network state change'
+          NS
+          MVR_FIXTURE
+          bash "$RUNNER_TEMP/verify-mvr-offline-interop.sh" meow meow/target/debug/meow "$(cat "$RUNNER_TEMP/service-test.path")"
