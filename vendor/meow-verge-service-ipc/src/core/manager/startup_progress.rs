@@ -115,7 +115,7 @@ pub(in crate::core) mod tun_cancel_candidate {
         }
     }
 
-    pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Receiver, pipe::Sender)> {
+    pub(in crate::core::manager) fn attach(command: &mut Command) -> io::Result<(pipe::Receiver, pipe::Sender)> {
         let (writer, reader) = pipe::pipe()?;
         let fd = reader.as_raw_fd();
         if fd < 3 {
@@ -214,13 +214,14 @@ async fn expect_frame(reader: &mut (impl AsyncRead + Unpin), expected: &[u8]) ->
     ))
 }
 
+#[cfg(test)]
 pub(super) async fn bootstrap_deadline(reader: impl AsyncRead + Unpin, budget: Duration) -> io::Result<Instant> {
     bootstrap_deadline_for_launch(reader, budget, false).await
 }
 
 /// Taking the optional frame is not an admission grant. Only an attested
 /// launch that owns a dedicated cancel pipe can allow this wire extension.
-async fn bootstrap_deadline_for_launch(
+pub(super) async fn bootstrap_deadline_for_launch(
     mut reader: impl AsyncRead + Unpin,
     budget: Duration,
     allow_scoped_offer: bool,

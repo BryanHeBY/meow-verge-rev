@@ -70,7 +70,6 @@ impl HeldCore {
     /// Package build provenance is independent of a client-provided hash.
     /// Until a native-qualified package stamps its digest, do not pass the
     /// optional private descriptor. Matching versions or pathnames are not evidence.
-    #[allow(dead_code, reason = "held launch gate awaits watchdog transport wiring")]
     pub(super) fn qualifies_scoped_tun_off(&self) -> bool {
         self.matches_scoped_package_digest(option_env!("MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256"))
     }

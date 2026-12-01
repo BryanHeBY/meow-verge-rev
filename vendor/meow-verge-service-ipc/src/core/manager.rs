@@ -88,6 +88,8 @@ pub struct ChildGuard {
     readers: Vec<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     startup_progress: Option<startup_progress::TrackedProgress>,
+    #[cfg(target_os = "linux")]
+    scoped_tun_cancel: Option<tokio::net::unix::pipe::Sender>,
 }
 
 #[derive(Debug)]
@@ -117,6 +119,8 @@ impl ChildGuard {
     async fn await_ipc(&mut self, path: String, owner: OwnerIdentity, readiness: StartupReadiness) -> Result<()> {
         #[cfg(target_os = "linux")]
         let progress = self.startup_progress.as_mut();
+        #[cfg(target_os = "linux")]
+        let allow_offer = self.scoped_tun_cancel.is_some();
         let child = self
             .child
             .as_mut()
@@ -127,7 +131,10 @@ impl ChildGuard {
             let deadline = match progress {
                 Some(reader) => {
                     debug_assert_eq!(readiness, StartupReadiness::RetainedBoot);
-                    Some(startup_progress::bootstrap_deadline(reader, CORE_IPC_READY_TIMEOUT).await?)
+                    Some(
+                        startup_progress::bootstrap_deadline_for_launch(reader, CORE_IPC_READY_TIMEOUT, allow_offer)
+                            .await?,
+                    )
                 }
                 None if readiness == StartupReadiness::Bounded => readiness.ipc_deadline(),
                 None => anyhow::bail!("retained boot child has no startup progress pipe"),
@@ -816,6 +823,8 @@ impl CoreManager {
                 let transition = readiness.await;
                 match transition {
                     PendingIpc::Ready(Ok(())) => {
+                        #[cfg(target_os = "linux")]
+                        drop(pending.scoped_tun_cancel.take());
                         shared_status.write().pending_boot_ipc = false;
                         set_core_lifecycle_state(ServiceLifecycleState::Running);
                         child_guard = Some(pending);
@@ -1087,6 +1096,44 @@ async fn cleanup_owned_core_socket(target: &std::path::Path) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn scope_cancel_pipe(
+    command: &mut Command,
+    startup: StartupReadiness,
+    qualified_held_core: bool,
+) -> std::io::Result<(
+    Option<tokio::net::unix::pipe::Receiver>,
+    Option<tokio::net::unix::pipe::Sender>,
+)> {
+    if startup == StartupReadiness::RetainedBoot && qualified_held_core {
+        let (reader, writer) = startup_progress::tun_cancel_candidate::attach(command)?;
+        Ok((Some(reader), Some(writer)))
+    } else {
+        Ok((None, None))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn scoped_cancel_pipe_requires_retained_start_and_qualified_held_core() -> std::io::Result<()> {
+    for (mode, qualified, attached) in [
+        (StartupReadiness::Bounded, false, false),
+        (StartupReadiness::Bounded, true, false),
+        (StartupReadiness::RetainedBoot, false, false),
+        (StartupReadiness::RetainedBoot, true, true),
+    ] {
+        let mut command = Command::new("never-spawn");
+        let (reader, writer) = scope_cancel_pipe(&mut command, mode, qualified)?;
+        assert_eq!(reader.is_some(), attached);
+        assert_eq!(writer.is_some(), attached);
+        assert_eq!(
+            command.as_std().get_args().any(|arg| arg == "--startup-cancel-fd"),
+            attached
+        );
+    }
+    Ok(())
+}
+
 async fn run_with_logging(
     config: &crate::CoreConfig,
     args: &[String],
@@ -1132,6 +1179,14 @@ async fn run_with_logging(
     } else {
         (None, None)
     };
+    // The approved ELF is still held; the package's independent protocol
+    // qualification must match it before a cancel descriptor can cross exec.
+    #[cfg(target_os = "linux")]
+    let (cancel_reader, cancel_writer) = scope_cancel_pipe(
+        &mut command,
+        startup,
+        prepared.as_ref().is_some_and(HeldCore::qualifies_scoped_tun_off),
+    )?;
     #[cfg(not(target_os = "linux"))]
     let _ = startup;
 
@@ -1163,12 +1218,14 @@ async fn run_with_logging(
     };
 
     #[cfg(target_os = "linux")]
-    drop(progress_writer);
+    drop((progress_writer, cancel_reader));
     let mut child_guard = ChildGuard {
         child: Some(child),
         readers: Vec::new(),
         #[cfg(target_os = "linux")]
         startup_progress: progress_reader.map(startup_progress::TrackedProgress::new),
+        #[cfg(target_os = "linux")]
+        scoped_tun_cancel: cancel_writer,
     };
     #[cfg(target_os = "linux")]
     if let Some(held) = prepared.as_ref() {
@@ -1607,6 +1664,8 @@ while read -r input; do :; done"#,
             readers: Vec::new(),
             #[cfg(target_os = "linux")]
             startup_progress: None,
+            #[cfg(target_os = "linux")]
+            scoped_tun_cancel: None,
         };
 
         assert_eq!(
@@ -1666,6 +1725,7 @@ while read -r input; do :; done"#,
             #[cfg(target_os = "linux")]
             startup_progress: (startup == StartupReadiness::RetainedBoot)
                 .then(|| startup_progress::TrackedProgress::new(progress_receiver)),
+            scoped_tun_cancel: None,
         };
         let directory = std::env::temp_dir().join(format!("proxy-core-stop-{}", std::process::id()));
         let config = ClashConfig {
@@ -1738,6 +1798,7 @@ while read -r input; do :; done"#,
             child: Some(child),
             readers: Vec::new(),
             startup_progress: Some(startup_progress::TrackedProgress::new(progress_receiver)),
+            scoped_tun_cancel: None,
         };
         let launch = |desired_generation| LaunchIdentity {
             owner_key: "isolated-fixture".into(),
