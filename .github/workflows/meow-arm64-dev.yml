@@ -41,6 +41,10 @@ on:
         description: Run the isolated native GUI/service TUN and IPv4 cold-boot regressions
         type: boolean
         default: false
+      native_recovered_reattach:
+        description: Prove the retained Linux core is controlled without restarting only by its original app proof
+        type: boolean
+        default: false
       native_rpm_smoke:
         description: Verify an unsigned ARM64 RPM without affecting Debian or Arch artifacts
         type: boolean
@@ -105,7 +109,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_recovered_reattach || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
         run: sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver
 
       - name: Require a private network namespace and TUN device
@@ -256,7 +260,9 @@ jobs:
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
       - name: Verify packaged IPv4 TUN cold boot and GUI off/on/off
-        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_recovered_reattach || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        env:
+          MVR_TEST_RECOVERED_REATTACH: ${{ inputs.native_recovered_reattach && '1' || '0' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -277,13 +283,18 @@ jobs:
           core_digest=${core_digest%% *}
           [[ "$core_digest" =~ ^[a-f0-9]{64}$ ]]
           receipt=arm64-dev-artifact/NATIVE_COLD_BOOT_RECEIPT
-          sudo bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
+          sudo env MVR_TEST_RECOVERED_REATTACH="$MVR_TEST_RECOVERED_REATTACH" \
+            bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
             | tee "$receipt"
           grep -Fx 'VERIFIED exact packaged binary returned 75 before daemon IPC/TUN' "$receipt"
           grep -Fx 'VERIFIED native TUN row visible and disabled before daemon IPC and physical route' "$receipt"
           grep -Fx 'VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204' "$receipt"
           grep -Fx 'VERIFIED one approved pending PID survives both old startup deadlines' "$receipt"
           grep -Fx 'VERIFIED same core PID forwards IPv4 after uplink loss and return' "$receipt"
+          if [[ "$MVR_TEST_RECOVERED_REATTACH" == 1 ]]; then
+            grep -Fx 'VERIFIED original owner proof reattached GUI without a new owner generation or core' "$receipt"
+            grep -Fx 'VERIFIED reattached GUI can make an authorized TUN change' "$receipt"
+          fi
           printf 'verified_core_sha256=%s tun_traffic=ipv4\n' "$core_digest" >> "$receipt"
           sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
 
