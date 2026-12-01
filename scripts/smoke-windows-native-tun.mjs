@@ -14,6 +14,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const DEST = '192.0.2.42' // RFC 5737 fixture; never connected without owned route proof.
 const FIXTURE_PREFIX = DEST + '/32'
 const DEVICE = 'MvrCiTun'
+const FIXTURE_MIXED_PORT = 17890
 const CONTROL_PLANE_PREFIXES = [
   '0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1',
 ]
@@ -58,7 +59,7 @@ async function capture() {
       $_.InterfaceIndex -in $index -and $_.DestinationPrefix -in @(${CONTROL_PLANE_PREFIXES.map((prefix) => "'" + prefix + "'").join(',')})
     });
     $core = @(Get-CimInstance Win32_Process -Filter "Name='verge-meow.exe'" |
-      ForEach-Object { @{owner = $_.ParentProcessId; path = $_.ExecutablePath} });
+      ForEach-Object { @{pid = $_.ProcessId; owner = $_.ParentProcessId; path = $_.ExecutablePath} });
     @{ servicePid = $(if ($service) { $service.ProcessId } else { 0 });
        serviceExists = [bool]$service; tun = $index; controlPlane = $controlPlane;
        fixture = $fixture; tunCatchAll = $tunCatchAll.Count; core = $core } |
@@ -142,9 +143,9 @@ async function listen(server) {
 export function isolatedFixtureConfig(peer) {
   const tun = { device: DEVICE, stack: 'system', 'auto-route': false, 'dns-hijack': [] }
   return {
-    gui: { mode: 'rule', ipv6: false, 'x-mvr-allow-lan-policy-v1': true, tun },
+    gui: { mode: 'rule', ipv6: false, 'mixed-port': FIXTURE_MIXED_PORT, 'x-mvr-allow-lan-policy-v1': true, tun },
     profile: {
-      mode: 'rule', 'log-level': 'warning',
+      mode: 'rule', 'log-level': 'warning', 'mixed-port': FIXTURE_MIXED_PORT,
       proxies: [{ name: 'CI-local-proxy', type: 'http', server: '127.0.0.1', port: peer }],
       'proxy-groups': [{ name: 'CI-fixture', type: 'select', proxies: ['CI-local-proxy'] }],
       rules: [`IP-CIDR,${FIXTURE_PREFIX},CI-fixture,no-resolve`, 'MATCH,DIRECT'],
@@ -167,6 +168,22 @@ async function writeFixture(dataRoot, peer) {
   // markerless pre-existing settings file correctly migrates as explicit Off.
   await writeFile(join(dataRoot, 'config.yaml'), JSON.stringify(gui))
   await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify(profile))
+}
+
+async function mixedListenerOwners() {
+  return JSON.parse(await ps(`
+    $rows = @(Get-NetTCPConnection -State Listen -LocalPort ${FIXTURE_MIXED_PORT} -ErrorAction SilentlyContinue |
+      ForEach-Object { @{ address = $_.LocalAddress; pid = $_.OwningProcess } });
+    ConvertTo-Json -InputObject $rows -Compress
+  `))
+}
+
+export function assertLoopbackOnlyFixtureListener(rows, corePid) {
+  assert.ok(Number.isSafeInteger(corePid) && corePid > 0, 'a proven service core PID is required')
+  assert.ok(rows.length > 0, 'the test-owned mixed port must actually be listening')
+  assert.ok(rows.every(({ pid, address }) =>
+    pid === corePid && ['127.0.0.1', '::1'].includes(address)),
+  'the test-owned mixed port must belong to the proven core and listen on loopback only')
 }
 
 export function createFixturePeer() {
@@ -237,6 +254,7 @@ async function main() {
   assert.equal(baseline.serviceExists, false)
   assert.equal(baseline.tun.length + baseline.core.length, 0)
   assertFixtureRouteIsolation(baseline, baseline)
+  assert.deepEqual(await mixedListenerOwners(), [], 'fixture mixed port must start unused')
   console.log('VERIFIED clean baseline and physical default/split route sentinel')
   const installDir = join(process.env.ProgramFiles, 'Meow Verge Rev')
   const dataDir = join(process.env.APPDATA, 'io.github.bryanheby.meow-verge-rev')
@@ -334,6 +352,13 @@ async function main() {
       'local synthetic peer observed CONNECT authority and tunneled origin-form request')
     console.log('VERIFIED synthetic CONNECT and origin-form request counts', JSON.stringify(receipts))
     console.log('VERIFIED Windows TCP through the test-owned host route received local HTTP 204')
+    const lanState = await capture()
+    assertFixtureRouteIsolation(baseline, lanState, owned)
+    const lanCores = lanState.core.filter(({ owner }) => owner === lanState.servicePid)
+    assert.equal(lanCores.length, 1, 'one service-owned core proves the active mixed listener')
+    assert.equal(await digest(lanCores[0].path), packagedDigest)
+    assertLoopbackOnlyFixtureListener(await mixedListenerOwners(), lanCores[0].pid)
+    console.log('VERIFIED active packaged core listens on the test-owned mixed port only on loopback')
     // Preserve the original Home TUN flow. Visit Settings only after traffic is proved.
     const { stdout: brandingOutput } = await run('powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Sta', '-File',

@@ -26,6 +26,11 @@ function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
   if ($actual -ne $Expected) { throw 'Installed MVR does not match the packaged binary under test' }
   $actual
 }
+function Test-NearAllowLanCaption($ComboRect, $X, $Y, $Width, $Height) {
+  $Width -gt 0 -and $Height -gt 0 -and
+    $Y -ge ($ComboRect.Top - 4) -and $Y -le ($ComboRect.Bottom + 90) -and
+    ($X + $Width) -ge ($ComboRect.Left - 42) -and $X -le ($ComboRect.Right + 42)
+}
 if ($SelfTest) {
   if (!(Test-BrandPalette 256 44 129 0 2) -or (Test-BrandPalette 256 54 56 73 0) -or
       (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
@@ -37,6 +42,13 @@ if ($SelfTest) {
       (Test-FollowProfileAndOff $false $true 'Off' 'Effective: off') -or
       (Test-FollowProfileAndOff $false $true 'Follow profile' 'Effective: on')) {
     throw 'Only loaded Follow profile with effective Off qualifies, not explicit Off or effective On'
+  }
+  $box = @{ Top = 200; Bottom = 220; Left = 350; Right = 480 }
+  if (!(Test-NearAllowLanCaption $box 385 228 90 14) -or
+      (Test-NearAllowLanCaption $box 385 360 90 14) -or
+      (Test-NearAllowLanCaption $box 700 228 90 14) -or
+      (Test-NearAllowLanCaption $box 385 228 0 14)) {
+    throw 'Caption matching must reject distant and offscreen text rectangles'
   }
   $hashFixture = [IO.Path]::GetTempFileName()
   try {
@@ -211,19 +223,46 @@ function Read-SelectedPolicy([System.Windows.Automation.AutomationElement]$Combo
   }
 }
 function Read-EffectiveStatus([System.Windows.Automation.AutomationElement]$Combo) {
-  $scope = $Combo
-  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-  for ($depth = 0; $depth -lt 6; $depth++) {
-    $scope = $walker.GetParent($scope)
-    if (!$scope -or [System.Windows.Automation.Automation]::Compare($scope, $root)) { return }
-    $status = @(
-      foreach ($label in @('Effective: off', 'Effective: on', 'Effective state unavailable')) {
-        Get-Named $scope $label | Where-Object { !$_.Current.IsOffscreen }
+  $labels = @('Effective: off', 'Effective: on', 'Effective state unavailable')
+  $comboRect = $Combo.Current.BoundingRectangle
+  # WebView2 may flatten an unlabelled layout Stack. Use same-window geometry
+  # rather than assuming the rendered caption is an accessibility sibling.
+  $viaName = @(@(
+    foreach ($label in $labels) {
+      foreach ($element in @(Get-Named $root $label)) {
+        $rect = $element.Current.BoundingRectangle
+        if (!$element.Current.IsOffscreen -and
+            (Test-NearAllowLanCaption $comboRect $rect.X $rect.Y $rect.Width $rect.Height)) { $label }
       }
-    )
-    if ($status.Count -gt 1) { throw 'Ambiguous Allow LAN effective status near its policy control' }
-    if ($status.Count -eq 1) { return $status[0].Current.Name }
-  }
+    }
+  ) | Sort-Object -Unique)
+  if ($viaName.Count -gt 1) { throw 'Conflicting rendered Allow LAN status near the control' }
+  if ($viaName.Count -eq 1) { return $viaName }
+  $documents = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Document))
+  $viaText = @(@(
+    foreach ($document in $documents) {
+      if ($document.Current.IsOffscreen) { continue }
+      $text = $null
+      if (!$document.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$text)) { continue }
+      foreach ($visible in $text.GetVisibleRanges()) {
+        foreach ($label in $labels) {
+          $match = $visible.FindText($label, $false, $false)
+          if (!$match) { continue }
+          foreach ($rect in $match.GetBoundingRectangles()) {
+            if (Test-NearAllowLanCaption $comboRect $rect.X $rect.Y $rect.Width $rect.Height) {
+              $label
+              break
+            }
+          }
+        }
+      }
+    }
+  ) | Sort-Object -Unique)
+  if ($viaText.Count -gt 1) { throw 'Conflicting visible document text for Allow LAN effective state' }
+  if ($viaText.Count -eq 1) { return $viaText }
 }
 function Describe-AllowLan {
   $matches = @(Get-AllowLanCombo)

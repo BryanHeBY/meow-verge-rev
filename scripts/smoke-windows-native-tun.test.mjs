@@ -5,6 +5,7 @@ import { createConnection } from 'node:net'
 
 import {
   assertFixtureRouteIsolation,
+  assertLoopbackOnlyFixtureListener,
   createFixturePeer,
   isolatedFixtureConfig,
 } from './smoke-windows-native-tun.mjs'
@@ -34,6 +35,16 @@ test('the fresh-profile fixture expects inheritance and cannot request LAN expos
   assert.equal(gui['x-mvr-allow-lan-policy-v1'], true)
   assert.equal(Object.hasOwn(gui, 'allow-lan'), false)
   assert.equal(Object.hasOwn(profile, 'allow-lan'), false)
+})
+
+test('socket evidence requires the live exact owner and loopback, not absence or wildcard', () => {
+  const listener = { pid: 83, address: '127.0.0.1' }
+  assert.doesNotThrow(() => assertLoopbackOnlyFixtureListener([listener], 83))
+  assert.throws(() => assertLoopbackOnlyFixtureListener([], 83), /actually be listening/)
+  assert.throws(() => assertLoopbackOnlyFixtureListener([listener], 84), /proven core/)
+  for (const address of ['0.0.0.0', '::', '10.0.0.2']) {
+    assert.throws(() => assertLoopbackOnlyFixtureListener([{ ...listener, address }], 83), /loopback only/)
+  }
 })
 
 test('only the exact fixture route to the verified adapter is accepted during traffic', () => {
