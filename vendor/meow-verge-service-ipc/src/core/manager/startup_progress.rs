@@ -8,6 +8,71 @@ use tokio::{
     time::Instant,
 };
 
+/// Startup and shutdown consume the same anonymous pipe. Capture reads
+/// synchronously with polling so cancellation cannot lose already-read bytes.
+pub(super) struct TrackedProgress {
+    reader: pipe::Receiver,
+    prefix: Vec<u8>,
+    overflow: bool,
+}
+
+impl TrackedProgress {
+    pub(super) fn new(reader: pipe::Receiver) -> Self {
+        Self {
+            reader,
+            prefix: Vec::with_capacity(24),
+            overflow: false,
+        }
+    }
+
+    pub(super) async fn prove_stopped_before_resources(
+        &mut self,
+        exit: std::process::ExitStatus,
+        deadline: Instant,
+    ) -> bool {
+        if !exit.success() {
+            return false;
+        }
+        // A read cap also avoids accepting an endless or inherited writer.
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                if self.overflow || !b"waiting\n".starts_with(&self.prefix) {
+                    return false;
+                }
+                match self.read_u8().await {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return self.prefix == b"waiting\n",
+                    Err(_) => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
+impl AsyncRead for TrackedProgress {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        dst: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let before = dst.filled().len();
+        match std::pin::Pin::new(&mut self.reader).poll_read(cx, dst) {
+            std::task::Poll::Ready(Ok(())) => {
+                let read = &dst.filled()[before..];
+                if self.prefix.len().saturating_add(read.len()) <= 24 {
+                    self.prefix.extend_from_slice(read);
+                } else {
+                    self.overflow = true;
+                }
+                std::task::Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
 pub(super) fn attach(command: &mut Command) -> io::Result<(pipe::Sender, pipe::Receiver)> {
     let (writer, reader) = pipe::pipe()?;
     let fd = writer.as_raw_fd();
@@ -108,6 +173,97 @@ mod tests {
     use super::{Duration, Instant, bootstrap_deadline};
     use std::io::ErrorKind;
     use tokio::io::{AsyncWriteExt as _, duplex};
+
+    #[test]
+    fn supervised_progress_fixture_child() {
+        use std::{io::Write as _, os::fd::FromRawFd as _};
+        let Ok(mode) = std::env::var("MVR_TEST_STARTUP_PROGRESS_CHILD") else {
+            return;
+        };
+        if mode == "descendant" {
+            // Bounded even after its direct supervisor exits.
+            std::thread::sleep(Duration::from_millis(600));
+            return;
+        }
+        let fd: i32 = std::env::var("MVR_TEST_STARTUP_PROGRESS_FD").unwrap().parse().unwrap();
+        // The parent fixture reserved and transferred this exact FD.
+        let mut pipe_writer = unsafe { std::fs::File::from_raw_fd(fd) };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut termination = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+            if mode == "inherited" {
+                let mut descendant = tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "core::manager::startup_progress::tests::supervised_progress_fixture_child",
+                    ])
+                    .env("MVR_TEST_STARTUP_PROGRESS_CHILD", "descendant")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                tokio::spawn(async move {
+                    let _ = descendant.wait().await;
+                });
+            }
+            pipe_writer.write_all(b"waiting\n").unwrap();
+            termination.recv().await.unwrap();
+            if mode == "race" {
+                pipe_writer.write_all(b"bootstrapping\n").unwrap();
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn cancelled_supervised_child_keeps_its_original_pipe_and_exit() -> anyhow::Result<()> {
+        use std::os::fd::AsRawFd as _;
+        use tokio::{net::unix::pipe, process::Command};
+        for (mode, expected) in [("clean", true), ("race", false), ("inherited", false)] {
+            let (writer, reader) = pipe::pipe()?;
+            let fd = writer.as_raw_fd();
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .args([
+                    "--exact",
+                    "core::manager::startup_progress::tests::supervised_progress_fixture_child",
+                ])
+                .env("MVR_TEST_STARTUP_PROGRESS_CHILD", mode)
+                .env("MVR_TEST_STARTUP_PROGRESS_FD", fd.to_string())
+                .kill_on_drop(true)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            // SAFETY: clear CLOEXEC only in this fixture fork, on the one writer.
+            unsafe {
+                command.pre_exec(move || {
+                    if platform_lib::fcntl(fd, platform_lib::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                })
+            };
+            let mut child = command.spawn()?;
+            drop(writer);
+            let mut trace = super::TrackedProgress::new(reader);
+            tokio::time::timeout(Duration::from_secs(2), super::expect_frame(&mut trace, b"waiting\n")).await??;
+            // The readiness phase already consumed the first line. A route
+            // can now arrive just before the held child processes SIGTERM.
+            let exit = super::super::stop_child(&mut child, Duration::from_secs(2)).await?;
+            assert!(
+                exit.success(),
+                "fixture mode {mode} did not exit through its TERM handler"
+            );
+            let deadline = Instant::now() + Duration::from_millis(100);
+            assert_eq!(
+                trace.prove_stopped_before_resources(exit, deadline).await,
+                expected,
+                "{mode}"
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stopped_waiting_needs_complete_exact_progress_and_a_successful_wait() {

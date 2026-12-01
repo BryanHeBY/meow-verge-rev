@@ -87,7 +87,7 @@ pub struct ChildGuard {
     child: Option<Child>,
     readers: Vec<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
-    startup_progress: Option<tokio::net::unix::pipe::Receiver>,
+    startup_progress: Option<startup_progress::TrackedProgress>,
 }
 
 #[derive(Debug)]
@@ -116,8 +116,11 @@ impl ChildGuard {
 
     async fn await_ipc(&mut self, path: String, owner: OwnerIdentity, readiness: StartupReadiness) -> Result<()> {
         #[cfg(target_os = "linux")]
-        let progress = self.startup_progress.take();
-        let child = self.inner().context("core process is unavailable during startup")?;
+        let progress = self.startup_progress.as_mut();
+        let child = self
+            .child
+            .as_mut()
+            .context("core process is unavailable during startup")?;
         let pid = child.id();
         let secure = async {
             #[cfg(target_os = "linux")]
@@ -158,10 +161,14 @@ impl ChildGuard {
 
     /// Stops the core and drains its output; a zero `grace` kills at once.
     async fn terminate(&mut self, grace: Duration) -> Result<()> {
+        self.terminate_with_status(grace).await.map(|_| ())
+    }
+
+    async fn terminate_with_status(&mut self, grace: Duration) -> Result<Option<std::process::ExitStatus>> {
         let Some(child) = self.child.as_mut() else {
             self.drain_output().await;
             info!("No running core process found");
-            return Ok(());
+            return Ok(None);
         };
         let child_id = child.id();
         let result = stop_child(child, grace)
@@ -172,11 +179,11 @@ impl ChildGuard {
                 reader.abort();
             }
         }
-        result?;
+        let status = result?;
         self.child.take();
         self.drain_output().await;
         info!("Core ({:?}) stopped", child_id);
-        Ok(())
+        Ok(Some(status))
     }
 
     async fn drain_output(&mut self) {
@@ -220,7 +227,7 @@ async fn await_core_start_readiness(
 }
 
 /// SIGTERM, then SIGKILL after `grace`; Windows has no SIGTERM.
-async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
+async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(not(unix))]
     let _ = grace;
     // `id()` is `None` once reaped, so the PID cannot have been reused.
@@ -233,7 +240,7 @@ async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
             match tokio::time::timeout(grace, child.wait()).await {
                 Ok(Ok(status)) => {
                     info!("Core ({pid}) exited after SIGTERM: {status}");
-                    return Ok(());
+                    return Ok(status);
                 }
                 Ok(Err(error)) => warn!("Failed to wait for core ({pid}) after SIGTERM: {error}"),
                 Err(_) => warn!("Core ({pid}) did not exit within {grace:?} of SIGTERM, sending SIGKILL"),
@@ -245,7 +252,8 @@ async fn stop_child(child: &mut Child, grace: Duration) -> std::io::Result<()> {
             );
         }
     }
-    child.kill().await
+    child.kill().await?;
+    child.wait().await
 }
 
 impl Drop for ChildGuard {
@@ -771,15 +779,31 @@ impl CoreManager {
                         ControlFlow::Break(mut request) => {
                             // No async work takes place between accepting the
                             // held child and beginning termination through it.
-                            if let Err(error) = pending.terminate(term_grace(Some(request.kill_by.into_std()))).await {
-                                request.finish(Err(ReapError::TerminationFailed));
-                                *failed_child_arc.lock().await = Some(pending);
-                                set_core_lifecycle_state(ServiceLifecycleState::Fatal);
-                                return Err(error.context("could not reap the scoped retained core"));
-                            }
+                            let exit = match pending
+                                .terminate_with_status(term_grace(Some(request.kill_by.into_std())))
+                                .await
+                            {
+                                Ok(exit) => exit,
+                                Err(error) => {
+                                    request.finish(Err(ReapError::TerminationFailed));
+                                    *failed_child_arc.lock().await = Some(pending);
+                                    set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                    return Err(error.context("could not reap the scoped retained core"));
+                                }
+                            };
+                            let stopped_before_resources = match (exit, pending.startup_progress.as_mut()) {
+                                (Some(exit), Some(progress)) => {
+                                    progress.prove_stopped_before_resources(exit, request.kill_by).await
+                                }
+                                _ => false,
+                            };
                             shared_status.write().stopped();
                             remove_core_runtime_record().await;
-                            request.finish(Ok(ScopedReap::Reaped));
+                            request.finish(Ok(if stopped_before_resources {
+                                ScopedReap::PreResourceStopped
+                            } else {
+                                ScopedReap::Reaped
+                            }));
                             // The receipt is a reap only. The future IPC
                             // caller still owns socket/routing/proxy cleanup.
                             return Ok(());
@@ -1144,7 +1168,7 @@ async fn run_with_logging(
         child: Some(child),
         readers: Vec::new(),
         #[cfg(target_os = "linux")]
-        startup_progress: progress_reader,
+        startup_progress: progress_reader.map(startup_progress::TrackedProgress::new),
     };
     #[cfg(target_os = "linux")]
     if let Some(held) = prepared.as_ref() {
@@ -1640,7 +1664,8 @@ while read -r input; do :; done"#,
             child: Some(child),
             readers: Vec::new(),
             #[cfg(target_os = "linux")]
-            startup_progress: (startup == StartupReadiness::RetainedBoot).then_some(progress_receiver),
+            startup_progress: (startup == StartupReadiness::RetainedBoot)
+                .then(|| startup_progress::TrackedProgress::new(progress_receiver)),
         };
         let directory = std::env::temp_dir().join(format!("proxy-core-stop-{}", std::process::id()));
         let config = ClashConfig {
@@ -1712,7 +1737,7 @@ while read -r input; do :; done"#,
         let guard = ChildGuard {
             child: Some(child),
             readers: Vec::new(),
-            startup_progress: Some(progress_receiver),
+            startup_progress: Some(startup_progress::TrackedProgress::new(progress_receiver)),
         };
         let launch = |desired_generation| LaunchIdentity {
             owner_key: "isolated-fixture".into(),
