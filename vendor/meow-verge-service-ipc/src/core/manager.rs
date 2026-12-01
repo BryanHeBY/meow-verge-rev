@@ -39,7 +39,7 @@ fn term_grace(kill_by: Option<Instant>) -> Duration {
 
 // Enable only in the same integration commit that pins a core which
 // supports shutdown while waiting and resumes TUN after egress returns.
-const ENABLE_RETAINED_BOOT_CORE: bool = false;
+const ENABLE_RETAINED_BOOT_CORE: bool = true;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartupReadiness {
