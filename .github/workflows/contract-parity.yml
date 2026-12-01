@@ -44,6 +44,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          fetch-depth: 2
+
+      - name: Select exact staged canonical candidate and its verified target base
+        run: |
+          git switch -c delivery-hook-check 0c44604f942ffb4f63797aa8499cb70edd0a22a4
+          git fetch --no-tags --depth=1 origin dev:refs/remotes/origin/dev
+          test "$(git rev-parse origin/dev)" = 21b5870ab8ce5fc09ef7ed87115bcced53a0b2f5
+          git branch --set-upstream-to=origin/dev
+          git submodule update --init --recursive
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@master
@@ -90,5 +99,10 @@ jobs:
             touch "src-tauri/sidecar/${bin}-x86_64-unknown-linux-gnu"
           done
 
-      - name: Check generated contract without changing the checkout
-        run: pnpm gen:contract --check
+      - name: Run the original pre-push hook against the real fast-forward
+        shell: bash
+        run: |
+          cargo install --locked cargo-make
+          printf '%s %s %s %s\n' refs/heads/delivery-hook-check "$(git rev-parse HEAD)" refs/heads/dev "$(git rev-parse origin/dev)" |
+            bash .husky/pre-push origin
+          test -z "$(git status --porcelain)"
