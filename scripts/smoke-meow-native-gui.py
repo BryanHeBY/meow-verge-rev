@@ -334,6 +334,7 @@ class ColdBoot:
 
     def __init__(self, root, profile, env, digest, events):
         self.root, self.digest, self.events = root, digest, events
+        self.reattach = os.getenv("MVR_TEST_RECOVERED_REATTACH") == "1"
         # The executable here is the sanitized package under the existing
         # private overlay. The app itself receives the independent local profile.
         self.yaml = json.dumps({
@@ -347,6 +348,23 @@ class ColdBoot:
                             "app_data_dir": str(data), "token": None}
         self.token = secrets.token_hex(32)
         self.seed_status = None
+
+    def seed_existing_app_proof(self):
+        # Pure fixture for a previous compatible desktop launch. This token
+        # was generated inside the disposable namespace and is never printed.
+        directory = self.preferences.parent / ".linux-service-reattach"
+        directory.mkdir(mode=0o700)
+        token_file = directory / "proof.json"
+        root = self.preferences.parent.resolve()
+        contents = {
+            "identity": {"Unix": {"uid": os.getuid(), "gid": os.getgid()}},
+            "exact_root": str(root),
+            "proof": {"generation": self.seed_status["active_generation"], "token": self.token},
+            "core_sha256": self.digest,
+        }
+        fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as proof:
+            json.dump(contents, proof)
 
     def ipc(self, method, path, payload, session=None):
         data = {"credentials": self.credentials, "payload": payload}
@@ -431,6 +449,8 @@ class ColdBoot:
             assert result["code"] == 0, "service seed did not persist verified intent"
             self.seed_status = self.status()
             assert self.seed_status and self.seed_status["core_pid"] and TUN_DEVICE in links()
+            if self.reattach:
+                self.seed_existing_app_proof()
             daemon.terminate()
             assert daemon.wait(timeout=8) == 0, "seed daemon did not exit cleanly"
         self.physical_route("del")
@@ -533,13 +553,27 @@ class ColdBoot:
             eventually("same core forwards after uplink loss and return", traffic_recovered, seconds=20)
             assert self.approved_worker_ids(daemon.pid) == [core_key] and self.status()["core_pid"] == pid
             assert self.process_ids("meow-verge-rev") == app and self.process_identity(daemon.pid) == daemon_key
-            eventually("same GUI represents service/owner state",
-                       lambda: driver.read("document.body.innerText.includes('服务已恢复上次的会话')"))
-            eventually("same GUI displays verified TUN without gaining write access",
-                       lambda: driver.read(f"{row_visible} && ({tun}).disabled && ({tun}).checked"))
+            if self.reattach:
+                eventually("same GUI controls the verified recovered service",
+                           lambda: driver.read(f"{row_visible} && !({tun}).disabled && ({tun}).checked"))
+                assert self.approved_worker_ids(daemon.pid) == [core_key], "reattachment replaced the core"
+                assert self.status()["active_generation"] == self.seed_status["active_generation"]
+                print("VERIFIED original owner proof reattached GUI without a new owner generation or core", flush=True)
+            else:
+                eventually("same GUI represents service/owner state",
+                           lambda: driver.read("document.body.innerText.includes('服务已恢复上次的会话')"))
+                eventually("same GUI displays verified TUN without gaining write access",
+                           lambda: driver.read(f"{row_visible} && ({tun}).disabled && ({tun}).checked"))
             assert re.search(r"(?m)^enable_tun_mode: true\s*$", self.preferences.read_text())
             print("VERIFIED same GUI/daemon, exact approved core, persisted TUN, and private captured HTTP 204", flush=True)
             print("VERIFIED same core PID forwards IPv4 after uplink loss and return", flush=True)
+
+            if self.reattach:
+                driver.press("turn off TUN through the reattached UI", tun, " ")
+                eventually("reauthenticated GUI turns TUN off",
+                           lambda: driver.read(f"!({tun})?.checked") and TUN_DEVICE not in links())
+                print("VERIFIED reattached GUI can make an authorized TUN change", flush=True)
+                return
 
             stop = self.ipc("DELETE", "/clash/stop", None,
                             {"generation": final["active_generation"], "token": self.token})

@@ -509,6 +509,72 @@ impl CoreManager {
         Ok(())
     }
 
+    /// Join a retained Linux service without invoking Start, Stop, reload or
+    /// proxy mutation. The observer is still inert until every fence passes.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn try_reattach_recovered_service(
+        &self,
+        epoch: u64,
+        owner_generation: u64,
+        desired_generation: u64,
+        core_pid: Option<u32>,
+        read_only_controller: &reqwest::Client,
+    ) -> Result<bool> {
+        use crate::core::{boot_observation::BootCorePhase, runstate::RUN_STATE};
+        let Ok(_lifecycle) = self.lifecycle_lock.try_lock() else {
+            return Ok(false);
+        };
+        let still_current = || {
+            *self.get_running_mode() == RunningMode::NotRunning
+                && RUN_STATE.boot_observation(epoch).is_some_and(|current| {
+                    current.generation == owner_generation
+                        && current.desired_generation == desired_generation
+                        && current.phase == BootCorePhase::RecoveredUnmanaged
+                })
+        };
+        if !still_current() {
+            return Ok(false);
+        }
+        let Some(recovered) = service::verify_saved_recovered_session().await else {
+            return Ok(false);
+        };
+        let evidence = &recovered.evidence;
+        if evidence.active_generation != owner_generation
+            || evidence.desired_generation != desired_generation
+            || Some(evidence.core_pid) != core_pid
+        {
+            return Ok(false);
+        }
+        // Prove the controller is usable without touching the shared client.
+        let version = read_only_controller
+            .get("http://localhost/version")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        if !version
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+            || !recovered.unchanged().await
+            || !still_current()
+        {
+            return Ok(false);
+        }
+
+        // Both the controller and the original proof are staged before any
+        // readiness notification; nothing in this synchronous tail awaits.
+        let client = handle::Handle::mihomo();
+        if let Err(error) = select_service_controller(client, &dirs::ipc_path()?) {
+            select_idle_controller(client)?;
+            return Err(error);
+        }
+        recovered.publish();
+        self.publish_ready_service(service::start_owner_monitor);
+        Ok(true)
+    }
+
     fn publish_ready_service(&self, arm_owner_monitor: impl FnOnce()) {
         self.mark_core_ready();
         self.core_started(RunningMode::Service);

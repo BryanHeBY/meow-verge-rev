@@ -266,6 +266,21 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             sample.tun_verified = verify_running_tun(client, &status).await;
         }
         RUN_STATE.publish_boot_observation_update(epoch, sample);
+        if sample.tun_verified
+            && let Some(client) = client.as_ref()
+            && super::manager::CoreManager::global()
+                .try_reattach_recovered_service(
+                    epoch,
+                    sample.generation,
+                    sample.desired_generation,
+                    status.core_pid,
+                    client,
+                )
+                .await
+                .unwrap_or(false)
+        {
+            break;
+        }
         if sample.phase == BootCorePhase::Unavailable {
             break;
         }
