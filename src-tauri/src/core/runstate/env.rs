@@ -123,16 +123,24 @@ impl RunStateEnv for RealEnv {
         tauri_plugin_clash_verge_sysinfo::set_app_core_mode(app_handle, state.mode.to_string());
         crate::core::handle::Handle::notify_run_state(&state.to_view());
         #[cfg(target_os = "linux")]
-        crate::process::AsyncHandler::spawn(|| async {
-            use crate::{Type, core::tray::Tray, logging};
-            if let Err(error) = Tray::global().refresh_icon_after_run_state().await {
-                logging!(
-                    warn,
-                    Type::Tray,
-                    "failed to update icon after run-state change: {error:#}"
-                );
+        {
+            type TrayIconStamp = (Option<u64>, bool);
+            static LAST_TRAY_ICON_STAMP: parking_lot::Mutex<Option<TrayIconStamp>> = parking_lot::Mutex::new(None);
+            let stamp = state.tray_icon_stamp();
+            let changed = LAST_TRAY_ICON_STAMP.lock().replace(stamp) != Some(stamp);
+            if changed {
+                crate::process::AsyncHandler::spawn(|| async {
+                    use crate::{Type, core::tray::Tray, logging};
+                    if let Err(error) = Tray::global().refresh_icon_after_run_state().await {
+                        logging!(
+                            warn,
+                            Type::Tray,
+                            "failed to update icon after run-state change: {error:#}"
+                        );
+                    }
+                });
             }
-        });
+        }
     }
 
     #[cfg(target_os = "linux")]

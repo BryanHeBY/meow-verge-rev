@@ -95,6 +95,20 @@ impl RunState {
                 && self.service_tun_observed)
     }
 
+    /// Visual state plus the owned controller generation that can replace a
+    /// previous icon, even if the replacement runs in the same Service mode.
+    #[cfg(target_os = "linux")]
+    pub(super) const fn tray_icon_stamp(&self) -> (Option<u64>, bool) {
+        (
+            if matches!(self.mode, RunningMode::Service) {
+                self.core_connection_generation
+            } else {
+                None
+            },
+            self.tun_is_visible_in_tray(true),
+        )
+    }
+
     /// In-flight, absent, and accepted-Sidecar states require no user decision.
     #[must_use]
     pub const fn service_needs_attention(&self) -> bool {
