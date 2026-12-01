@@ -111,6 +111,41 @@ async fn commit_confirmed_inhibit(
     Ok(persist_boot_inhibit(&current, expected_generation).await?.generation)
 }
 
+// The boot worker must be allowed to release OWNER_LIFECYCLE_LOCK after
+// seeing cancellation. Register OFF independently, then let its transaction
+// take that lock only for exact-child reaping and the desired-state CAS.
+#[cfg(test)]
+async fn run_tracked_offline_intent(
+    epoch: u64,
+    operation: impl std::future::Future<Output = kode_bridge::Result<kode_bridge::ipc_http_server::HttpResponse>>
+    + Send
+    + 'static,
+) -> kode_bridge::Result<kode_bridge::ipc_http_server::HttpResponse> {
+    use super::{OWNER_OPERATIONS, service_unavailable};
+    static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut operations = OWNER_OPERATIONS.lock();
+        if !operations.accepting || operations.epoch != epoch {
+            return service_unavailable("Service listener changed before offline admission");
+        }
+        let Ok(permit) = IN_FLIGHT.try_acquire() else {
+            return service_unavailable("An offline operation is already in progress");
+        };
+        while let Some(result) = operations.tasks.try_join_next() {
+            if let Err(error) = result {
+                tracing::warn!("Owner operation failed: {error}");
+            }
+        }
+        operations.tasks.spawn(async move {
+            let _permit = permit;
+            let _ = tx.send(operation.await);
+        });
+    }
+    rx.await
+        .map_err(|error| kode_bridge::KodeBridgeError::custom(error.to_string()))?
+}
+
 /// Test-only adapter: validates a negotiated envelope through the real
 /// service authentication path. No production router registers this command.
 #[cfg(test)]
@@ -126,6 +161,7 @@ async fn exercise_authenticated_offline_request(
         expected_generation: u64,
     }
 
+    let epoch = super::OWNER_OPERATIONS.lock().epoch;
     let protocol = ctx
         .headers
         .get(SERVICE_PROTOCOL_HEADER)
@@ -142,10 +178,15 @@ async fn exercise_authenticated_offline_request(
         return bad_request("offline intent requires a nonzero desired generation");
     }
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    match inhibit_offline_owned_service(&owner, &request.session, request.payload.expected_generation, deadline).await {
-        Ok(generation) => ok_json(generation),
-        Err(_) => service_unavailable("The scoped offline intent was not applied"),
-    }
+    run_tracked_offline_intent(epoch, async move {
+        match inhibit_offline_owned_service(&owner, &request.session, request.payload.expected_generation, deadline)
+            .await
+        {
+            Ok(generation) => ok_json(generation),
+            Err(_) => service_unavailable("The scoped offline intent was not applied"),
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -165,6 +206,11 @@ mod tests {
                 .find_handler_and_params(&http::Method::POST, "/test/offline-intent")
                 .is_none()
         );
+        {
+            let mut operations = super::super::OWNER_OPERATIONS.lock();
+            operations.epoch += 1;
+            operations.accepting = true;
+        }
         let (server_half, _client_half) = tokio::net::UnixStream::pair()?;
         let peer = server_half.peer_cred()?;
         let credential = OwnerCredentials {
@@ -208,6 +254,54 @@ mod tests {
             let result = exercise_authenticated_offline_request(context).await?;
             assert_eq!(result.status, status);
         }
+        super::super::drain_owner_operations().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn offline_preflight_runs_before_lifecycle_and_is_drained() -> Result<()> {
+        use super::super::{OWNER_OPERATIONS, drain_owner_operations, ok_json};
+        let epoch = {
+            let mut operations = OWNER_OPERATIONS.lock();
+            operations.epoch += 1;
+            operations.accepting = true;
+            operations.epoch
+        };
+        let old_listener = run_tracked_offline_intent(epoch - 1, async {
+            panic!("stale listener admitted offline mutation");
+        })
+        .await?;
+        assert_eq!(old_listener.status, http::StatusCode::SERVICE_UNAVAILABLE);
+
+        let guard = OWNER_LIFECYCLE_LOCK.lock().await;
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (done, completed) = tokio::sync::oneshot::channel();
+        let caller = tokio::spawn(run_tracked_offline_intent(epoch, async move {
+            let _ = entered.send(());
+            let _guard = OWNER_LIFECYCLE_LOCK.lock().await;
+            let _ = done.send(());
+            ok_json(1_u64)
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(2), waiting).await??;
+        let repeat = run_tracked_offline_intent(epoch, async {
+            panic!("concurrent offline operation was admitted");
+        })
+        .await?;
+        assert_eq!(repeat.status, http::StatusCode::SERVICE_UNAVAILABLE);
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        let draining = tokio::spawn(drain_owner_operations());
+        tokio::task::yield_now().await;
+        assert!(!draining.is_finished());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(2), draining).await??;
+        completed.await?;
+        let closed = run_tracked_offline_intent(epoch, async {
+            panic!("closed listener admitted offline mutation");
+        })
+        .await?;
+        assert_eq!(closed.status, http::StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 
@@ -269,6 +363,27 @@ mod tests {
             newest.generation
         );
 
+        let new_owner_token = "36".repeat(32);
+        let next_owner = commit_active_owner_session(&owner, &new_owner_token).await?;
+        assert_ne!(active.generation, next_owner.generation);
+        assert!(
+            commit_confirmed_inhibit(
+                &owner,
+                &proof,
+                &active,
+                newest.generation,
+                ScopedReap::PreResourceStopped,
+                deadline,
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(unchanged, std::fs::read(&state_path)?);
+        let active = next_owner;
+        let proof = OwnerSessionProof {
+            generation: active.generation,
+            token: new_owner_token,
+        };
         let written = commit_confirmed_inhibit(
             &owner,
             &proof,
