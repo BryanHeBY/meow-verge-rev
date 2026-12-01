@@ -805,8 +805,42 @@ def exercise_lan(driver, root, mode, service, events, peer_input):
         print(f"VERIFIED Allow LAN {mode} {choice}: same owner, new approved worker, peer {'reachable' if exposed else 'refused'}", flush=True)
         return current
 
-    driver.click("sidebar Settings", link)
-    driver.element("visible native Allow LAN select", f"({selector})?.getClientRects().length && ({selector})")
+    row = "document.querySelector('[data-setting-target=\"settings.sections.clash.form.fields.allowLan\"]')"
+    try:
+        # WebKit can send a pointer release outside the intended button during
+        # the first layout. Use the same keyboard route as the TUN fixture;
+        # verify actual routing before inspecting the targeted setting.
+        if driver.read("location.pathname !== '/settings'"):
+            driver.press("sidebar Settings", link, "\uE007")
+        eventually("Settings route reached", lambda: driver.read("location.pathname === '/settings'"))
+        driver.element("visible native Allow LAN select", f"({selector})?.getClientRects().length && ({selector})")
+    except AssertionError:
+        snapshot = driver.read(f"""({{
+            settingsPath: location.pathname === '/settings',
+            navFound: Boolean({link}),
+            allowLanRow: Boolean({row}),
+            rowRects: ({row})?.getClientRects().length ?? 0,
+            localSelectCount: ({row})?.querySelectorAll('select').length ?? 0,
+            localLabelledSelect: Boolean({selector}),
+            controlRects: ({selector})?.getClientRects().length ?? 0,
+            documentReady: document.readyState === 'complete'
+        }})""")
+        print("Allow LAN fixture structural DOM:", json.dumps(snapshot, sort_keys=True), flush=True)
+        try:
+            state = driver.request("POST", driver.session + "/execute/async", {
+                "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    window.__TAURI_INTERNALS__.invoke('get_runtime_state', {}).then(state => done({
+                        mode: state.mode,
+                        connected: state.coreConnectionGeneration != null,
+                        busy: state.opInFlight
+                    })).catch(() => done({unavailable: true}));""",
+                "args": [],
+            })
+            print("Allow LAN fixture typed readiness:", json.dumps(state, sort_keys=True), flush=True)
+        except (OSError, ValueError, AssertionError):
+            print("Allow LAN fixture typed readiness unavailable", flush=True)
+        raise
     original = eventually(f"{mode}: initial local-only listener", lambda: worker() if loopback_ready() else None, seconds=30)
     assert driver.read(f"({selector})?.value === 'off'")
     assert persisted("off")

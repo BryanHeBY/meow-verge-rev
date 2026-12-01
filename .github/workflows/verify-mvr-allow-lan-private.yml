@@ -27,10 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 2368f983055d35692172852ac8faad0918d1edcf
-          test "$(git rev-parse HEAD~3)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
+          test "$(git rev-parse HEAD^)" = 7559727e638bfa91f4bf71e98376f946dfdefc99
+          test "$(git rev-parse HEAD~4)" = b31df1ce86ab9a4748d747a57fca98cedb7a99fd
           expected="$(printf '%s\n' .github/workflows/verify-mvr-allow-lan-private.yml scripts/smoke-meow-native-gui.py scripts/smoke-meow-native-gui.sh)"
-          test "$(git diff --name-only HEAD~3 HEAD)" = "$expected"
+          test "$(git diff --name-only HEAD~4 HEAD)" = "$expected"
           test "$(git -C vendor/meow-rs rev-parse HEAD)" = 488124b0c14964e553ef165b678e9092379a9b1e
       - uses: dtolnay/rust-toolchain@master
         with:
