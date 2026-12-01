@@ -22,8 +22,12 @@ vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
   return {
     ...actual,
-    useState: (initial: unknown) =>
-      actual.useState(initial === null ? consent.action : initial),
+    useState: (initial: unknown) => {
+      const [state, setState] = actual.useState(
+        initial === null ? consent.action : initial,
+      )
+      return [state, setState]
+    },
   }
 })
 

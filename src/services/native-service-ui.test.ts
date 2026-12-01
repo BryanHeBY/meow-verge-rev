@@ -63,9 +63,23 @@ describe('native Linux and Windows Service controls', () => {
     expect(
       nativeServiceAvailability(
         'windows',
-        state('ready', { serviceUsable: true, tunCapable: true }),
+        state('ready', {
+          serviceUsable: true,
+          tunCapable: true,
+          sidecarAllowed: false,
+        }),
       ),
     ).toMatchObject({ supported: true, canToggleTun: true, remove: true })
+    expect(
+      nativeServiceAvailability(
+        'windows',
+        state('ready', {
+          serviceUsable: true,
+          tunCapable: true,
+          sidecarAllowed: true,
+        }),
+      ),
+    ).toMatchObject({ supported: true, canToggleTun: false, remove: true })
   })
 
   it('offers only the matching explicit action and trusts backend TUN capability', () => {
@@ -116,7 +130,7 @@ describe('native Linux and Windows Service controls', () => {
   it('separates visibility and actual ownership as run-state snapshots advance', () => {
     const ready = state('ready', { serviceUsable: true, tunCapable: true })
     expect(nativeServiceAvailability('linux', null).visible).toBe(true)
-    expect(nativeServiceAvailability('windows', ready).visible).toBe(false)
+    expect(nativeServiceAvailability('windows', ready).visible).toBe(true)
     for (const bootCorePhase of [
       'recovering',
       'recoveredUnmanaged',
