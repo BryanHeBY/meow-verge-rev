@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_native_tun_archive_recipient:
+        description: 'Optional base64 DER SPKI RSA-3072 public key for pre-smoke retention on test refs'
+        required: false
+        type: string
+        default: ''
       run_macos_aarch64:
         description: '运行 macOS aarch64'
         required: false
@@ -168,12 +173,23 @@ jobs:
           if-no-files-found: error
 
       - name: Inspect contents of the final Windows NSIS installer
+        id: verify_windows_package
         if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
         shell: pwsh
         env:
           NATIVE_TUN_EDITION: ${{ matrix.id == 'windows' && inputs.windows_native_tun }}
           MVR_TARGET: ${{ matrix.target }}
+          MVR_TUN_ARCHIVE_RECIPIENT: ${{ matrix.id == 'windows' && inputs.windows_native_tun && inputs.windows_native_tun_archive_recipient || '' }}
         run: ./scripts/verify-windows-native-tun-package.ps1
+
+      - name: Retain the encrypted verified x64 installer before native smoke
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun && inputs.windows_native_tun_archive_recipient != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-native-tun-sealed-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-native-tun-x64.mvr-sealed
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Check synthetic Windows TUN route isolation
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
@@ -188,10 +204,12 @@ jobs:
         id: native_tun_smoke
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
         timeout-minutes: 13
+        env:
+          MVR_EXPECTED_PACKAGED_CORE_SHA256: ${{ steps.verify_windows_package.outputs.packedCoreSha256 }}
         run: node scripts/smoke-windows-native-tun.mjs
 
       - name: Retain failed opt-in Windows x64 smoke evidence
-        if: failure() && steps.native_tun_smoke.outcome == 'failure'
+        if: failure() && steps.native_tun_smoke.outcome == 'failure' && inputs.windows_native_tun_archive_recipient == ''
         uses: actions/upload-artifact@v7
         with:
           name: windows-x64-native-tun-smoke-failure-${{ github.sha }}
@@ -200,6 +218,15 @@ jobs:
             ${{ runner.temp }}/mvr-native-tun-evidence/*.json
           retention-days: 3
           if-no-files-found: error
+
+      - name: Retain scoped evidence without plaintext installer
+        if: failure() && steps.native_tun_smoke.outcome == 'failure' && inputs.windows_native_tun_archive_recipient != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-native-tun-sealed-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/mvr-native-tun-evidence/*.json
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: Label the opt-in Windows x64 installer
         if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
@@ -214,7 +241,7 @@ jobs:
           Rename-Item -LiteralPath $installer.FullName -NewName ($installer.BaseName + '-native-tun.exe')
 
       - name: Upload Artifacts (Windows)
-        if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true'
+        if: matrix.os == 'windows-latest' && github.event.inputs[matrix.input] == 'true' && !(matrix.id == 'windows' && inputs.windows_native_tun && inputs.windows_native_tun_archive_recipient != '')
         uses: actions/upload-artifact@v7
         with:
           archive: false
