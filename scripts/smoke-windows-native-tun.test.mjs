@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { once } from 'node:events'
+import { createConnection } from 'node:net'
 
 import {
   assertFixtureRouteIsolation,
+  createFixturePeer,
   isolatedFixtureConfig,
 } from './smoke-windows-native-tun.mjs'
 
@@ -43,4 +46,53 @@ test('a changed physical default, added IPv4 or IPv6 split, or owned catch-all f
     assert.throws(() => assertFixtureRouteIsolation(baseline, { ...baseline, controlPlane }))
   }
   assert.throws(() => assertFixtureRouteIsolation(baseline, { ...baseline, tunCatchAll: 1 }))
+})
+
+async function withFixturePeer(body) {
+  const { proxy, receipts } = createFixturePeer()
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  const socket = createConnection(proxy.address().port, '127.0.0.1')
+  socket.setTimeout(2000, () => socket.destroy(new Error('loopback fixture timeout')))
+  socket.on('error', () => {})
+  try {
+    await once(socket, 'connect')
+    await body(socket, receipts)
+  } finally {
+    socket.destroy()
+    await new Promise((resolve) => proxy.close(resolve))
+  }
+}
+
+test('fixture peer accepts CONNECT then unchanged origin-form HTTP over a loopback tunnel', async () => {
+  await withFixturePeer(async (socket, receipts) => {
+    const response = once(socket, 'data')
+    socket.write('CONNECT 192.0.2.')
+    socket.write('42:80 HTTP/1.1\r\nHost: 192.0.2.42:80\r\n\r\n')
+    assert.equal((await response)[0].toString(), 'HTTP/1.1 200 Connection Established\r\n\r\n')
+    const received = []
+    socket.on('data', (data) => received.push(data))
+    const end = once(socket, 'end')
+    socket.write('GET /mvr-native-tun-fixture HTTP/1.1\r\nHost: 192.0.2.42\r\nConnection: close\r\n\r\n')
+    await end
+    assert.match(Buffer.concat(received).toString(), /^HTTP\/1\.1 204 No Content\r\n/)
+    assert.deepEqual(receipts, { connections: 1, connect: 1, request: 1, rejected: 0 })
+  })
+})
+
+test('fixture peer rejects unexpected authority and the obsolete absolute-GET exchange', async () => {
+  for (const request of [
+    'CONNECT 192.0.2.43:80 HTTP/1.1\r\nHost: 192.0.2.43:80\r\n\r\n',
+    'GET http://192.0.2.42/mvr-native-tun-fixture HTTP/1.1\r\nHost: 192.0.2.42\r\n\r\n',
+  ]) {
+    await withFixturePeer(async (socket, receipts) => {
+      const closed = new Promise((resolve) => socket.once('close', resolve))
+      const chunks = []
+      socket.on('data', (data) => chunks.push(data))
+      socket.write(request)
+      await closed
+      assert.equal(chunks.length, 0)
+      assert.deepEqual(receipts, { connections: 1, connect: 0, request: 0, rejected: 1 })
+    })
+  }
 })
