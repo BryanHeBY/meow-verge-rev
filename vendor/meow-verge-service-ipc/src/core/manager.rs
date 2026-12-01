@@ -919,28 +919,41 @@ impl CoreManager {
     async fn after_stop(&mut self, core_ipc_path: Option<String>) {
         self.execution.take();
         #[cfg(unix)]
+        if let Some(core_ipc_path) = core_ipc_path
+            && let Err(error) = cleanup_owned_core_socket(std::path::Path::new(&core_ipc_path)).await
         {
-            use std::path::Path;
-            use tokio::fs;
-
-            if let Some(core_ipc_path) = core_ipc_path {
-                let target = Path::new(&core_ipc_path);
-                info!("Removing socket file {:?}", target);
-                if !target.exists() {
-                    info!("{:?} does not exist, no need to remove", target);
-                } else {
-                    match fs::remove_file(target).await {
-                        Ok(_) => info!("Successfully removed {:?}", target),
-                        Err(e) => warn!("Failed to remove {:?}: {}", target, e),
-                    }
-                }
-            }
+            warn!("Failed to clean up core socket: {error:#}");
         }
         #[cfg(not(unix))]
         {
             let _ = core_ipc_path;
         }
         LOG_RING.clear_logs();
+    }
+}
+
+/// Remove only the service-prepared endpoint of an already reaped child.
+/// The caller must still hold the owner lifecycle lock and authenticate its
+/// tracked child; absence of the socket is not process reaping evidence.
+#[cfg(unix)]
+async fn cleanup_owned_core_socket(target: &std::path::Path) -> Result<()> {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::FileTypeExt as _;
+
+    match tokio::fs::symlink_metadata(target).await {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.file_type().is_socket(),
+                "refusing to unlink a non-socket core endpoint"
+            );
+        }
+        Err(error) if error.kind() == NotFound => return Ok(()),
+        Err(error) => return Err(error).context("failed to inspect the stopped core socket"),
+    }
+    match tokio::fs::remove_file(target).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == NotFound => Ok(()),
+        Err(error) => Err(error).context("failed to unlink the stopped core socket"),
     }
 }
 
@@ -1383,6 +1396,33 @@ pub static CORE_MANAGER: Lazy<Arc<Mutex<CoreManager>>> = Lazy::new(|| Arc::new(M
 #[cfg(all(test, unix))]
 mod tests {
     #[cfg(target_os = "linux")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn core_socket_cleanup_refuses_a_replacement_and_handles_absence() -> anyhow::Result<()> {
+        let directory = std::env::temp_dir().join(format!("mvr-socket-cleanup-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let target = directory.join("owned.sock");
+        super::cleanup_owned_core_socket(&target).await?;
+        let listener = std::os::unix::net::UnixListener::bind(&target)?;
+        drop(listener);
+        super::cleanup_owned_core_socket(&target).await?;
+        assert!(!target.exists());
+
+        let unrelated = directory.join("unrelated");
+        std::fs::write(&unrelated, b"keep")?;
+        std::os::unix::fs::symlink(&unrelated, &target)?;
+        assert!(super::cleanup_owned_core_socket(&target).await.is_err());
+        assert_eq!(std::fs::read(&target)?, b"keep");
+        std::fs::remove_file(&target)?;
+        std::fs::write(&target, b"keep too")?;
+        assert!(super::cleanup_owned_core_socket(&target).await.is_err());
+        assert_eq!(std::fs::read(&target)?, b"keep too");
+        std::fs::remove_file(&target)?;
+        std::fs::remove_file(&unrelated)?;
+        std::fs::remove_dir(&directory)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn boot_cancel_wins_over_ready_ipc_and_blocks_late_publication() {
         use super::{await_core_start_readiness, check_boot_start_allowed};
