@@ -266,7 +266,9 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
             sample.tun_verified = verify_running_tun(client, &status).await;
         }
         RUN_STATE.publish_boot_observation_update(epoch, sample);
-        if sample.tun_verified
+        // Reattachment is about the existing owner/child, not whether that
+        // child has TUN active. The dedicated proof and /version still gate it.
+        if sample.phase == BootCorePhase::RecoveredUnmanaged
             && let Some(client) = client.as_ref()
             && super::manager::CoreManager::global()
                 .try_reattach_recovered_service(

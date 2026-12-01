@@ -545,6 +545,13 @@ impl CoreManager {
         {
             return Ok(false);
         }
+        // The daemon can come up after this desktop recorded ServiceUnavailable.
+        // Refresh the same trusted-install and version probe used by ordinary
+        // startup. The private proof alone must not promote service health.
+        if RUN_STATE.observe_current_health().await != crate::core::runstate::ServiceHealth::Ready {
+            return Ok(false);
+        }
+
         // Prove the controller is usable without touching the shared client.
         let version = read_only_controller
             .get("http://localhost/version")
