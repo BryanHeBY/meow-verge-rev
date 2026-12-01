@@ -245,6 +245,17 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn durable_new_intent_fences_preexisting_boot_attempt_even_when_enabled_again() {
+        let boot_generation = 7;
+        assert!(desired_generation_is_current(true, 7, boot_generation));
+        // OFF then ON may leave the final requested state enabled, but the old
+        // attempt must still not publish a child with the superseded config.
+        assert!(!desired_generation_is_current(false, 8, boot_generation));
+        assert!(!desired_generation_is_current(true, 9, boot_generation));
+        assert!(desired_generation_is_current(true, 9, 9));
+    }
+
+    #[test]
     fn boot_refresh_adopts_only_the_matching_verified_package_identity() {
         let old = "a".repeat(64);
         let new = "b".repeat(64);
