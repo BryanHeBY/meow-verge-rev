@@ -394,9 +394,10 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
         RUN_STATE.publish_boot_observation_update(epoch, sample);
         // Reattachment is about the existing owner/child, not whether that
         // child has TUN active. The dedicated proof and /version still gate it.
+        let manager = super::manager::CoreManager::global();
         if sample.phase == BootCorePhase::RecoveredUnmanaged
             && let Some(client) = client.as_ref()
-            && super::manager::CoreManager::global()
+            && let Ok(Some((readiness, owner))) = manager
                 .try_reattach_recovered_service(
                     epoch,
                     sample.generation,
@@ -405,8 +406,14 @@ async fn poll_boot_observation(epoch: u64, observed: BootCoreObservation) {
                     client,
                 )
                 .await
-                .unwrap_or(false)
         {
+            if let Err(error) = manager.restore_proxy_for_recovered_service(readiness, owner).await {
+                clash_verge_logging::logging!(
+                    warn,
+                    clash_verge_logging::Type::Core,
+                    "could not restore the saved system proxy after adopting the recovered core: {error:#}"
+                );
+            }
             break;
         }
         if sample.phase == BootCorePhase::Unavailable {
