@@ -799,7 +799,7 @@ mod owner_tests {
             desired_generation: 19,
         };
         let active_ref = &active;
-        let proof = acquire_route_won_with_fixture(launch, |target| async move {
+        let proof = acquire_route_won_with_fixture(launch.clone(), "late-held", |target| async move {
             stage_scoped_tun_off(active_ref, &target, None).await
         })
         .await?;
@@ -835,6 +835,17 @@ mod owner_tests {
                 .await
                 .is_err()
         );
+        let early = acquire_route_won_with_fixture(launch, "early-held", |target| async move {
+            stage_scoped_tun_off(active_ref, &target, None).await
+        })
+        .await?;
+        assert!(
+            reconcile_authenticated_route_won(&owner, &session, &active, &proof, None)
+                .await
+                .is_err()
+        );
+        reconcile_authenticated_route_won(&owner, &session, &active, &early, None).await?;
+        assert!(read_owner_desired_state_resilient(&path).await.boot_rearm_allowed());
         clear_active_owner().await?;
         Ok(())
     }

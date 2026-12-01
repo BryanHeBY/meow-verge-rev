@@ -37,6 +37,78 @@ async fn admit(
     Ok(active)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "service opcode and package gate await installed validation")]
+pub(super) enum QualifiedOffResult {
+    Applied,
+    RetryWithReadyController,
+}
+
+/// This operation is deliberately not registered before package qualification.
+/// It uses the separate immutable watchdog channel; legacy stop is never a fallback.
+#[allow(dead_code, reason = "service opcode and package gate await installed validation")]
+pub(super) async fn request_qualified_off(
+    owner: &AuthenticatedOwner,
+    session: &OwnerSessionProof,
+    desired_generation: u64,
+    requested_pid: u32,
+    requested_ticks: u64,
+    deadline: Instant,
+) -> Result<QualifiedOffResult> {
+    use crate::core::desired::{ScopedPersistenceFault, complete_scoped_tun_off, stage_scoped_tun_off};
+    use crate::core::manager::qualified_off::{Outcome, Request};
+    let _lifecycle = tokio::time::timeout_at(deadline, OWNER_LIFECYCLE_LOCK.lock()).await?;
+    let active = admit(owner, session, desired_generation).await?;
+    let snapshot = core_status_snapshot();
+    let record = read_core_runtime_record().await?.context("no retained owned child")?;
+    ensure!(
+        snapshot.retained_boot_core
+            && snapshot.pending_boot_ipc
+            && snapshot.core_pid == Some(requested_pid)
+            && requested_pid == record.pid
+            && requested_ticks == record.identity.started_at,
+        "the requested retained child is no longer pending; retry through the ready controller"
+    );
+    let manager = tokio::time::timeout_at(deadline, CORE_MANAGER.lock()).await?;
+    let mailbox = manager
+        .qualified_off_sender()
+        .context("the retained package is not qualified")?;
+    drop(manager);
+    // Reserve before durable intent. A full/closed mailbox cannot write a marker.
+    let slot = tokio::time::timeout_at(deadline, mailbox.reserve()).await??;
+    let target = ExpectedChild {
+        launch: LaunchIdentity {
+            owner_key: active.owner_key.clone(),
+            owner_generation: active.generation,
+            desired_generation,
+        },
+        pid: record.pid,
+        process: record.identity,
+    };
+    stage_scoped_tun_off(&active, &target, ScopedPersistenceFault::None).await?;
+    let (reply, outcome) = tokio::sync::oneshot::channel();
+    slot.send(Request {
+        target,
+        deadline,
+        reply,
+    });
+    match tokio::time::timeout_at(deadline, outcome).await?? {
+        Outcome::Off(receipt) => {
+            let current = require_active_session(owner, session)
+                .await
+                .map_err(|_| anyhow::anyhow!("offline TUN owner session cannot be authenticated"))?;
+            ensure!(current == active, "offline TUN owner changed before OFF commit");
+            complete_scoped_tun_off(&current, &receipt, ScopedPersistenceFault::None).await?;
+            Ok(QualifiedOffResult::Applied)
+        }
+        Outcome::RouteWon(proof) => {
+            reconcile_authenticated_route_won(owner, session, &active, &proof, ScopedPersistenceFault::None).await?;
+            Ok(QualifiedOffResult::RetryWithReadyController)
+        }
+        Outcome::NotApplied => anyhow::bail!("scoped TUN OFF was not applied; explicit recovery required"),
+    }
+}
+
 /// Caller holds the lifecycle lock through the exact-owned watchdog action.
 /// A successful reconciliation preserves the prior desired state; it is not OFF.
 #[allow(dead_code, reason = "typed endpoint is not yet published by the qualified watcher")]

@@ -337,6 +337,8 @@ fn backoff_delay(attempt: u32, max: Duration) -> Duration {
 mod launch_args;
 mod pending_ipc;
 #[cfg(target_os = "linux")]
+pub(super) mod qualified_off;
+#[cfg(target_os = "linux")]
 pub(super) mod startup_progress;
 
 fn core_args(config: &ClashConfig, readiness: StartupReadiness) -> Vec<String> {
@@ -406,6 +408,8 @@ pub struct CoreManager {
     next_boot_launch: Option<retained_stop::LaunchIdentity>,
     #[cfg(target_os = "linux")]
     retained_stop: Option<tokio::sync::mpsc::Sender<retained_stop::Request>>,
+    #[cfg(target_os = "linux")]
+    qualified_off: Option<tokio::sync::mpsc::Sender<qualified_off::Request>>,
     watchdog_handle: Option<JoinHandle<Result<()>>>,
     failed_child: Arc<Mutex<Option<ChildGuard>>>,
     execution: Option<Arc<crate::execution::CoreExecutionGuard>>,
@@ -458,6 +462,8 @@ impl CoreManager {
             next_boot_launch: None,
             #[cfg(target_os = "linux")]
             retained_stop: None,
+            #[cfg(target_os = "linux")]
+            qualified_off: None,
             watchdog_handle: None,
             failed_child: Arc::new(Mutex::new(None)),
             execution: None,
@@ -539,6 +545,14 @@ impl CoreManager {
         .map_err(|_| ReapError::TimedOut)?
         .map_err(|_| ReapError::Unknown)?;
         wait_for_reap(receipt, deadline).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn qualified_off_sender(&self) -> Option<tokio::sync::mpsc::Sender<qualified_off::Request>> {
+        self.qualified_off
+            .as_ref()
+            .filter(|sender| !sender.is_closed())
+            .cloned()
     }
 
     async fn start_core_with_cancel(
@@ -723,7 +737,22 @@ impl CoreManager {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let watchdog_config = watchdog_config();
         #[cfg(target_os = "linux")]
+        let qualified = child_guard.scoped_tun_cancel.is_some();
+        #[cfg(target_os = "linux")]
+        let mut qualified_off = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.qualified_off = None;
+        }
+        #[cfg(target_os = "linux")]
         let scoped_stop = match self.next_boot_launch.take() {
+            Some(launch) if startup == StartupReadiness::RetainedBoot && qualified => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(1);
+                self.retained_stop = None;
+                self.qualified_off = Some(sender);
+                qualified_off = Some((launch, receiver));
+                None
+            }
             Some(launch) if startup == StartupReadiness::RetainedBoot => {
                 let (sender, receiver) = tokio::sync::mpsc::channel(1);
                 self.retained_stop = Some(sender);
@@ -754,7 +783,39 @@ impl CoreManager {
                     &mut shutdown_rx,
                 );
                 #[cfg(target_os = "linux")]
-                let transition = if let Some((launch, mut requests)) = scoped_stop {
+                let transition = if let Some((launch, mut requests)) = qualified_off {
+                    let selected = qualified_off::select(readiness, &mut requests, &launch, pid).await;
+                    match selected {
+                        std::ops::ControlFlow::Continue(transition) => transition,
+                        std::ops::ControlFlow::Break(request) => {
+                            match qualified_off::act(&mut pending, request, &launch).await {
+                                qualified_off::Next::Exited => {
+                                    pending.drain_output().await;
+                                    shared_status.write().stopped();
+                                    remove_core_runtime_record().await;
+                                    return Ok(());
+                                }
+                                qualified_off::Next::RouteWon => {
+                                    drop(requests);
+                                    let readiness = secure_core_ipc_socket(
+                                        config.core_config.core_ipc_path.clone(),
+                                        owner.clone(),
+                                        pending.id(),
+                                        Some(tokio::time::Instant::now() + CORE_IPC_READY_TIMEOUT),
+                                    );
+                                    pending_ipc::wait(readiness, &mut shutdown_rx).await
+                                }
+                                qualified_off::Next::Uncertain => {
+                                    // No generic Term/kill fallback for an OFF attempt.
+                                    // Leave the owned process available for independent recovery/stop.
+                                    *failed_child_arc.lock().await = Some(pending);
+                                    set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                    return Err(anyhow!("scoped TUN outcome requires explicit recovery"));
+                                }
+                            }
+                        }
+                    }
+                } else if let Some((launch, mut requests)) = scoped_stop {
                     use retained_stop::{ObservedChild, ReapError, ScopedReap, authorize_reap};
                     use std::ops::ControlFlow;
                     let decision =
