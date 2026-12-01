@@ -49,6 +49,13 @@ pub async fn service_status_snapshot(owner: &AuthenticatedOwner) -> Result<Servi
     };
     #[cfg(not(target_os = "linux"))]
     let scoped_offline_tun_offer = None;
+    #[cfg(target_os = "linux")]
+    let scoped_offline_tun_disabled = active_owner
+        .as_ref()
+        .is_some_and(|active| is_active && desired.scoped_tun_off_is_authoritative(active))
+        .then_some(true);
+    #[cfg(not(target_os = "linux"))]
+    let scoped_offline_tun_disabled = None;
     ensure_owner_read_fence(active_owner.as_ref()).await?;
 
     Ok(ServiceStatusSnapshot {
@@ -65,6 +72,7 @@ pub async fn service_status_snapshot(owner: &AuthenticatedOwner) -> Result<Servi
         desired_updated_at: desired.updated_at,
         desired_persistence_error: desired.persistence_error,
         scoped_offline_tun_offer,
+        scoped_offline_tun_disabled,
     })
 }
 

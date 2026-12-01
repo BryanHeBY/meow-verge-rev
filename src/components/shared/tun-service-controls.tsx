@@ -114,7 +114,7 @@ export const TunServiceControls = ({
   )
   const active =
     // Display the user's pending ON intent, not an active TUN claim.
-    (presentation.canTurnOffOffline && Boolean(verge?.enable_tun_mode)) ||
+    (runState.bootCorePhase === 'recovering' && Boolean(verge?.enable_tun_mode)) ||
     presentation.observedServiceTunActive ||
     Boolean(verge?.enable_tun_mode && presentation.ownedCoreReady)
   const canTurnOffOffline =
@@ -136,7 +136,7 @@ export const TunServiceControls = ({
       <SwitchRow
         label={t('settings.sections.proxyControl.fields.tunMode')}
         active={active}
-        highlight={active && !canTurnOffOffline}
+        highlight={presentation.observedServiceTunActive || (active && presentation.ownedCoreReady)}
         disabled={
           working || !verge || (!presentation.canToggle && !canTurnOffOffline && !requestAction)
         }

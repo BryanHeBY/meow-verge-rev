@@ -48,7 +48,9 @@ pub(crate) async fn patch_scoped_offline_tun_off(patch: &IVerge, expected_offer:
             "Offline TUN OFF must be applied on its own"
         );
         crate::core::boot_observation::disable_qualified_pending_tun(expected_offer).await?;
-        Config::disable_tun_and_persist().await?;
+        Config::disable_tun_and_persist().await.map_err(|error| {
+            anyhow::anyhow!("TUN is OFF in the service, but the local preference has not saved: {error:#}")
+        })?;
     }
     super::reconcile_tun_availability().await;
     Ok(())

@@ -374,6 +374,8 @@ pub struct ServiceStatusSnapshot {
     pub desired_persistence_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_offline_tun_offer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_offline_tun_disabled: Option<bool>,
 }
 
 #[cfg(feature = "response")]

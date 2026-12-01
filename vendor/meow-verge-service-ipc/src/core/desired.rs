@@ -29,6 +29,9 @@ pub struct DesiredState {
     #[cfg(target_os = "linux")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_scoped_tun_off: Option<PendingScopedTunOff>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    applied_scoped_tun_off_owner: Option<u64>,
 }
 
 #[cfg(target_os = "linux")]
@@ -45,6 +48,12 @@ struct PendingScopedTunOff {
 impl DesiredState {
     pub(super) fn boot_rearm_allowed(&self) -> bool {
         self.core_should_be_running && self.pending_scoped_tun_off.is_none()
+    }
+    pub(super) fn scoped_tun_off_is_authoritative(&self, active: &ActiveOwnerState) -> bool {
+        !self.core_should_be_running
+            && self.pending_scoped_tun_off.is_none()
+            && self.persistence_error.is_none()
+            && self.applied_scoped_tun_off_owner == Some(active.generation)
     }
 }
 
@@ -120,6 +129,7 @@ pub async fn persist_owner_core_started(owner: &AuthenticatedOwner, config: &Cla
         {
             // An explicit new start supersedes the old scoped attempt.
             state.pending_scoped_tun_off = None;
+            state.applied_scoped_tun_off_owner = None;
         }
         state.last_clash_config = Some(config.clone());
         state.last_writer_config = Some(config.log_config.clone());
@@ -137,6 +147,7 @@ pub async fn persist_owner_core_stopped_by_key(owner_key: &str) -> Result<Desire
         #[cfg(target_os = "linux")]
         {
             state.pending_scoped_tun_off = None;
+            state.applied_scoped_tun_off_owner = None;
         }
     })
     .await
@@ -522,6 +533,8 @@ pub(super) async fn complete_scoped_tun_off(
         .context("boot desired generation exhausted")?;
     state.core_should_be_running = false;
     state.pending_scoped_tun_off = None;
+    state.applied_scoped_tun_off_owner = Some(active.generation);
+    state.persistence_error = None;
     persist_scoped_tun_off_state(active, state, fault).await
 }
 
@@ -934,6 +947,14 @@ mod owner_tests {
         assert!(!after_rename.core_should_be_running);
         assert_eq!(after_rename.generation, 8);
         complete_scoped_tun_off(&active, &receipt, None).await?;
+        let disk = read_owner_desired_state_resilient(&path).await;
+        assert!(disk.scoped_tun_off_is_authoritative(&active));
+        let status = crate::core::status::service_status_snapshot(&owner).await?;
+        assert_eq!(status.scoped_offline_tun_disabled, Some(true));
+        let mut newer = active.clone();
+        newer.generation += 1;
+        assert!(!disk.scoped_tun_off_is_authoritative(&newer));
+
         assert!(complete_scoped_tun_off(&active, &receipt, None).await.is_err());
         clear_active_owner().await?;
         Ok(())
