@@ -23,7 +23,9 @@ PROXY_HOST = "proxy-stage.test"
 PROXY_IP = "192.0.2.1"
 DESTINATION = "198.18.0.42:18080"
 DRIVER_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
-TUN_SWITCH = "[data-setting-target='settings.sections.system.toggles.tunMode'] input[role='switch']"
+TUN_ROW = "[data-setting-target='settings.sections.system.toggles.tunMode']"
+TUN_SWITCH = TUN_ROW + " input[type='checkbox'][aria-label]"
+TUN_TAB = "button[role='tab'][id$='-tun']"
 TUN_DEVICE = "meow-tun"
 ROW = ".MuiListItemButton-root"
 GROUP = "Synthetic Group"
@@ -192,6 +194,33 @@ class WebDriver:
             "actions": [{"type": "pointerMove", "duration": 100, "x": 0, "y": 0,
                          "origin": {DRIVER_ELEMENT: element}}]
         }]})
+
+
+def open_tun_panel(driver):
+    row = f"document.querySelector({json.dumps(TUN_ROW)})"
+    tab = f"document.querySelector({json.dumps(TUN_TAB)})"
+    switch = f"document.querySelector({json.dumps(TUN_SWITCH)})"
+    selected = f"({tab})?.getAttribute('aria-selected') === 'true'"
+    visible = f"Boolean(({row})?.getClientRects().length && ({switch}))"
+    if not driver.read(selected):
+        driver.click("native TUN mode tab", tab)
+    try:
+        eventually("native TUN tab is selected", lambda: driver.read(selected), seconds=5)
+        eventually("visible packaged TUN row and accessible checkbox", lambda: driver.read(visible))
+    except AssertionError:
+        snapshot = driver.read(f"""({{
+            tabCount:document.querySelectorAll('[role=tab]').length,
+            tunTab:Boolean({tab}),
+            tunSelected:({tab})?.getAttribute('aria-selected') === 'true',
+            rowPresent:Boolean({row}),
+            rowRects:({row})?.getClientRects().length ?? 0,
+            checkboxCount:({row})?.querySelectorAll('input[type=checkbox]').length ?? 0,
+            switchRole:({switch})?.getAttribute('role') === 'switch',
+            domReady:document.readyState === 'complete'
+        }})""")
+        print("TUN panel structure:", json.dumps(snapshot, sort_keys=True), flush=True)
+        raise
+    return switch, visible
 
 
 def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_window=False, cold_digest=None):
@@ -418,11 +447,7 @@ class ColdBoot:
         return result
 
     def exercise(self, driver):
-        tun = f"document.querySelector({json.dumps(TUN_SWITCH)})"
-        row_visible = f"Boolean(({tun})?.getClientRects().length)"
-        driver.click("TUN tab before installed daemon becomes reachable",
-                     "[...document.querySelectorAll('[role=tab]')].find(x=>x.textContent.includes('虚拟网卡模式'))")
-        eventually("visible packaged TUN row", lambda: driver.read(row_visible))
+        tun, row_visible = open_tun_panel(driver)
         assert driver.read(f"({tun}).disabled") and not driver.read(f"({tun}).checked")
         self.assert_no_daemon_or_route()
         app = self.process_ids("meow-verge-rev")
@@ -571,7 +596,6 @@ def exercise(driver, events, peer_input):
             "x.title.split('\\n')[0]==='Synthetic Node')?.closest('.MuiListItemButton-root')")
     group_test = f"({group})?.querySelector('button[title=\"延迟测试\"]')"
     value = f"({node})?.querySelector('.the-delay')?.textContent.trim()"
-    tun_switch = f"document.querySelector({json.dumps(TUN_SWITCH)})"
     home = text_row("首页")
     proxies = text_row("代理")
 
@@ -584,7 +608,7 @@ def exercise(driver, events, peer_input):
 
     def toggle(enabled):
         driver.click("sidebar Home", home)
-        driver.click("Home TUN tab", "[...document.querySelectorAll('[role=tab]')].find(x=>x.textContent.includes('虚拟网卡模式'))")
+        tun_switch, _visible = open_tun_panel(driver)
         assert driver.read(f"({tun_switch})?.checked") is (not enabled)
         driver.click("native TUN switch", tun_switch)
         eventually(f"TUN switch commits {enabled}", lambda: driver.read(f"({tun_switch})?.checked") is enabled)
