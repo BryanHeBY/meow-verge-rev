@@ -2,7 +2,7 @@
 // This is an installed-app test, not a code-path shortcut through the core CLI.
 import { spawn, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, writeFile, access } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, writeFile, access } from 'node:fs/promises'
 import { createServer, createConnection } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -55,6 +55,68 @@ async function capture() {
 
 async function fixtureRouteIndex() {
   return Number(await ps(`(Find-NetRoute -RemoteIPAddress '${DEST}' | Where-Object DestinationPrefix | Select-Object -First 1).InterfaceIndex`))
+}
+
+async function privateDiagnosticTail(file) {
+  try {
+    const text = await readFile(file, 'utf8')
+    return text.split(/\r?\n/).filter((line) =>
+      /failed|error|panic|webview|Edge|singleton|启动|窗口/i.test(line))
+      .slice(-8).map((line) => line.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]').slice(0, 260))
+  } catch {
+    return []
+  }
+}
+
+async function webviewDiagnostics(app, directory, expectedPort, browserLog, output) {
+  const snapshot = await ps(String.raw`
+    $appProcess = Get-CimInstance Win32_Process -Filter "ProcessId=${app.pid ?? 0}";
+    $runner = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}";
+    $runtime = @(Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients','HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients' -ErrorAction SilentlyContinue |
+      Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { $_.name -match 'WebView2' } | ForEach-Object pv | Sort-Object -Unique);
+    $related = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+      Where-Object { $_.ParentProcessId -eq ${app.pid ?? 0} -or $_.CommandLine -match '--remote-debugging-port=${expectedPort}(\s|$)' } |
+      ForEach-Object { @{pid=$_.ProcessId; parent=$_.ParentProcessId; session=$_.SessionId;
+        requestedPort=($_.CommandLine -match '--remote-debugging-port=${expectedPort}(\s|$)')} });
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ${expectedPort} -ErrorAction SilentlyContinue |
+      ForEach-Object { @{address=$_.LocalAddress; pid=$_.OwningProcess} });
+    @{ child=$appProcess.ProcessId; childSession=$appProcess.SessionId; runnerSession=$runner.SessionId;
+       webviewRuntime=$runtime; browsers=$related; listeners=$listeners } | ConvertTo-Json -Compress -Depth 5
+  `).catch((error) => `Process snapshot failed: ${error.code ?? error.name}`)
+  console.error('Installed desktop launch evidence:', JSON.stringify({
+    exitCode: app.exitCode, signal: app.signalCode, snapshot,
+    output: output.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]'),
+    appLog: await privateDiagnosticTail(join(directory, 'logs', 'latest.log')),
+    browserLog: await privateDiagnosticTail(browserLog),
+  }))
+}
+
+async function waitForInstalledWebview(app, port, launchFailure) {
+  const deadline = Date.now() + 90_000
+  let observation = 'no listener response'
+  while (Date.now() < deadline) {
+    if (launchFailure()) throw new Error(`Installed app could not launch: ${launchFailure().code ?? launchFailure().name}`)
+    if (app.exitCode !== null || app.signalCode !== null) {
+      throw new Error(`Installed app exited before WebView2 connected: ${app.exitCode ?? app.signalCode}`)
+    }
+    try {
+      const endpoint = `http://127.0.0.1:${port}`
+      const result = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(1500) })
+      if (!result.ok) {
+        observation = `DevTools target list returned HTTP ${result.status}`
+      } else {
+        const targets = await result.json()
+        const page = targets.find((target) => target.type === 'page' &&
+          /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?:[/:]|$)/.test(target.url))
+        if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+        observation = `CDP connected; ${targets.length} target(s), no installed Tauri page`
+      }
+    } catch (error) {
+      observation = `DevTools loopback unavailable: ${error.cause?.code ?? error.code ?? error.name}`
+    }
+    await delay(350)
+  }
+  throw new Error(`Timed out waiting for installed WebView2: ${observation}`)
 }
 
 function cdp(url) {
@@ -148,6 +210,7 @@ async function main() {
   assert.equal(process.arch, 'x64')
   assert.equal(process.env.GITHUB_ACTIONS, 'true')
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+  assert.ok(process.env.RUNNER_TEMP, 'isolated runner temp must exist')
   assert.equal(await ps('[bool]([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'), 'True', 'the fresh runner must be elevated')
   const baseline = await capture()
   assert.equal(baseline.serviceExists, false)
@@ -184,17 +247,32 @@ async function main() {
   try {
     await writeFixture(dataDir, await listen(proxy))
     const port = await loopbackPort()
-    const appEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toLowerCase().endsWith('_proxy')))
-    appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`
-    app = spawn(executable, [], { env: appEnv, stdio: 'ignore' })
+    const browserDir = await mkdtemp(join(process.env.RUNNER_TEMP, 'mvr-webview2-'))
+    const browserLog = join(browserDir, 'chromium.log')
+    const appEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !name.toLowerCase().endsWith('_proxy') && !name.toUpperCase().startsWith('WEBVIEW2_')))
+    // Separate browser profile: no reused WebView process or locked inherited
+    // UDF can hide the per-launch CDP port on the disposable native runner.
+    appEnv.WEBVIEW2_USER_DATA_FOLDER = browserDir
+    appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port} --enable-logging --log-file="${browserLog}"`
+    app = spawn(executable, [], { cwd: installDir, env: appEnv, stdio: ['ignore', 'pipe', 'pipe'] })
     let launchError
+    let appOutput = ''
+    for (const output of [app.stdout, app.stderr]) {
+      output.on('data', (bytes) => {
+        appOutput = (appOutput + bytes.toString('utf8')).slice(-1600)
+      })
+    }
     app.on('error', (error) => { launchError = error })
-    const endpoint = await poll('installed WebView2', async () => {
-      if (launchError) throw launchError
-      const result = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) })
-      return (await result.json()).find((page) =>
-        page.type === 'page' && /^https?:\/\/tauri\.localhost(?:[/:]|$)/.test(page.url))?.webSocketDebuggerUrl
-    })
+    console.log('Launched installed app process', app.pid ?? 'pending')
+    let endpoint
+    try {
+      endpoint = await waitForInstalledWebview(app, port, () => launchError)
+    } catch (error) {
+      await webviewDiagnostics(app, dataDir, port, browserLog, appOutput)
+      throw error
+    }
+    console.log('VERIFIED installed WebView2 renderer attached')
     ui = cdp(endpoint)
     const evaluate = (...args) => ui.evaluate(...args)
     const target = `document.querySelector(${JSON.stringify(SWITCH)})`
