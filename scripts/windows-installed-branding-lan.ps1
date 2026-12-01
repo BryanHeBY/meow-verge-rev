@@ -10,6 +10,9 @@ function Test-BrandPalette($Sampled, $Clear, $Yellow, $Blue, $Dark) {
   $Sampled -ge 180 -and $Clear -ge ($Sampled * 0.07) -and
     $Yellow -ge ($Sampled * 0.22) -and $Blue -le ($Sampled * 0.02) -and $Dark -ge 1
 }
+function Test-VisibleLoaded($Offscreen, $Enabled) {
+  !$Offscreen -and $Enabled
+}
 function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
   # Use the built-in Windows cryptographic provider; the child can lack
   # Microsoft.PowerShell.Utility's Get-FileHash, and the file may be large.
@@ -27,6 +30,10 @@ if ($SelfTest) {
   if (!(Test-BrandPalette 256 44 129 0 2) -or (Test-BrandPalette 256 54 56 73 0) -or
       (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
     throw 'Shell palette must accept the approved cat and reject the legacy blue, opaque, and rimless fixtures'
+  }
+  if (!(Test-VisibleLoaded $false $true) -or (Test-VisibleLoaded $true $true) -or
+      (Test-VisibleLoaded $false $false)) {
+    throw 'Only visible loaded controls qualify; offscreen and disabled controls must be rejected'
   }
   $hashFixture = [IO.Path]::GetTempFileName()
   try {
@@ -148,14 +155,15 @@ if ($counts[0].width -eq $counts[2].width -and $counts[0].height -eq $counts[2].
   throw 'Expected both distinct Windows shell icon sizes'
 }
 
-function Wait-ForValue([string]$Label, [scriptblock]$Read) {
+function Wait-ForValue([string]$Label, [scriptblock]$Read, [scriptblock]$Describe = { '' }) {
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   do {
     $value = & $Read
     if ($null -ne $value) { return $value }
     Start-Sleep -Milliseconds 200
   } while ([DateTime]::UtcNow -lt $deadline)
-  throw "Timed out awaiting $Label"
+  $detail = & $Describe
+  throw "Timed out awaiting $Label. $detail"
 }
 $root = Wait-ForValue 'the exact installed UI window' {
   $process.Refresh()
@@ -164,11 +172,25 @@ $root = Wait-ForValue 'the exact installed UI window' {
   if ($element.Current.ProcessId -ne $AppProcessId) { throw 'Wrong native UI owner' }
   $element
 }
-function Get-VisibleNamed([string]$Name) {
+function Get-Named([System.Windows.Automation.AutomationElement]$Scope, [string]$Name) {
   $condition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
-  $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
-    Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }
+  $Scope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+function Get-VisibleNamed([string]$Name) {
+  Get-Named $root $Name | Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }
+}
+function Get-AllowLanSwitch {
+  Get-Named $root 'Allow LAN' | Where-Object {
+    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox
+  }
+}
+function Describe-AllowLan {
+  $matches = @(Get-AllowLanSwitch)
+  $flags = @($matches | ForEach-Object {
+    "offscreen=$($_.Current.IsOffscreen),enabled=$($_.Current.IsEnabled)"
+  })
+  "Allow LAN checkbox candidates=$($matches.Count) [$($flags -join '; ')]"
 }
 $settings = Wait-ForValue 'the unique Settings navigation item' {
   $matches = @(Get-VisibleNamed 'Settings' | Where-Object {
@@ -183,13 +205,46 @@ if (!$settings.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::P
   throw 'Settings navigation lacks native InvokePattern'
 }
 $invoke.Invoke()
-$allowLan = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
-  $matches = @(Get-VisibleNamed 'Allow LAN' | Where-Object {
-    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox
+# Settings is a scroll container. Find the row through the app's real Settings
+# search, which locates and scrolls to the live control without toggling it.
+$search = Wait-ForValue 'the Settings search edit' {
+  $edits = @(Get-VisibleNamed 'Search settings' | Where-Object {
+    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit
   })
-  if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN switch' }
-  if ($matches.Count -eq 1) { $matches[0] }
+  if ($edits.Count -gt 1) { throw 'Ambiguous Settings search edit' }
+  if ($edits.Count -eq 1) { $edits[0] }
+} { Describe-AllowLan }
+$beforeLocate = Describe-AllowLan
+$shell = New-Object -ComObject WScript.Shell
+if (!$shell.AppActivate($AppProcessId)) { throw 'Could not activate the exact installed Settings window' }
+$search.SetFocus()
+function Assert-SearchFocused {
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if (!$focused -or $focused.Current.ProcessId -ne $AppProcessId -or
+      ![System.Windows.Automation.Automation]::Compare($focused, $search)) {
+    throw 'Refusing to send search keys outside the exact Settings edit'
+  }
 }
+Assert-SearchFocused
+$shell.SendKeys('Allow LAN')
+$null = Wait-ForValue 'an Allow LAN Settings search result' {
+  $lists = @(Get-VisibleNamed 'Search results')
+  foreach ($list in $lists) {
+    $matches = @(Get-Named $list 'Allow LAN' | Where-Object { !$_.Current.IsOffscreen })
+    if ($matches.Count -eq 1) { return $true }
+  }
+} { Describe-AllowLan }
+Assert-SearchFocused
+# Settings search handles Enter by locating the selected result and calling
+# scrollIntoView; no Enter is ever sent to a checkbox or other control.
+$shell.SendKeys('{ENTER}')
+$allowLan = Wait-ForValue 'the unique visible loaded Allow LAN switch' {
+  $matches = @(Get-AllowLanSwitch)
+  if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN switch' }
+  if ($matches.Count -eq 1 -and (Test-VisibleLoaded $matches[0].Current.IsOffscreen $matches[0].Current.IsEnabled)) {
+    $matches[0]
+  }
+} { "Before locate: $beforeLocate. After locate: $(Describe-AllowLan)." }
 $toggle = $null
 if (!$allowLan.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
   throw 'Allow LAN is not exposed as a real switch'
@@ -199,4 +254,4 @@ if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off
 }
 # Do not invoke, Toggle, or probe this listener. This check does not expose LAN.
 [pscustomobject]@{ exeSha256 = $sha; launchIcon = $counts; allowLanVisible = $true;
-  allowLanEnabled = $true; allowLanOff = $true } | ConvertTo-Json -Compress -Depth 5
+  allowLanEnabled = $true; allowLanOff = $true; beforeLocate = $beforeLocate } | ConvertTo-Json -Compress -Depth 5
