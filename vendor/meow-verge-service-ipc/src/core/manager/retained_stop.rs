@@ -33,9 +33,30 @@ pub(super) enum ReapError {
 }
 
 pub(super) enum ObservedChild<'a> {
-    Held { pid: u32, process: &'a ProcessIdentity },
-    Reaped { pid: u32, process: &'a ProcessIdentity },
+    Held {
+        pid: u32,
+        process: &'a ProcessIdentity,
+    },
+    #[cfg_attr(not(test), expect(dead_code, reason = "no durable prior reap receipt is used yet"))]
+    Reaped {
+        pid: u32,
+        process: &'a ProcessIdentity,
+    },
     Unknown,
+}
+
+pub(super) struct Request {
+    pub(super) expected: ExpectedChild,
+    pub(super) kill_by: Instant,
+    pub(super) reply: Option<oneshot::Sender<Result<ScopedReap, ReapError>>>,
+}
+
+impl Request {
+    pub(super) fn finish(&mut self, result: Result<ScopedReap, ReapError>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(result);
+        }
+    }
 }
 
 /// Check immediately on the watchdog that owns the ChildGuard. The observation
@@ -81,15 +102,18 @@ pub(super) async fn wait_for_reap(
 pub(super) async fn await_readiness_or_scoped_stop<T, C>(
     readiness: impl std::future::Future<Output = T>,
     requests: &mut tokio::sync::mpsc::Receiver<C>,
-    mut accepts: impl FnMut(&C) -> bool,
+    mut accepts: impl FnMut(&mut C) -> bool,
 ) -> std::ops::ControlFlow<C, T> {
     tokio::pin!(readiness);
     loop {
         tokio::select! {
             biased;
             request = requests.recv() => match request {
-                Some(request) if accepts(&request) => return std::ops::ControlFlow::Break(request),
-                Some(_) => {}
+                Some(mut request) => {
+                    if accepts(&mut request) {
+                        return std::ops::ControlFlow::Break(request);
+                    }
+                }
                 None => return std::ops::ControlFlow::Continue(readiness.await),
             },
             result = &mut readiness => return std::ops::ControlFlow::Continue(result),

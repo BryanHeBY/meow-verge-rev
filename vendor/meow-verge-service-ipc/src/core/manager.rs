@@ -387,6 +387,10 @@ pub struct CoreManager {
     status: Arc<parking_lot::RwLock<CoreStatusSnapshot>>,
     running_config: Option<ClashConfig>,
     watchdog_shutdown: Option<oneshot::Sender<Option<Instant>>>,
+    #[cfg(target_os = "linux")]
+    next_boot_launch: Option<retained_stop::LaunchIdentity>,
+    #[cfg(target_os = "linux")]
+    retained_stop: Option<tokio::sync::mpsc::Sender<retained_stop::Request>>,
     watchdog_handle: Option<JoinHandle<Result<()>>>,
     failed_child: Arc<Mutex<Option<ChildGuard>>>,
     execution: Option<Arc<crate::execution::CoreExecutionGuard>>,
@@ -435,6 +439,10 @@ impl CoreManager {
             status: Arc::clone(&CORE_STATUS),
             running_config: None,
             watchdog_shutdown: None,
+            #[cfg(target_os = "linux")]
+            next_boot_launch: None,
+            #[cfg(target_os = "linux")]
+            retained_stop: None,
             watchdog_handle: None,
             failed_child: Arc::new(Mutex::new(None)),
             execution: None,
@@ -477,12 +485,49 @@ impl CoreManager {
     pub(super) async fn start_boot_core(
         &mut self,
         config: ClashConfig,
-        owner: OwnerIdentity,
+        owner: &crate::core::desired::ActiveOwnerState,
+        desired_generation: u64,
         cancelled: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         let prepared = held_core::prepare(&config.core_config).await?;
-        self.start_core_with_cancel(config, owner, prepared, Some(cancelled))
-            .await
+        self.next_boot_launch = Some(retained_stop::LaunchIdentity {
+            owner_key: owner.owner_key.clone(),
+            owner_generation: owner.generation,
+            desired_generation,
+        });
+        let result = self
+            .start_core_with_cancel(config, owner.identity.clone(), prepared, Some(cancelled))
+            .await;
+        // If startup failed before watchdog hand-off, discard the launch scope.
+        self.next_boot_launch = None;
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "caller will be enabled only once offline cleanup can be proven")
+    )]
+    async fn reap_retained_for_intent(
+        &self,
+        expected: retained_stop::ExpectedChild,
+        deadline: tokio::time::Instant,
+    ) -> std::result::Result<retained_stop::ScopedReap, retained_stop::ReapError> {
+        use retained_stop::{ReapError, Request, wait_for_reap};
+        let sender = self.retained_stop.as_ref().ok_or(ReapError::Unknown)?;
+        let (reply, receipt) = oneshot::channel();
+        tokio::time::timeout_at(
+            deadline,
+            sender.send(Request {
+                expected,
+                kill_by: deadline,
+                reply: Some(reply),
+            }),
+        )
+        .await
+        .map_err(|_| ReapError::TimedOut)?
+        .map_err(|_| ReapError::Unknown)?;
+        wait_for_reap(receipt, deadline).await
     }
 
     async fn start_core_with_cancel(
@@ -666,6 +711,18 @@ impl CoreManager {
         let failed_child_arc = Arc::clone(&self.failed_child);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let watchdog_config = watchdog_config();
+        #[cfg(target_os = "linux")]
+        let scoped_stop = match self.next_boot_launch.take() {
+            Some(launch) if startup == StartupReadiness::RetainedBoot => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(1);
+                self.retained_stop = Some(sender);
+                Some((launch, receiver))
+            }
+            _ => {
+                self.retained_stop = None;
+                None
+            }
+        };
 
         let handle = tokio::spawn(async move {
             let _execution = execution;
@@ -679,12 +736,65 @@ impl CoreManager {
             if startup == StartupReadiness::RetainedBoot {
                 let mut pending = child_guard.take().expect("initial watchdog child");
                 use pending_ipc::PendingIpc;
-                match pending_ipc::wait(
+                #[cfg(target_os = "linux")]
+                let pid = pending.id();
+                let readiness = pending_ipc::wait(
                     pending.await_ipc(config.core_config.core_ipc_path.clone(), owner.clone(), startup),
                     &mut shutdown_rx,
-                )
-                .await
-                {
+                );
+                #[cfg(target_os = "linux")]
+                let transition = if let Some((launch, mut requests)) = scoped_stop {
+                    use retained_stop::{ObservedChild, ReapError, ScopedReap, authorize_reap};
+                    use std::ops::ControlFlow;
+                    let decision =
+                        retained_stop::await_readiness_or_scoped_stop(readiness, &mut requests, |request| {
+                            if tokio::time::Instant::now() >= request.kill_by {
+                                request.finish(Err(ReapError::TimedOut));
+                                return false;
+                            }
+                            let observation = pid
+                                .and_then(|pid| process_identity(pid).ok().flatten().map(|identity| (pid, identity)));
+                            let candidate = observation.as_ref().map_or(ObservedChild::Unknown, |(pid, process)| {
+                                ObservedChild::Held { pid: *pid, process }
+                            });
+                            match authorize_reap(&request.expected, &launch, candidate) {
+                                Ok(None) => true,
+                                Ok(Some(receipt)) => {
+                                    request.finish(Ok(receipt));
+                                    false
+                                }
+                                Err(error) => {
+                                    request.finish(Err(error));
+                                    false
+                                }
+                            }
+                        })
+                        .await;
+                    match decision {
+                        ControlFlow::Continue(transition) => transition,
+                        ControlFlow::Break(mut request) => {
+                            // No async work takes place between accepting the
+                            // held child and beginning termination through it.
+                            if let Err(error) = pending.terminate(term_grace(Some(request.kill_by.into_std()))).await {
+                                request.finish(Err(ReapError::TerminationFailed));
+                                *failed_child_arc.lock().await = Some(pending);
+                                set_core_lifecycle_state(ServiceLifecycleState::Fatal);
+                                return Err(error.context("could not reap the scoped retained core"));
+                            }
+                            shared_status.write().stopped();
+                            remove_core_runtime_record().await;
+                            request.finish(Ok(ScopedReap::Reaped));
+                            // The receipt is a reap only. The future IPC
+                            // caller still owns socket/routing/proxy cleanup.
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    readiness.await
+                };
+                #[cfg(not(target_os = "linux"))]
+                let transition = readiness.await;
+                match transition {
                     PendingIpc::Ready(Ok(())) => {
                         shared_status.write().pending_boot_ipc = false;
                         set_core_lifecycle_state(ServiceLifecycleState::Running);
@@ -1586,6 +1696,89 @@ while read -r input; do :; done"#,
         Ok(())
     }
 
+    #[cfg(all(target_os = "linux", feature = "test"))]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn retained_watchdog_refuses_a_stale_request_then_reaps_the_held_child() -> anyhow::Result<()> {
+        use super::{retained_stop::*, *};
+        use tokio::io::AsyncWriteExt as _;
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "core::manager::tests::proxy_cleanup_fixture_child"])
+            .env("CVS_PROXY_CLEANUP_FIXTURE_CHILD", "1")
+            .kill_on_drop(true)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = child.id().context("fixture child PID")?;
+        let identity = process_identity(pid)?.context("fixture child identity")?;
+        let (mut progress_writer, progress_receiver) = tokio::net::unix::pipe::pipe()?;
+        progress_writer.write_all(b"waiting\n").await?;
+        let guard = ChildGuard {
+            child: Some(child),
+            readers: Vec::new(),
+            startup_progress: Some(progress_receiver),
+        };
+        let launch = |desired_generation| LaunchIdentity {
+            owner_key: "isolated-fixture".into(),
+            owner_generation: 5,
+            desired_generation,
+        };
+        let mut manager = CoreManager::new();
+        manager.next_boot_launch = Some(launch(7));
+        {
+            let mut status = manager.status.write();
+            status.started(Some(pid));
+            status.pending_boot_ipc = true;
+        }
+        let reservation = Arc::new(crate::execution::CoreExecutionGuard::acquire()?);
+        manager.start_watchdog(
+            guard,
+            ClashConfig::default(),
+            OwnerIdentity::Unix {
+                uid: unsafe { platform_lib::geteuid() },
+                gid: unsafe { platform_lib::getegid() },
+            },
+            reservation,
+            StartupReadiness::RetainedBoot,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let stale = ExpectedChild {
+            launch: launch(6),
+            pid,
+            process: identity.clone(),
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(stale, deadline).await,
+            Err(ReapError::StaleLaunch)
+        );
+        let replaced = ExpectedChild {
+            launch: launch(7),
+            pid,
+            process: crate::core::process::ProcessIdentity {
+                started_at: identity.started_at + 1,
+                ..identity.clone()
+            },
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(replaced, deadline).await,
+            Err(ReapError::StaleChild)
+        );
+        assert_eq!(process_identity(pid)?, Some(identity.clone()));
+        let expected = ExpectedChild {
+            launch: launch(7),
+            pid,
+            process: identity,
+        };
+        assert_eq!(
+            manager.reap_retained_for_intent(expected, deadline).await,
+            Ok(ScopedReap::Reaped)
+        );
+        manager.stop_watchdog(None).await?;
+        assert!(process_identity(pid)?.is_none());
+        assert!(manager.status.read().core_pid.is_none());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn core_output_bounds_long_lines_and_continues_after_invalid_utf8() {
         let mut input = vec![b'x'; super::MAX_CORE_LINE_BYTES * 32];
@@ -1665,6 +1858,5 @@ mod windows_pipe_tests {
     }
 }
 
-// Not linked into service behavior until exact-child and network cleanup are qualified.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod retained_stop;
