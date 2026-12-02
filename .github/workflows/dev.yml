@@ -149,6 +149,20 @@ jobs:
           pnpm i
           pnpm run prebuild ${{ matrix.target }}
 
+      - name: Attest exact Windows core from committed pin and prebuild bytes
+        id: attest_windows_core
+        if: matrix.id == 'windows' && inputs.run_windows && inputs.windows_native_tun
+        shell: pwsh
+        run: |
+          node --test scripts/seal-windows-native-tun-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $evidence = node scripts/seal-windows-native-tun-package.mjs --attest-prebuild | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $evidence.coreCommit -cnotmatch '^[a-f0-9]{40}$' -or $evidence.sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Could not attest exact Windows core before bundling'
+          }
+          "coreCommit=$($evidence.coreCommit)" >> $env:GITHUB_OUTPUT
+          "coreSha256=$($evidence.sha256)" >> $env:GITHUB_OUTPUT
+
       - name: Release ${{ env.TAG_CHANNEL }} Version
         if: github.event.inputs[matrix.input] == 'true'
         run: pnpm release-version ${{ env.TAG_NAME }}
@@ -182,6 +196,8 @@ jobs:
         env:
           NATIVE_TUN_EDITION: ${{ matrix.id == 'windows' && inputs.windows_native_tun }}
           MVR_TARGET: ${{ matrix.target }}
+          MVR_EXPECTED_BUILD_CORE_COMMIT: ${{ steps.attest_windows_core.outputs.coreCommit }}
+          MVR_EXPECTED_BUILD_CORE_SHA256: ${{ steps.attest_windows_core.outputs.coreSha256 }}
           MVR_TUN_ARCHIVE_RECIPIENT: ${{ matrix.id == 'windows' && inputs.windows_native_tun && inputs.windows_native_tun_archive_recipient || '' }}
         run: ./scripts/verify-windows-native-tun-package.ps1
 

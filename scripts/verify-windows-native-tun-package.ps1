@@ -47,11 +47,9 @@ if ($env:MVR_TUN_ARCHIVE_RECIPIENT) {
     }
     $corePayload = @($payload | Where-Object Name -EQ 'verge-meow.exe')
     if ($corePayload.Count -ne 1) { throw 'Expected exactly one embedded Meow core' }
-    $coreCommit = (git -C vendor/meow-rs rev-parse HEAD)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not verify embedded Meow source revision' }
     $coreHash = (Get-FileHash -LiteralPath $corePayload[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $bundle = Join-Path $env:RUNNER_TEMP 'windows-native-tun-x64.mvr-sealed'
-    node scripts/seal-windows-native-tun-package.mjs ($bundles[0].FullName) ($corePayload[0].FullName) $bundle $coreCommit
+    node scripts/seal-windows-native-tun-package.mjs ($bundles[0].FullName) ($corePayload[0].FullName) $bundle
     if ($LASTEXITCODE -ne 0) { throw 'Could not seal the exact verified installer' }
     "packedCoreSha256=$coreHash" >> $env:GITHUB_OUTPUT
 }
