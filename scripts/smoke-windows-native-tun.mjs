@@ -76,6 +76,19 @@ export function assertFixtureRouteIsolation(baseline, observed, owned = null) {
     'the exact fixture host route is reserved for the test-owned adapter')
 }
 
+// On a core restart the adapter can change, or Windows can reuse its
+// interface index. Never reuse a surviving route unless it is still owned.
+export function fixtureRouteAction(baseline, snapshot, index) {
+  assert.ok(Number.isSafeInteger(index) && index > 0, 'verified Windows adapter index required')
+  assertFixtureRouteIsolation(baseline, snapshot, snapshot.fixture.length ? index : null)
+  return snapshot.fixture.length ? 'reuse' : 'create'
+}
+
+function combineFailures(primary, cleanup) {
+  if (!primary) return cleanup
+  return new AggregateError([primary, cleanup], `${primary.message}; cleanup also failed: ${cleanup.message}`)
+}
+
 async function configureFixtureRoute(index) {
   assert.ok(Number.isSafeInteger(index) && index > 0, 'verified Windows adapter index required')
   await ps(`New-NetRoute -DestinationPrefix '${FIXTURE_PREFIX}' -InterfaceIndex ${index}
@@ -84,9 +97,18 @@ async function configureFixtureRoute(index) {
 
 async function removeFixtureRoute(index) {
   assert.ok(Number.isSafeInteger(index) && index > 0, 'verified Windows adapter index required')
-  await ps(`$route = Get-NetRoute -DestinationPrefix '${FIXTURE_PREFIX}' -InterfaceIndex ${index}
-    -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue;
-    if ($route) { $route | Remove-NetRoute -Confirm:$false }`.replace(/\n\s*/g, ' '))
+  await ps(`$route = @(Get-NetRoute -PolicyStore ActiveStore | Where-Object {
+      $_.DestinationPrefix -eq '${FIXTURE_PREFIX}' -and $_.InterfaceIndex -eq ${index} -and $_.NextHop -eq '0.0.0.0'
+    });
+    if ($route) {
+      try { $route | Remove-NetRoute -Confirm:$false }
+      catch {
+        $stillPresent = @(Get-NetRoute -PolicyStore ActiveStore | Where-Object {
+          $_.DestinationPrefix -eq '${FIXTURE_PREFIX}' -and $_.InterfaceIndex -eq ${index} -and $_.NextHop -eq '0.0.0.0'
+        });
+        if ($stillPresent.Count -ne 0) { throw }
+      }
+    }`.replace(/\n\s*/g, ' '))
 }
 
 async function fixtureRouteIndex() {
@@ -286,6 +308,7 @@ async function main() {
   let app
   let fixtureRouteOwner
   let appOutput = ''
+  let failure
   try {
     assert.match(expectedAppDigest, /^[a-f0-9]{64}$/, 'expected exact packaged application digest')
     assert.equal(await digest(executable), expectedAppDigest, 'installed app matches the NSIS payload')
@@ -387,30 +410,48 @@ async function main() {
     async function verifyLiveAndSavedLan(expected) {
       await poll(`live service-owned mixed listener and saved allow-lan=${expected}`, async () => {
         const snapshot = await capture()
-        assertFixtureRouteIsolation(baseline, snapshot, owned)
         const cores = snapshot.core.filter(({ owner }) => owner === snapshot.servicePid)
-        if (cores.length !== 1 || await digest(cores[0].path) !== packagedDigest) return false
+        if (!snapshot.servicePid || snapshot.tun.length !== 1 || cores.length !== 1 ||
+            !cores[0].path || await digest(cores[0].path) !== packagedDigest) return false
+        const adapter = snapshot.tun[0]
+        const routeAction = fixtureRouteAction(baseline, snapshot, adapter)
         const rows = await mixedListenerOwners()
         if (!rows.length || !rows.every(({ pid }) => pid === cores[0].pid)) return false
         const correctBinding = expected
           ? rows.some(({ address }) => ['0.0.0.0', '::'].includes(address))
           : rows.every(({ address }) => ['127.0.0.1', '::1'].includes(address))
-        return correctBinding && (await readSavedAllowLan(join(dataDir, 'config.yaml'))) === expected
+        if (!correctBinding || (await readSavedAllowLan(join(dataDir, 'config.yaml'))) !== expected) return false
+        if (routeAction === 'create') {
+          fixtureRouteOwner = adapter
+          await configureFixtureRoute(adapter)
+        } else {
+          fixtureRouteOwner = adapter
+        }
+        assertFixtureRouteIsolation(baseline, await capture(), adapter)
+        if ((await fixtureRouteIndex()) !== adapter || !(await directFixtureRequest())) return false
+        assertFixtureRouteIsolation(baseline, await capture(), adapter)
+        return true
       })
       console.log('VERIFIED native Allow LAN switch, live service listener and persisted value:', expected)
     }
     const branding = await selectLan('Inspect', false)
     console.log('VERIFIED installed Desktop icon at both shell sizes', JSON.stringify(branding.launchIcon))
     await verifyLiveAndSavedLan(false)
+    let transitionFailure
     try {
       await selectLan('Enable', true)
       await verifyLiveAndSavedLan(true)
-    } finally {
-      // Return the disposable runner listener to loopback even if the On assertion fails.
+    } catch (error) {
+      transitionFailure = error
+    }
+    try {
       await selectLan('Disable', false)
       await verifyLiveAndSavedLan(false)
+    } catch (error) {
+      transitionFailure = combineFailures(transitionFailure, error)
     }
-    assertFixtureRouteIsolation(baseline, await capture(), owned)
+    if (transitionFailure) throw transitionFailure
+    assertFixtureRouteIsolation(baseline, await capture(), fixtureRouteOwner)
     // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
     await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
     await poll('native application and TUN cleanup', async () => {
@@ -429,21 +470,30 @@ async function main() {
       appLog: await privateDiagnosticTail(join(dataDir, 'logs', 'latest.log')),
       output: appOutput.replace(/(secret|token|authorization|password)\s*[:=]\s*\S+/gi, '$1=[redacted]'),
     }))
-    throw error
+    failure = error
   } finally {
+    async function cleanup(step) {
+      try { await step() }
+      catch (error) { failure = combineFailures(failure, error) }
+    }
+    await cleanup(async () => {
+      if (fixtureRouteOwner != null) await removeFixtureRoute(fixtureRouteOwner)
+    })
     app?.kill()
     proxy.close()
-    if (fixtureRouteOwner != null) await removeFixtureRoute(fixtureRouteOwner)
-    if ((await capture()).serviceExists) {
-      // The test explicitly installed the service from the UI; remove it via
-      // the matching packaged helper, not a generic delete-service command.
+    await cleanup(async () => {
+      if (!(await capture()).serviceExists) return
+      // Only the packaged helper should remove the service installed by the app.
       await run(join(installDir, 'resources', 'meow-verge-service-uninstall.exe'), [], { timeout: 90_000 })
       await poll('test service removed by its packaged helper', async () => !(await capture()).serviceExists)
-    }
-    await run(join(installDir, 'uninstall.exe'), ['/S'], { timeout: 120_000 })
-    assertFixtureRouteIsolation(baseline, await capture())
-    console.log('VERIFIED packaged SCM teardown, package uninstall and final route sentinel')
+    })
+    await cleanup(async () => {
+      await run(join(installDir, 'uninstall.exe'), ['/S'], { timeout: 120_000 })
+      assertFixtureRouteIsolation(baseline, await capture())
+      console.log('VERIFIED package uninstall and final route sentinel')
+    })
   }
+  if (failure) throw failure
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
