@@ -22,6 +22,7 @@ interface ProxySwitchProps {
 interface SwitchRowProps {
   label: string
   active: boolean
+  effective?: boolean
   disabled?: boolean
   infoTitle: string
   onInfoClick?: () => void
@@ -32,13 +33,11 @@ interface SwitchRowProps {
   highlight?: boolean
 }
 
-/**
- * 抽取的子组件：统一的开关 UI
- * active = 真实状态OS/配置 乐观更新
- */
+/** The switch shows the requested value; the icon may show observed state. */
 export const SwitchRow = ({
   label,
   active,
+  effective = active,
   disabled,
   infoTitle,
   onInfoClick,
@@ -90,7 +89,7 @@ export const SwitchRow = ({
       }}
     >
       <Box sx={{ display: 'flex', alignItems: 'center' }}>
-        {active ? (
+        {effective ? (
           <PlayCircleOutlineRounded sx={{ color: 'success.main', mr: 1 }} />
         ) : (
           <PauseCircleOutlineRounded sx={{ color: 'text.disabled', mr: 1 }} />
@@ -126,8 +125,7 @@ const ProxyControlSwitches = ({
   noRightPadding = false,
 }: ProxySwitchProps) => {
   const { t } = useTranslation()
-  const { indicator: systemProxyIndicator, toggleSystemProxy } =
-    useSystemProxyState()
+  const { requested, indicator, toggleSystemProxy } = useSystemProxyState()
   const { runState, isLoading } = useSystemState()
   const sysproxyRef = useRef<DialogRef>(null)
 
@@ -144,12 +142,13 @@ const ProxyControlSwitches = ({
     <Box sx={{ width: '100%', pr: noRightPadding ? 1 : 2 }}>
       <SwitchRow
         label={t('settings.sections.proxyControl.fields.systemProxy')}
-        active={systemProxyIndicator}
+        active={requested}
+        effective={indicator}
         infoTitle={t('settings.sections.proxyControl.tooltips.systemProxy')}
         onInfoClick={() => sysproxyRef.current?.open()}
         onToggle={handleSystemProxyToggle}
         onError={onError}
-        highlight={systemProxyIndicator}
+        highlight={indicator}
       />
       <SysproxyViewer ref={sysproxyRef} />
     </Box>

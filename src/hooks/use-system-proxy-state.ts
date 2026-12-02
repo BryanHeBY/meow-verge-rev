@@ -121,6 +121,7 @@ export const useSystemProxyState = () => {
     revalidateQueries([['getSystemProxy'], ['getAutoProxy']])
 
   return {
+    requested: verge?.enable_system_proxy ?? false,
     indicator,
     toggleSystemProxy,
     invalidateProxyState,
