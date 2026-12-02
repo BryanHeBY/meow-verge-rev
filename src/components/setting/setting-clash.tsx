@@ -3,7 +3,7 @@ import { MenuItem, Select, TextField, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { getBaseConfig, type LogLevel } from 'tauri-plugin-mihomo-api'
+import type { LogLevel } from 'tauri-plugin-mihomo-api'
 
 import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
 import { useClash } from '@/hooks/use-clash'
@@ -11,7 +11,7 @@ import { useClashLog } from '@/hooks/use-clash-log'
 import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useVerge } from '@/hooks/use-verge'
-import { invoke_uwp_tool, setDnsOverride } from '@/services/cmds'
+import { getClashInfo, invoke_uwp_tool, setDnsOverride } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { useQuery } from '@/services/query-client'
@@ -38,7 +38,7 @@ const SettingClash = ({ onError }: Props) => {
   const generation = useRunState()?.coreConnectionGeneration ?? null
   const allowLan = useQuery({
     queryKey: ['getLiveAllowLan', generation],
-    queryFn: async () => (await getBaseConfig()).allowLan,
+    queryFn: async () => (await getClashInfo()).allow_lan_effective,
     enabled: generation != null,
     retry: false,
   })

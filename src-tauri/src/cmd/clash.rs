@@ -21,21 +21,68 @@ pub async fn copy_clash_env() -> CmdResult {
     feat::copy_clash_env().await.stringify_err()
 }
 
+// The LAN setting needs only this explicit live flag. Parsing the full
+// Mihomo config would fail on unrelated Meow extensions (e.g. a string
+// `tun.auto-route`), while reading saved YAML can misrepresent the current core.
+#[derive(serde::Deserialize)]
+struct LiveAllowLan {
+    #[serde(rename = "allow-lan")]
+    enabled: bool,
+}
+
+async fn read_live_allow_lan() -> Option<bool> {
+    let manager = CoreManager::global();
+    let generation = manager.current_core_readiness_generation()?;
+    let request = handle::Handle::mihomo()
+        .load_ctx()
+        .build_request(reqwest::Method::GET, "/configs")
+        .ok()?
+        .timeout(std::time::Duration::from_secs(2));
+    let flag = request
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json::<LiveAllowLan>()
+        .await
+        .ok()?;
+    (manager.current_core_readiness_generation() == Some(generation)).then_some(flag.enabled)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_clash_info() -> CmdResult<ClashInfo> {
     let mut info = Config::clash().await.data_arc().get_client_info();
-    let manager = CoreManager::global();
-    let generation = manager.current_core_readiness_generation();
-    let runtime = Config::runtime().await.data_arc();
-    if generation.is_some() && generation == manager.current_core_readiness_generation() {
-        info.allow_lan_effective = runtime
-            .config
-            .as_ref()
-            .and_then(|mapping| mapping.get("allow-lan"))
-            .and_then(serde_yaml_ng::Value::as_bool);
-    }
+    info.allow_lan_effective = read_live_allow_lan().await;
     Ok(info)
+}
+
+#[cfg(test)]
+mod live_allow_lan_tests {
+    use super::LiveAllowLan;
+
+    #[test]
+    fn reads_explicit_flag_with_meow_specific_tun_fields() -> serde_json::Result<()> {
+        let on: LiveAllowLan =
+            serde_json::from_str(r#"{"allow-lan":true,"tun":{"enable":true,"auto-route":"global"}}"#)?;
+        let off: LiveAllowLan =
+            serde_json::from_str(r#"{"allow-lan":false,"tun":{"enable":true,"auto-route":"global"}}"#)?;
+        assert!(on.enabled);
+        assert!(!off.enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_invalid_flags_are_not_mistaken_for_off() {
+        for body in [
+            r#"{"tun":{"auto-route":"global"}}"#,
+            r#"{"allow-lan":null}"#,
+            r#"{"allow-lan":"false"}"#,
+        ] {
+            assert!(serde_json::from_str::<LiveAllowLan>(body).is_err());
+        }
+    }
 }
 
 #[tauri::command]
