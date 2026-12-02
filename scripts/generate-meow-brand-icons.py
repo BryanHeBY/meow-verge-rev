@@ -14,7 +14,7 @@ APP_ICON = ROOT / "src/assets/image/meow-verge-app-icon.svg"
 ICONS = ROOT / "src-tauri/icons"
 COLORED_TRAY_SOURCES = {
     "tray-icon": ICONS / "sources/cat-gray-white.svg",
-    "tray-icon-sys": APP_ICON,
+    "tray-icon-sys": ICONS / "sources/cat-yellow.svg",
     "tray-icon-tun": ICONS / "sources/cat-sky-blue.svg",
 }
 NS = {"svg": "http://www.w3.org/2000/svg"}
@@ -82,6 +82,16 @@ def generate(resvg, *, tray_only=False):
             sizes = (16, 24, 32, 48, 64, 128, 256)
             run("magick", *(str(p) for p in scaled(base, sizes, "app")), str(ICONS / "icon.ico"))
 
+        for name, source in COLORED_TRAY_SOURCES.items():
+            png = work / f"{name}.png"
+            run(resvg, str(source), str(png))
+            frames = scaled(png, (16, 24, 32, 48, 64, 256), name)
+            run("magick", *(str(frame) for frame in frames), str(ICONS / f"{name}.ico"))
+
+        if tray_only:
+            generate_windows_tray_icons()
+            return
+
         paths = ET.parse(MARK).getroot().find("svg:g", NS).findall("svg:path", NS)
         outline, face = (paths[i].attrib["d"] for i in (1, 3))
         geometry = f"{outline} {face}"
@@ -104,19 +114,12 @@ def generate(resvg, *, tray_only=False):
                    'fill="#FFF" fill-rule="evenodd"/>')
             for name, (light, dark) in round_colors.items()
         }
-        for name, source in COLORED_TRAY_SOURCES.items():
-            png = work / f"{name}.png"
-            run(resvg, str(source), str(png))
-            frames = scaled(png, (16, 24, 32, 48, 64, 256), name)
-            run("magick", *(str(frame) for frame in frames), str(ICONS / f"{name}.ico"))
-
         variants = round_icons
-        if not tray_only:
-            variants.update(
-                (name, f'<path d="{geometry}" transform="translate(1 1) scale(.86)" '
-                       f'fill="#000000" fill-rule="evenodd"/>{badge}')
-                for name, badge in templates.items()
-            )
+        variants.update(
+            (name, f'<path d="{geometry}" transform="translate(1 1) scale(.86)" '
+                   f'fill="#000000" fill-rule="evenodd"/>{badge}')
+            for name, badge in templates.items()
+        )
         for name, shape in variants.items():
             svg = work / f"{name}.svg"
             png = svg.with_suffix(".png")
