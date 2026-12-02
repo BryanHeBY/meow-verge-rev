@@ -105,7 +105,7 @@ jobs:
             xvfb xdotool dbus-daemon iproute2 kmod util-linux
 
       - name: Install native GUI smoke dependencies
-        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' || (github.event_name == 'push' && github.ref_name == 'dev') }}
         run: |
           sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver \
             libglib2.0-bin dconf-service gsettings-desktop-schemas
@@ -258,7 +258,7 @@ jobs:
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
       - name: Verify packaged IPv4 TUN cold boot and GUI off/on/off
-        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
+        if: ${{ inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' || (github.event_name == 'push' && github.ref_name == 'dev') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -297,6 +297,9 @@ jobs:
             grep -Fx "VERIFIED private dconf recovered proxy=$saved_proxy" "$settings_receipt"
             grep -Fx 'VERIFIED native Allow LAN toggled on/off with live and persisted values' "$settings_receipt"
             grep -Fx 'VERIFIED reattached GUI can make an authorized TUN change' "$settings_receipt"
+            if [[ "$saved_proxy" == on ]]; then
+              grep -Fx 'VERIFIED reattachment with a pre-upgrade cached core digest' "$settings_receipt"
+            fi
           done
           scoped_receipt=arm64-dev-artifact/NATIVE_SCOPED_OFFLINE_TUN_RECEIPT
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" MVR_TEST_SCOPED_OFFLINE_TUN=1 bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" | tee "$scoped_receipt"

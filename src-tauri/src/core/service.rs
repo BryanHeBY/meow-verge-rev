@@ -246,11 +246,20 @@ pub(super) async fn verify_saved_recovered_session() -> Option<VerifiedRecovered
     .await
     .ok()?
     .ok()?;
-    let evidence = response.data.filter(|data| {
-        response.code == 0
-            && data.active_generation == saved.proof().generation
-            && data.core_sha256 == saved.core_sha256()
-    })?;
+    let evidence = response
+        .data
+        .filter(|data| response.code == 0 && data.active_generation == saved.proof().generation)?;
+    // An in-place package update changes the approved executable, but not
+    // the authenticated owner lease. Only the current trusted package can
+    // corroborate a service receipt that differs from the saved digest.
+    let package_digest = if evidence.core_sha256 == saved.core_sha256() {
+        None
+    } else {
+        trusted_linux_package_core_digest().await.ok()
+    };
+    if !recovered_core_digest_matches(&evidence.core_sha256, saved.core_sha256(), package_digest.as_deref()) {
+        return None;
+    }
     Some(VerifiedRecoveredSession {
         credentials,
         proof: Arc::new(saved.proof().clone()),
@@ -776,7 +785,34 @@ async fn verified_tun_digest(core_path: &str) -> Result<std::string::String> {
     {
         return Err(VerifiedTunRefusal("服务不支持验证 TUN 内核身份".into()).into());
     }
+    trusted_linux_package_core_digest().await
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[test]
+fn recovered_core_digest_only_follows_an_attested_package_upgrade() {
+    assert!(recovered_core_digest_matches("old", "old", None));
+    assert!(recovered_core_digest_matches("new", "old", Some("new")));
+    assert!(!recovered_core_digest_matches("new", "old", None));
+    assert!(!recovered_core_digest_matches("unrelated", "old", Some("new")));
+}
+
+#[cfg(target_os = "linux")]
+fn recovered_core_digest_matches(receipt: &str, saved: &str, trusted_package: Option<&str>) -> bool {
+    receipt == saved || trusted_package == Some(receipt)
+}
+
+#[cfg(target_os = "linux")]
+async fn trusted_linux_package_core_digest() -> Result<std::string::String> {
+    use clash_verge_service_ipc::linux_package;
+
     tokio::task::spawn_blocking(|| -> std::io::Result<std::string::String> {
+        if !linux_package::binaries_are_trusted() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "untrusted system Meow package",
+            ));
+        }
         use sha2::{Digest as _, Sha256};
         use std::io::{BufRead as _, BufReader};
         let mut reader = BufReader::new(std::fs::File::open(linux_package::CORE)?);

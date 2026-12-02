@@ -420,11 +420,18 @@ class ColdBoot:
         directory.mkdir(mode=0o700)
         token_file = directory / "proof.json"
         root = self.preferences.parent.resolve()
+        # Model the desktop proof that survives a package replacement on
+        # disk. The service below still launches and attests the *real* new
+        # packaged executable; only the old desktop cache field is stale.
+        predecessor_digest = hashlib.sha256(b"previous installed Meow core").hexdigest()
+        cached_digest = predecessor_digest if self.settings_regression == "on" else self.digest
+        if self.settings_regression == "on":
+            assert cached_digest != self.digest
         contents = {
             "identity": {"Unix": {"uid": os.getuid(), "gid": os.getgid()}},
             "exact_root": str(root),
             "proof": {"generation": self.seed_status["active_generation"], "token": self.token},
-            "core_sha256": self.digest,
+            "core_sha256": cached_digest,
         }
         fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as proof:
@@ -719,6 +726,8 @@ class ColdBoot:
                 assert self.approved_worker_ids(daemon.pid) == [core_key], "reattachment replaced the core"
                 assert self.status()["active_generation"] == self.seed_status["active_generation"]
                 print("VERIFIED original owner proof reattached GUI without a new owner generation or core", flush=True)
+                if self.settings_regression == "on":
+                    print("VERIFIED reattachment with a pre-upgrade cached core digest", flush=True)
             else:
                 eventually("same GUI represents service/owner state",
                            lambda: driver.read("document.body.innerText.includes('服务已恢复上次的会话')"))
