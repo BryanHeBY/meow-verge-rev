@@ -40,13 +40,17 @@ function readGit(cwd, args) {
 }
 
 const qualifiedScopedTunRevisions = new Map([
-  ['aarch64-unknown-linux-gnu', new Set([
-    '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
-    '424c85b0578d26934a2d93addc97b6ba62559e1c',
-  ])],
-  ['x86_64-unknown-linux-gnu', new Set([
-    '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
-  ])],
+  [
+    'aarch64-unknown-linux-gnu',
+    new Set([
+      '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
+      '424c85b0578d26934a2d93addc97b6ba62559e1c',
+    ]),
+  ],
+  [
+    'x86_64-unknown-linux-gnu',
+    new Set(['194ef343d8bbb47aa8b1c8c3a3d484952c226c3e']),
+  ],
 ])
 
 /** Trusted helper build input, not a user/runtime capability override. */
