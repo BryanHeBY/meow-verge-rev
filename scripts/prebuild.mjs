@@ -239,6 +239,7 @@ async function prepareLinuxService() {
     throw new Error('The Meow pin changed before Linux service build')
   const env = await scopedTunPackageEnv({
     revision,
+    target: SIDECAR_HOST,
     sidecar: preparedMeow.sidecar,
   })
   const manifest = path.join(cwd, 'vendor/meow-verge-service-ipc/Cargo.toml')
@@ -264,6 +265,7 @@ async function prepareLinuxService() {
   const after = await verifyMeowSource(cwd)
   const finalEnv = await scopedTunPackageEnv({
     revision: after.revision,
+    target: SIDECAR_HOST,
     sidecar: preparedMeow.sidecar,
   })
   if (

@@ -298,6 +298,9 @@ jobs:
             grep -Fx 'VERIFIED native Allow LAN toggled on/off with live and persisted values' "$settings_receipt"
             grep -Fx 'VERIFIED reattached GUI can make an authorized TUN change' "$settings_receipt"
           done
+          scoped_receipt=arm64-dev-artifact/NATIVE_SCOPED_OFFLINE_TUN_RECEIPT
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" MVR_TEST_SCOPED_OFFLINE_TUN=1 bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" | tee "$scoped_receipt"
+          grep -Fx 'VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch' "$scoped_receipt"
 
       - name: Verify native Debian cold install and stateful package upgrade
         if: ${{ inputs.native_upgrade_smoke }}

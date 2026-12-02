@@ -39,19 +39,26 @@ function readGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-const qualifiedScopedTunRevisions = new Set([
-  '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
+const qualifiedScopedTunRevisions = new Map([
+  ['aarch64-unknown-linux-gnu', new Set([
+    '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
+    '424c85b0578d26934a2d93addc97b6ba62559e1c',
+  ])],
+  ['x86_64-unknown-linux-gnu', new Set([
+    '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
+  ])],
 ])
 
 /** Trusted helper build input, not a user/runtime capability override. */
 export async function scopedTunPackageEnv({
   revision,
+  target,
   sidecar,
   env = process.env,
 }) {
   const result = { ...env }
   delete result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
-  if (!qualifiedScopedTunRevisions.has(revision)) return result
+  if (!qualifiedScopedTunRevisions.get(target)?.has(revision)) return result
   const file = await fsp.open(
     sidecar,
     constants.O_RDONLY | constants.O_NOFOLLOW,

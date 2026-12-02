@@ -185,20 +185,29 @@ test('scoped TUN package digest is derived only for the exact qualified core bui
     PATH: '/fixture',
   }
   const sidecar = path.join(root, 'sidecar')
-  const revision = '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e'
+  const revision = '424c85b0578d26934a2d93addc97b6ba62559e1c'
+  const target = 'aarch64-unknown-linux-gnu'
   assert.deepEqual(
-    await scopedTunPackageEnv({ revision: '488124b', sidecar, env }),
+    await scopedTunPackageEnv({ revision: '424c85b0578d26934a2d93addc97b6ba62559e1d', target, sidecar, env }),
     { PATH: '/fixture' },
   )
   await fsp.writeFile(sidecar, 'abc')
-  assert.deepEqual(await scopedTunPackageEnv({ revision, sidecar, env }), {
+  const qualified = {
     PATH: '/fixture',
     MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256:
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-  })
+  }
+  assert.deepEqual(await scopedTunPackageEnv({ revision, target, sidecar, env }), qualified)
+  for (const unqualifiedTarget of ['x86_64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', undefined]) {
+    assert.deepEqual(await scopedTunPackageEnv({ revision, target: unqualifiedTarget, sidecar, env }),
+      { PATH: '/fixture' })
+  }
+  for (const legacyTarget of [target, 'x86_64-unknown-linux-gnu']) {
+    assert.deepEqual(await scopedTunPackageEnv({ revision: '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e', target: legacyTarget, sidecar, env }), qualified)
+  }
   const alias = path.join(root, 'link')
   if (process.platform !== 'win32') {
     await fsp.symlink(sidecar, alias)
-    await assert.rejects(scopedTunPackageEnv({ revision, sidecar: alias, env }))
+    await assert.rejects(scopedTunPackageEnv({ revision, target, sidecar: alias, env }))
   }
 })
