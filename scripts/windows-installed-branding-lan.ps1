@@ -3,15 +3,13 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Package')][int]$AppProcessId,
   [Parameter(Mandatory, ParameterSetName = 'Package')]
   [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedSha256,
+  [Parameter(ParameterSetName = 'Package')][ValidateSet('Inspect','Enable','Disable')][string]$Action = 'Inspect',
   [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
 function Test-BrandPalette($Sampled, $Clear, $Yellow, $Blue, $Dark) {
   $Sampled -ge 180 -and $Clear -ge ($Sampled * 0.07) -and
     $Yellow -ge ($Sampled * 0.22) -and $Blue -le ($Sampled * 0.02) -and $Dark -ge 1
-}
-function Test-FollowProfileAndOff($Offscreen, $Enabled, [string]$Policy, [string]$Effective) {
-  !$Offscreen -and $Enabled -and $Policy -ceq 'Follow profile' -and $Effective -ceq 'Effective: off'
 }
 function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
   # Use the built-in Windows cryptographic provider; the child can lack
@@ -26,29 +24,10 @@ function Get-VerifiedFileSha256([string]$Path, [string]$Expected) {
   if ($actual -ne $Expected) { throw 'Installed MVR does not match the packaged binary under test' }
   $actual
 }
-function Test-NearAllowLanCaption($ComboRect, $X, $Y, $Width, $Height) {
-  $Width -gt 0 -and $Height -gt 0 -and
-    $Y -ge ($ComboRect.Top - 4) -and $Y -le ($ComboRect.Bottom + 90) -and
-    ($X + $Width) -ge ($ComboRect.Left - 42) -and $X -le ($ComboRect.Right + 42)
-}
 if ($SelfTest) {
   if (!(Test-BrandPalette 256 44 129 0 2) -or (Test-BrandPalette 256 54 56 73 0) -or
       (Test-BrandPalette 256 0 129 0 2) -or (Test-BrandPalette 256 44 129 0 0)) {
     throw 'Shell palette must accept the approved cat and reject the legacy blue, opaque, and rimless fixtures'
-  }
-  if (!(Test-FollowProfileAndOff $false $true 'Follow profile' 'Effective: off') -or
-      (Test-FollowProfileAndOff $true $true 'Follow profile' 'Effective: off') -or
-      (Test-FollowProfileAndOff $false $false 'Follow profile' 'Effective: off') -or
-      (Test-FollowProfileAndOff $false $true 'Off' 'Effective: off') -or
-      (Test-FollowProfileAndOff $false $true 'Follow profile' 'Effective: on')) {
-    throw 'Only loaded Follow profile with effective Off qualifies, not explicit Off or effective On'
-  }
-  $box = @{ Top = 200; Bottom = 220; Left = 350; Right = 480 }
-  if (!(Test-NearAllowLanCaption $box 385 228 90 14) -or
-      (Test-NearAllowLanCaption $box 385 360 90 14) -or
-      (Test-NearAllowLanCaption $box 700 228 90 14) -or
-      (Test-NearAllowLanCaption $box 385 228 0 14)) {
-    throw 'Caption matching must reject distant and offscreen text rectangles'
   }
   $hashFixture = [IO.Path]::GetTempFileName()
   try {
@@ -195,127 +174,73 @@ function Get-Named([System.Windows.Automation.AutomationElement]$Scope, [string]
 function Get-VisibleNamed([string]$Name) {
   Get-Named $root $Name | Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }
 }
-function Get-AllowLanCombo {
-  Get-Named $root 'Allow LAN' | Where-Object {
-    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox
-  }
-}
-function Read-SelectedPolicy([System.Windows.Automation.AutomationElement]$Combo) {
-  $pattern = $null
-  if ($Combo.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$pattern)) {
-    $items = @($pattern.Current.GetSelection() | Where-Object { $_ })
-    if ($items.Count -gt 1) { throw 'Allow LAN must have one selected policy' }
-    if ($items.Count -eq 1 -and $items[0].Current.Name) { return $items[0].Current.Name }
-  }
-  $pattern = $null
-  if ($Combo.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-    $value = $pattern.Current.Value
-    if ($value -ceq 'inherit') { return 'Follow profile' }
-    if ($value) { return $value }
-  }
-  # Some providers expose selection on option children instead of the combo.
-  foreach ($option in @('Follow profile', 'On', 'Off')) {
-    foreach ($item in @(Get-Named $Combo $option)) {
-      $pattern = $null
-      if ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and
-          $pattern.Current.IsSelected) { return $option }
+function Get-AllowLanSwitch {
+  Get-Named $root 'Allow LAN' | ForEach-Object {
+    $pattern = $null
+    if ($_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+      [pscustomobject]@{ element = $_; pattern = $pattern }
     }
   }
 }
-function Read-EffectiveStatus([System.Windows.Automation.AutomationElement]$Combo) {
-  $labels = @('Effective: off', 'Effective: on', 'Effective state unavailable')
-  $comboRect = $Combo.Current.BoundingRectangle
-  # WebView2 may flatten an unlabelled layout Stack. Use same-window geometry
-  # rather than assuming the rendered caption is an accessibility sibling.
-  $viaName = @(@(
-    foreach ($label in $labels) {
-      foreach ($element in @(Get-Named $root $label)) {
-        $rect = $element.Current.BoundingRectangle
-        if (!$element.Current.IsOffscreen -and
-            (Test-NearAllowLanCaption $comboRect $rect.X $rect.Y $rect.Width $rect.Height)) { $label }
-      }
-    }
-  ) | Sort-Object -Unique)
-  if ($viaName.Count -gt 1) { throw 'Conflicting rendered Allow LAN status near the control' }
-  if ($viaName.Count -eq 1) { return $viaName }
-  $documents = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-    [System.Windows.Automation.PropertyCondition]::new(
-      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-      [System.Windows.Automation.ControlType]::Document))
-  $viaText = @(@(
-    foreach ($document in $documents) {
-      if ($document.Current.IsOffscreen) { continue }
-      $text = $null
-      if (!$document.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$text)) { continue }
-      foreach ($visible in $text.GetVisibleRanges()) {
-        foreach ($label in $labels) {
-          $match = $visible.FindText($label, $false, $false)
-          if (!$match) { continue }
-          foreach ($rect in $match.GetBoundingRectangles()) {
-            if (Test-NearAllowLanCaption $comboRect $rect.X $rect.Y $rect.Width $rect.Height) {
-              $label
-              break
-            }
-          }
-        }
-      }
-    }
-  ) | Sort-Object -Unique)
-  if ($viaText.Count -gt 1) { throw 'Conflicting visible document text for Allow LAN effective state' }
-  if ($viaText.Count -eq 1) { return $viaText }
+if ($Action -eq 'Inspect') {
+  $settings = Wait-ForValue 'the unique Settings navigation item' {
+    $matches = @(Get-VisibleNamed 'Settings' | Where-Object {
+      $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Hyperlink,
+        [System.Windows.Automation.ControlType]::Button)
+    })
+    if ($matches.Count -gt 1) { throw 'Ambiguous Settings navigation' }
+    if ($matches.Count -eq 1) { $matches[0] }
+  }
+  $invoke = $null
+  if (!$settings.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+    throw 'Settings navigation lacks native InvokePattern'
+  }
+  $invoke.Invoke()
 }
-function Describe-AllowLan {
-  $matches = @(Get-AllowLanCombo)
-  $flags = @($matches | ForEach-Object {
-    "providerPid=$($_.Current.ProcessId),offscreen=$($_.Current.IsOffscreen),enabled=$($_.Current.IsEnabled),policy=$(Read-SelectedPolicy $_),status=$(Read-EffectiveStatus $_)"
-  })
-  "Allow LAN exact-name comboboxes=$($matches.Count) [$($flags -join '; ')]"
-}
-$settings = Wait-ForValue 'the unique Settings navigation item' {
-  $matches = @(Get-VisibleNamed 'Settings' | Where-Object {
-    $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Hyperlink,
-      [System.Windows.Automation.ControlType]::Button)
-  })
-  if ($matches.Count -gt 1) { throw 'Ambiguous Settings navigation' }
-  if ($matches.Count -eq 1) { $matches[0] }
-}
-$invoke = $null
-if (!$settings.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
-  throw 'Settings navigation lacks native InvokePattern'
-}
-$invoke.Invoke()
-# Verify this is the settings page, then scroll the actual switch into view
-# using its native accessibility provider. Never send global keys or toggle it.
 $null = Wait-ForValue 'the Settings page search edit' {
   $edits = @(Get-VisibleNamed 'Search settings' | Where-Object {
     $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit
   })
   if ($edits.Count -gt 1) { throw 'Ambiguous Settings search edit' }
   if ($edits.Count -eq 1) { $true }
-} { Describe-AllowLan }
-$beforeLocate = Describe-AllowLan
-$lan = Wait-ForValue 'the visible loaded Allow LAN Follow profile policy and effective Off' {
+}
+$target = $Action -eq 'Enable'
+$lan = Wait-ForValue 'the unique visible enabled Allow LAN switch' {
   $process.Refresh()
   if ($process.HasExited -or $process.MainWindowHandle -ne [IntPtr]$root.Current.NativeWindowHandle -or
       $root.Current.ProcessId -ne $AppProcessId) { throw 'The verified app window changed while reading Allow LAN' }
-  $matches = @(Get-AllowLanCombo)
-  if ($matches.Count -gt 1) { throw "Ambiguous Allow LAN policy. $(Describe-AllowLan)" }
+  $matches = @(Get-AllowLanSwitch)
+  if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN TogglePattern' }
   if ($matches.Count -eq 1) {
-    $combo = $matches[0]
-    if ($combo.Current.IsOffscreen) {
+    $switch = $matches[0]
+    if ($switch.element.Current.IsOffscreen) {
       $scroll = $null
-      if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+      if ($switch.element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
         $scroll.ScrollIntoView()
       }
       return
     }
-    $policy = Read-SelectedPolicy $combo
-    $effective = Read-EffectiveStatus $combo
-    if (Test-FollowProfileAndOff $combo.Current.IsOffscreen $combo.Current.IsEnabled $policy $effective) {
-      [pscustomobject]@{ policy = $policy; effective = $effective; visible = $true; enabled = $true }
+    if (!$switch.element.Current.IsEnabled) { return }
+    $state = $switch.pattern.Current.ToggleState
+    if ($state -eq [System.Windows.Automation.ToggleState]::Indeterminate) { return }
+    $checked = $state -eq [System.Windows.Automation.ToggleState]::On
+    if ($Action -ne 'Inspect') {
+      if ($checked -eq $target) { throw 'Allow LAN switch did not start in the expected opposite state' }
+      $switch.pattern.Toggle()
+    }
+    [pscustomobject]@{ checked = $checked; visible = $true; enabled = $true }
+  }
+}
+if ($Action -ne 'Inspect') {
+  $null = Wait-ForValue 'the Allow LAN switch to confirm its new state' {
+    $matches = @(Get-AllowLanSwitch)
+    if ($matches.Count -gt 1) { throw 'Ambiguous Allow LAN TogglePattern after action' }
+    if ($matches.Count -eq 1 -and $matches[0].element.Current.IsEnabled -and
+        !$matches[0].element.Current.IsOffscreen) {
+      $requiredState = if ($target) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+      if ($matches[0].pattern.Current.ToggleState -eq $requiredState) { $true }
     }
   }
-} { "Before locate: $beforeLocate. After locate: $(Describe-AllowLan)." }
-# Read-only NativeSelect inspection; never authorise LAN exposure in hosted smoke.
-[pscustomobject]@{ exeSha256 = $sha; launchIcon = $counts; allowLan = $lan;
-  beforeLocate = $beforeLocate } | ConvertTo-Json -Compress -Depth 5
+  $lan.checked = $target
+}
+[pscustomobject]@{ exeSha256 = $sha; launchIcon = $counts; allowLan = $lan } | ConvertTo-Json -Compress -Depth 5
