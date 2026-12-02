@@ -21,6 +21,16 @@ if [[ $# == 3 ]]; then
     cold_digest=$3
     budget=145s
     command -v curl >/dev/null || die "missing curl"
+    if [[ -n ${MVR_TEST_RECOVERED_SETTINGS-} ]]; then
+        [[ ${GITHUB_ACTIONS-} == true && ${RUNNER_ENVIRONMENT-} == github-hosted ]] ||
+            die "recovery settings test requires a disposable GitHub-hosted Linux runner"
+        [[ ${MVR_TEST_RECOVERED_SETTINGS} == on || ${MVR_TEST_RECOVERED_SETTINGS} == off ]] ||
+            die "invalid recovered setting case"
+        [[ ${MVR_TEST_RECOVERED_REATTACH-} == 1 ]] || die "missing reattach mode"
+        command -v dbus-daemon >/dev/null && command -v gsettings >/dev/null ||
+            die "missing private dconf session dependencies"
+        budget=170s
+    fi
 fi
 [[ -c /dev/net/tun ]] || die "/dev/net/tun character device is required"
 for command in findmnt install ip mount mountpoint openbox python3 sha256sum timeout umount unshare WebKitWebDriver Xvfb; do

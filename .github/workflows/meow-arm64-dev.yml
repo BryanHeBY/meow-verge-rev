@@ -106,7 +106,9 @@ jobs:
 
       - name: Install native GUI smoke dependencies
         if: ${{ inputs.native_gui_smoke || inputs.native_upgrade_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' }}
-        run: sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver
+        run: |
+          sudo apt-get install -y --no-install-recommends curl openbox webkit2gtk-driver \
+            libglib2.0-bin dconf-service gsettings-desktop-schemas
 
       - name: Require a private network namespace and TUN device
         shell: bash
@@ -286,6 +288,16 @@ jobs:
           grep -Fx 'VERIFIED same core PID forwards IPv4 after uplink loss and return' "$receipt"
           printf 'verified_core_sha256=%s tun_traffic=ipv4\n' "$core_digest" >> "$receipt"
           sudo bash scripts/smoke-meow-native-gui.sh "$unpack"
+          for saved_proxy in on off; do
+            settings_receipt="arm64-dev-artifact/NATIVE_RECOVERED_SETTINGS_$saved_proxy"
+            sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              MVR_TEST_RECOVERED_REATTACH=1 MVR_TEST_RECOVERED_SETTINGS="$saved_proxy" \
+              bash scripts/smoke-meow-native-gui.sh "$unpack" --cold-boot "$core_digest" \
+              | tee "$settings_receipt"
+            grep -Fx "VERIFIED private dconf recovered proxy=$saved_proxy" "$settings_receipt"
+            grep -Fx 'VERIFIED native Allow LAN toggled on/off with live and persisted values' "$settings_receipt"
+            grep -Fx 'VERIFIED reattached GUI can make an authorized TUN change' "$settings_receipt"
+          done
 
       - name: Verify native Debian cold install and stateful package upgrade
         if: ${{ inputs.native_upgrade_smoke }}
