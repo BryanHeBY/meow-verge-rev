@@ -803,6 +803,18 @@ class ColdBoot:
                     })).catch(() => done({unavailable: true}));""", "args": [],
                 })
                 snap["runtime"] = state
+                snap["fullPluginConfig"] = driver.request("POST", driver.session + "/execute/async", {
+                    "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    window.__TAURI_INTERNALS__.invoke('plugin:mihomo|get_base_config', {}).then(config => done({
+                        success: true, allowLan: typeof config.allowLan === 'boolean'
+                    })).catch(error => {
+                        const summary = typeof error === 'string' ? error : JSON.stringify(error);
+                        done({success: false, decode: /decod|deserialize/i.test(summary),
+                              expectedBool: /expected.*bool/i.test(summary),
+                              globalAutoRoute: /global/i.test(summary)});
+                    });""", "args": [],
+                })
                 print("LAN UI diagnostic " + json.dumps(snap, sort_keys=True), flush=True)
                 raise
             assert lan_state() is (not expected)
