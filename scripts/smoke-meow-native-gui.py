@@ -260,9 +260,15 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
         "proxy-groups": [{"name": GROUP, "type": "select", "proxies": [NODE]}],
         "rules": [f"MATCH,{GROUP}"],
     }
+    regression = os.getenv("MVR_TEST_RECOVERED_SETTINGS")
+    assert regression in {None, "on", "off"}
+    if regression:
+        assert cold_digest and os.getenv("MVR_TEST_RECOVERED_REATTACH") == "1"
     preferences = (
-        "language: zh\nenable_system_proxy: false\nenable_proxy_guard: false\n"
-        f"enable_tun_mode: {'true' if cold_digest else 'false'}\n"
+        f"language: zh\nenable_system_proxy: {'true' if regression == 'on' else 'false'}\n"
+        "enable_proxy_guard: false\n"
+        + ("proxy_auto_config: false\nproxy_host: 127.0.0.1\n" if regression else "")
+        + f"enable_tun_mode: {'true' if cold_digest else 'false'}\n"
         "enable_auto_launch: false\nenable_silent_start: false\n"
         "auto_check_update: false\n"
         f"default_latency_test: http://{DESTINATION}/tunnel-proof\ndefault_latency_timeout: 2500\n"
@@ -291,14 +297,43 @@ def gui(root, proxy_port, events, peer_input, approval_digest=None, direct_windo
                TAURI_WEBVIEW_AUTOMATION="true", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     if direct_window:
         env.pop("TAURI_WEBVIEW_AUTOMATION")
+    if regression:
+        assert env["XDG_CONFIG_HOME"].startswith(str(root) + "/")
+        env.update(GSETTINGS_BACKEND="dconf", XDG_CURRENT_DESKTOP="GNOME")
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={root}/settings-bus"
+        env["DCONF_PROFILE"] = str(root / "dconf-profile")
+        (root / "dconf-profile").write_text("user-db:user\n")
+
+    def start_settings_bus(stack):
+        if not regression:
+            return
+        with contextlib.ExitStack() as setup:
+            address = env["DBUS_SESSION_BUS_ADDRESS"]
+            daemon = setup.enter_context(child(
+                "dbus-daemon", "--session", "--nofork", "--print-address=1",
+                f"--address={address}", env=env, stdout=subprocess.PIPE, text=True))
+            assert daemon.stdout.readline().strip().startswith(address)
+            def setting(action, *args):
+                return subprocess.check_output(
+                    ["gsettings", action, "org.gnome.system.proxy", "mode", *args],
+                    text=True, env=env, timeout=4).strip()
+            # Prove cross-process writes really use private persistent dconf.
+            setting("set", "'manual'")
+            assert setting("get") == "'manual'"
+            setting("set", "'none'")
+            assert setting("get") == "'none'"
+            stack.enter_context(setup.pop_all())
 
     service_bin = ("/var/lib/meow-verge-service/install/meow-verge-service"
                    if approval_digest else "/usr/bin/meow-verge-service")
     cold = ColdBoot(root, profile, env, cold_digest, events) if cold_digest else None
-    if cold:
-        cold.seed()
-    with contextlib.ExitStack() as fault_cleanup, child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
-               env=env, stdout=subprocess.PIPE, text=True) as display:
+    with contextlib.ExitStack() as fault_cleanup:
+        start_settings_bus(fault_cleanup)
+        if cold:
+            cold.seed()
+        display = fault_cleanup.enter_context(
+            child("Xvfb", "-displayfd", "1", "-screen", "0", "1280x850x24", "-nolisten", "tcp", "-ac",
+                  env=env, stdout=subprocess.PIPE, text=True))
         env["DISPLAY"] = ":" + display.stdout.readline().strip()
         daemon = (contextlib.nullcontext() if cold else
                   child(service_bin, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -363,6 +398,7 @@ class ColdBoot:
         self.force_local_save_failure = self.scoped_off and bool(os.getenv("MVR_SCOPED_SERVICE_EXE"))
         self.split_reopen_pending = False
         self.reattach = self.scoped_off or os.getenv("MVR_TEST_RECOVERED_REATTACH") == "1"
+        self.settings_regression = os.getenv("MVR_TEST_RECOVERED_SETTINGS")
         # The executable here is the sanitized package under the existing
         # private overlay. The app itself receives the independent local profile.
         self.yaml = json.dumps({
@@ -589,7 +625,17 @@ class ColdBoot:
                     time.sleep(0.25)
                 print("VERIFIED packaged desktop OFF reaped the scoped child, persisted same-owner OFF and did not relaunch", flush=True)
                 return
-            assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
+            if self.settings_regression:
+                # This path seeds genuine prior-owner proof. At this point
+                # authenticated offline OFF is available even before a route;
+                # the unowned baseline below must still stay disabled.
+                pending = waiting_child()
+                assert pending and pending.get("scoped_offline_tun_offer")
+                eventually("authenticated pending UI offers OFF while route is absent",
+                           lambda: driver.read(f"{row_visible} && !({tun}).disabled && ({tun}).checked"))
+                assert self.proxy_setting("org.gnome.system.proxy", "mode") == "'none'"
+            else:
+                assert driver.read(row_visible) and driver.read(f"({tun}).disabled")
             self.physical_route("add")
 
             def recovered():
@@ -683,6 +729,8 @@ class ColdBoot:
             print("VERIFIED same core PID forwards IPv4 after uplink loss and return", flush=True)
 
             if self.reattach:
+                if self.settings_regression:
+                    self.exercise_recovered_settings(driver)
                 driver.press("turn off TUN through the reattached UI", tun, " ")
                 eventually("reauthenticated GUI turns TUN off",
                            lambda: driver.read(f"!({tun})?.checked") and TUN_DEVICE not in links())
@@ -694,6 +742,94 @@ class ColdBoot:
             assert stop["code"] == 0
             eventually("owned private TUN cleaned after Stop", lambda: TUN_DEVICE not in links())
 
+
+    def proxy_setting(self, schema, key):
+        return subprocess.check_output(["gsettings", "get", schema, key], env=self.env,
+                                       text=True, timeout=4).strip()
+
+    def exercise_recovered_settings(self, driver):
+        schema = "org.gnome.system.proxy"
+        enabled = self.settings_regression == "on"
+        expected_mode = "'manual'" if enabled else "'none'"
+        eventually("saved system proxy intent after reattachment",
+                   lambda: self.proxy_setting(schema, "mode") == expected_mode)
+        if enabled:
+            def endpoint_applied():
+                return (self.proxy_setting(schema + ".http", "host") == "'127.0.0.1'"
+                        and self.proxy_setting(schema + ".http", "port") == "7890")
+            eventually("private HTTP proxy host and default mixed port restored", endpoint_applied)
+        else:
+            # Let any erroneous late apply become observable.
+            for _ in range(8):
+                assert self.proxy_setting(schema, "mode") == "'none'"
+                time.sleep(0.2)
+        print("VERIFIED private dconf recovered proxy=" + self.settings_regression, flush=True)
+
+        def lan_state():
+            try:
+                raw = subprocess.check_output(
+                    ["curl", "--noproxy", "*", "--silent", "--fail", "--max-time", "2",
+                     "--unix-socket", str(self.CONTROLLER), "http://localhost/configs"],
+                    timeout=3)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return json.loads(raw)["allow-lan"]
+
+        sidebar = ("[...document.querySelectorAll(" + json.dumps(ROW) + ")]"
+                   ".find(x=>x.innerText.replace(/\\s/g,'')==='设置')")
+        driver.click("open Settings through the sidebar", sidebar)
+        selector = '[data-setting-target="settings.sections.clash.form.fields.allowLan"] input[role="switch"]'
+        toggle = f"document.querySelector({json.dumps(selector)})"
+        for expected in (True, False):
+            try:
+                eventually("LAN switch editable with the confirmed inverse core state", lambda: driver.read(
+                    f"Boolean(({toggle}) && !({toggle}).disabled && ({toggle}).checked === {str(not expected).lower()})"))
+            except AssertionError:
+                # Report only fixed-shape synthetic fixture observations.
+                snap = driver.read(f"""({{
+                    path: location.pathname,
+                    target: Boolean(document.querySelector('[data-setting-target$=".allowLan"]')),
+                    toggle: Boolean({toggle}),
+                    disabled: ({toggle})?.disabled,
+                    checked: ({toggle})?.checked,
+                    settingsNav: Boolean({sidebar})
+                }})""")
+                snap["controllerAllowLan"] = lan_state()
+                state = driver.request("POST", driver.session + "/execute/async", {
+                    "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    window.__TAURI_INTERNALS__.invoke('get_runtime_state', {}).then(state => done({
+                        mode: state.mode, connected: state.coreConnectionGeneration != null
+                    })).catch(() => done({unavailable: true}));""", "args": [],
+                })
+                snap["runtime"] = state
+                snap["fullPluginConfig"] = driver.request("POST", driver.session + "/execute/async", {
+                    "script": """const done = arguments[arguments.length - 1];
+                    setTimeout(() => done({unavailable: true}), 2000);
+                    window.__TAURI_INTERNALS__.invoke('plugin:mihomo|get_base_config', {}).then(config => done({
+                        success: true, allowLan: typeof config.allowLan === 'boolean'
+                    })).catch(error => {
+                        const summary = typeof error === 'string' ? error : JSON.stringify(error);
+                        done({success: false, decode: /decod|deserialize/i.test(summary),
+                              expectedBool: /expected.*bool/i.test(summary),
+                              globalAutoRoute: /global/i.test(summary)});
+                    });""", "args": [],
+                })
+                print("LAN UI diagnostic " + json.dumps(snap, sort_keys=True), flush=True)
+                raise
+            assert lan_state() is (not expected)
+            driver.press("toggle Allow LAN", toggle, " ")
+            config = self.preferences.parent / "config.yaml"
+            pattern = rf"(?m)^allow-lan: {str(expected).lower()}\s*$"
+            eventually(f"LAN={expected} is live and durable", lambda:
+                       lan_state() is expected and config.is_file()
+                       and bool(re.search(pattern, config.read_text()))
+                       and driver.read(f"Boolean(({toggle}) && !({toggle}).disabled && "
+                                       f"({toggle}).checked === {str(expected).lower()})"))
+        print("VERIFIED native Allow LAN toggled on/off with live and persisted values", flush=True)
+        home = sidebar.replace("设置", "首页")
+        driver.click("return to Home before changing TUN", home)
+        open_tun_panel(driver)
 
     def exercise_authority_reopen(self, driver):
         # In this dedicated PID/net/mount namespace only, close any prior
