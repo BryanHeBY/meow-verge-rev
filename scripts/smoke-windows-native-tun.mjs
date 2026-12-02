@@ -143,7 +143,7 @@ async function listen(server) {
 export function isolatedFixtureConfig(peer) {
   const tun = { device: DEVICE, stack: 'system', 'auto-route': false, 'dns-hijack': [] }
   return {
-    gui: { mode: 'rule', ipv6: false, 'mixed-port': FIXTURE_MIXED_PORT, 'x-mvr-allow-lan-policy-v1': true, tun },
+    gui: { mode: 'rule', ipv6: false, 'mixed-port': FIXTURE_MIXED_PORT, 'allow-lan': false, tun },
     profile: {
       mode: 'rule', 'log-level': 'warning', 'mixed-port': FIXTURE_MIXED_PORT,
       proxies: [{ name: 'CI-local-proxy', type: 'http', server: '127.0.0.1', port: peer }],
@@ -164,10 +164,22 @@ async function writeFixture(dataRoot, peer) {
   const { gui, profile } = isolatedFixtureConfig(peer)
   // MVR overlays saved config.yaml TUN fields over the profile. Seed both
   // explicitly: an absent config.yaml would make the default globally route.
-  // Mark a current settings template and omit the policy from both maps. A
-  // markerless pre-existing settings file correctly migrates as explicit Off.
   await writeFile(join(dataRoot, 'config.yaml'), JSON.stringify(gui))
   await writeFile(join(dataRoot, 'profiles', 'fixture.yaml'), JSON.stringify(profile))
+}
+
+export function parseSavedAllowLan(source) {
+  try {
+    return JSON.parse(source)?.['allow-lan']
+  } catch {
+    // Runtime settings are a YAML mapping. Only a single top-level boolean is evidence.
+    const matches = [...source.matchAll(/^allow-lan: *(true|false) *(?:#.*)?\r?$/gm)]
+    if (matches.length === 1) return matches[0][1] === 'true'
+  }
+}
+
+async function readSavedAllowLan(path) {
+  return parseSavedAllowLan(await readFile(path, 'utf8'))
 }
 
 async function mixedListenerOwners() {
@@ -360,19 +372,44 @@ async function main() {
     assertLoopbackOnlyFixtureListener(await mixedListenerOwners(), lanCores[0].pid)
     console.log('VERIFIED active packaged core listens on the test-owned mixed port only on loopback')
     // Preserve the original Home TUN flow. Visit Settings only after traffic is proved.
-    const { stdout: brandingOutput } = await run('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Sta', '-File',
-        join(process.cwd(), 'scripts', 'windows-installed-branding-lan.ps1'),
-        '-AppProcessId', String(app.pid), '-ExpectedSha256', expectedAppDigest],
-      { timeout: 90_000 })
-    const branding = JSON.parse(brandingOutput)
-    assert.equal(branding.exeSha256.toLowerCase(), expectedAppDigest)
-    assert.deepEqual(branding.allowLan, {
-      policy: 'Follow profile', effective: 'Effective: off', visible: true, enabled: true,
-    })
-    assert.equal(branding.launchIcon.length, 4)
-    console.log('VERIFIED installed Desktop icon at both shell sizes and Follow profile / Effective: off Allow LAN UI',
-      JSON.stringify(branding))
+    async function selectLan(action, checked) {
+      const { stdout } = await run('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+          join(process.cwd(), 'scripts', 'windows-installed-branding-lan.ps1'),
+          '-AppProcessId', String(app.pid), '-ExpectedSha256', expectedAppDigest, '-Action', action],
+        { timeout: 90_000 })
+      const result = JSON.parse(stdout)
+      assert.equal(result.exeSha256.toLowerCase(), expectedAppDigest)
+      assert.deepEqual(result.allowLan, { checked, visible: true, enabled: true })
+      assert.equal(result.launchIcon.length, 4)
+      return result
+    }
+    async function verifyLiveAndSavedLan(expected) {
+      await poll(`live service-owned mixed listener and saved allow-lan=${expected}`, async () => {
+        const snapshot = await capture()
+        assertFixtureRouteIsolation(baseline, snapshot, owned)
+        const cores = snapshot.core.filter(({ owner }) => owner === snapshot.servicePid)
+        if (cores.length !== 1 || await digest(cores[0].path) !== packagedDigest) return false
+        const rows = await mixedListenerOwners()
+        if (!rows.length || !rows.every(({ pid }) => pid === cores[0].pid)) return false
+        const correctBinding = expected
+          ? rows.some(({ address }) => ['0.0.0.0', '::'].includes(address))
+          : rows.every(({ address }) => ['127.0.0.1', '::1'].includes(address))
+        return correctBinding && (await readSavedAllowLan(join(dataDir, 'config.yaml'))) === expected
+      })
+      console.log('VERIFIED native Allow LAN switch, live service listener and persisted value:', expected)
+    }
+    const branding = await selectLan('Inspect', false)
+    console.log('VERIFIED installed Desktop icon at both shell sizes', JSON.stringify(branding.launchIcon))
+    await verifyLiveAndSavedLan(false)
+    try {
+      await selectLan('Enable', true)
+      await verifyLiveAndSavedLan(true)
+    } finally {
+      // Return the disposable runner listener to loopback even if the On assertion fails.
+      await selectLan('Disable', false)
+      await verifyLiveAndSavedLan(false)
+    }
     assertFixtureRouteIsolation(baseline, await capture(), owned)
     // Use the configured application Quit shortcut, not debugger IPC or a forced exit.
     await poll('installed app accepts native Quit shortcut', async () => (await act('quit')) === 'ok')
