@@ -8,6 +8,7 @@ import {
   assertLoopbackOnlyFixtureListener,
   createFixturePeer,
   isolatedFixtureConfig,
+  parseSavedAllowLan,
 } from './smoke-windows-native-tun.mjs'
 
 const baseline = {
@@ -16,10 +17,17 @@ const baseline = {
   tunCatchAll: 0,
 }
 
+test('native LAN evidence accepts only persisted top-level booleans', () => {
+  assert.equal(parseSavedAllowLan('{"allow-lan":false}'), false)
+  assert.equal(parseSavedAllowLan('allow-lan: true\r\ntun:\r\n  allow-lan: false\r\n'), true)
+  assert.equal(parseSavedAllowLan('tun:\n  allow-lan: true\n'), undefined)
+  assert.equal(parseSavedAllowLan('allow-lan: true\nallow-lan: false\n'), undefined)
+  assert.equal(parseSavedAllowLan('allow-lan: "true"\n'), undefined)
+})
+
 test('the saved MVR overlay and synthetic profile disable automatic route and DNS hijack', () => {
   const { gui, profile } = isolatedFixtureConfig(12345)
   for (const config of [gui, profile]) {
-    assert.equal(Object.hasOwn(config, 'allow-lan'), false, 'exercise the product default')
     assert.equal(config.tun['auto-route'], false)
     assert.deepEqual(config.tun['dns-hijack'], [])
     assert.equal(Object.hasOwn(config.tun, 'route-address'), false)
@@ -30,10 +38,9 @@ test('the saved MVR overlay and synthetic profile disable automatic route and DN
   ])
 })
 
-test('the fresh-profile fixture expects inheritance and cannot request LAN exposure', () => {
+test('the fixture starts with the persisted LAN switch Off', () => {
   const { gui, profile } = isolatedFixtureConfig(12345)
-  assert.equal(gui['x-mvr-allow-lan-policy-v1'], true)
-  assert.equal(Object.hasOwn(gui, 'allow-lan'), false)
+  assert.equal(gui['allow-lan'], false)
   assert.equal(Object.hasOwn(profile, 'allow-lan'), false)
 })
 
