@@ -9,6 +9,7 @@ import {
   createFixturePeer,
   isolatedFixtureConfig,
   parseSavedAllowLan,
+  fixtureRouteAction,
 } from './smoke-windows-native-tun.mjs'
 
 const baseline = {
@@ -16,6 +17,14 @@ const baseline = {
   fixture: [],
   tunCatchAll: 0,
 }
+
+test('LAN restart fixture re-arms an absent route, but rejects surviving foreign or changed default routes', () => {
+  const visible = { ...baseline, fixture: [{ index: 20, nextHop: '0.0.0.0' }] }
+  assert.equal(fixtureRouteAction(baseline, visible, 20), 'reuse')
+  assert.equal(fixtureRouteAction(baseline, baseline, 21), 'create')
+  assert.throws(() => fixtureRouteAction(baseline, visible, 21), /exact fixture host route/)
+  assert.throws(() => fixtureRouteAction(baseline, { ...baseline, controlPlane: [] }, 21), /default\/split/)
+})
 
 test('native LAN evidence accepts only persisted top-level booleans', () => {
   assert.equal(parseSavedAllowLan('{"allow-lan":false}'), false)
