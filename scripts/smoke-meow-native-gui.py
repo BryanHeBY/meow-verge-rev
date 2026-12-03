@@ -41,6 +41,14 @@ def links():
     return {item["ifname"] for item in json.loads(ip("-j", "link", "show"))}
 
 
+def tun_links():
+    return {
+        item["ifname"]
+        for item in json.loads(ip("-j", "-details", "link", "show", "type", "tun"))
+        if item["linkinfo"]["info_data"]["type"] == "tun"
+    }
+
+
 def eventually(description, condition, seconds=8):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -950,8 +958,8 @@ def exercise(driver, events, peer_input):
         assert driver.read(f"({tun_switch})?.checked") is (not enabled)
         driver.click("native TUN switch", tun_switch)
         eventually(f"TUN switch commits {enabled}", lambda: driver.read(f"({tun_switch})?.checked") is enabled)
-        eventually(f"kernel TUN link present={enabled}", lambda: (TUN_DEVICE in links()) is enabled)
-        print(f"kernel TUN={enabled}", flush=True)
+        eventually(f"kernel TUN link count={int(enabled)}", lambda: len(tun_links()) == int(enabled))
+        print(f"kernel TUN={enabled}, devices={sorted(tun_links())}", flush=True)
 
     def measure(control, expected, event):
         if control == "node":
