@@ -70,7 +70,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-arm64-dev-${{ github.ref }}
+  group: linux-arm64-${{ inputs.source_sha && 'release' || 'dev' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
