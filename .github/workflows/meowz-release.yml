@@ -182,6 +182,39 @@ jobs:
           mkdir dist-release
           cp -- "${installers[0]}" "dist-release/meowz-verge-rev_${VERSION}_${TARGET}.${EXTENSION}"
           cp -- src-tauri/resources/meowz-release.json dist-release/
+      - name: Smoke test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -LiteralPath dist-release -Filter '*.exe'
+          $destination = Join-Path $env:RUNNER_TEMP 'mvr-install'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "NSIS exited with $($result.ExitCode)" }
+          $app = Join-Path $destination 'meow-verge-rev.exe'
+          $core = Join-Path $destination 'verge-meow.exe'
+          if (!(Test-Path -LiteralPath $app -PathType Leaf)) { throw 'Installed desktop executable is missing' }
+          $record = Get-Content -Raw -LiteralPath dist-release/meowz-release.json | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $core).Hash -ne $record.coreSha256) {
+            throw 'Installed MeowZ checksum differs from the build record'
+          }
+          $version = & $core --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne "meowz $($record.tag.Substring(1))") {
+            throw "Unexpected installed MeowZ version: $version"
+          }
+      - name: Smoke test the macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount=$(mktemp -d)
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount"' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dist-release/*.dmg
+          app="$mount/MeowZ Verge Reg.app/Contents/MacOS"
+          core="$app/verge-meow"
+          test -x "$app/meow-verge-rev"
+          sha=$(jq -r .coreSha256 dist-release/meowz-release.json)
+          printf '%s  %s\n' "$sha" "$core" | shasum -a 256 -c -
+          test "$("$core" --version)" = "meowz ${MEOWZ_RELEASE_TAG#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: mvr-package-${{ matrix.target }}

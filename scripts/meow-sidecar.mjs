@@ -154,12 +154,22 @@ export async function prepareMeowSidecar({
     const packed = path.join(staging, name)
     await fsp.writeFile(packed, archive)
     const unzip = isWindows(target) && process.platform === 'linux'
-    const archiveTool = unzip ? 'unzip' : 'tar'
+    // Windows' system tar understands ZIP. Git for Windows can put GNU tar first on PATH.
+    const archiveTool =
+      process.platform === 'win32'
+        ? path.join(
+            process.env.SystemRoot ?? 'C:\\Windows',
+            'System32',
+            'tar.exe',
+          )
+        : unzip
+          ? 'unzip'
+          : 'tar'
     const extract = (entry) =>
       execFileSync(
         archiveTool,
-        [unzip ? '-p' : '-xOf', packed, `${stem}/${entry}`],
-        { maxBuffer: MAX_ARCHIVE },
+        [unzip ? '-p' : '-xOf', name, `${stem}/${entry}`],
+        { cwd: staging, maxBuffer: MAX_ARCHIVE },
       )
     const binary = extract(isWindows(target) ? 'meowz.exe' : 'meowz')
     if (!binary.length) throw new Error(`Empty MeowZ executable in ${name}`)
@@ -188,7 +198,8 @@ export async function prepareMeowSidecar({
       extract('LICENSE'),
     )
     if (isWindows(target)) {
-      const files = execFileSync(archiveTool, [unzip ? '-Z1' : '-tf', packed], {
+      const files = execFileSync(archiveTool, [unzip ? '-Z1' : '-tf', name], {
+        cwd: staging,
         encoding: 'utf8',
       })
       if (files.split(/\r?\n/).includes(`${stem}/LICENSE.wintun.txt`)) {
