@@ -10,9 +10,9 @@ repo=$(git rev-parse --show-toplevel)
 [[ $(git -C "$repo" rev-parse HEAD) == "$GITHUB_SHA" ]]
 PYTHONDONTWRITEBYTECODE=1 python3 "$repo/packaging/arch/test_install_hooks.py"
 input=$(realpath -- "${1:?expected Actions artifact directory}")
-core=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-rs")
 [[ $(cat "$input/APP_COMMIT") == "$GITHUB_SHA" ]]
-[[ $(cat "$input/MEOW_COMMIT") == "$core" ]]
+core_release=$(cat "$input/MEOW_RELEASE")
+core_sha256=$(cat "$input/MEOW_CORE_SHA256")
 service_source=$(git -C "$repo" rev-parse "$GITHUB_SHA:vendor/meow-verge-service-ipc")
 [[ $(cat "$input/LINUX_SERVICE_SOURCE") == "$service_source" ]]
 shopt -s nullglob
@@ -94,7 +94,7 @@ sudo install -m644 "$repo/packaging/arch/repack.py" "$root/build/repack.py"
 sudo install -m644 "$repo/src-tauri/packages/linux/meow-postinst.sh" "$root/build/meow-postinst.sh"
 archrun install -d -o builder -g builder /build/output
 archrun runuser -u builder -- env LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$epoch" \
-    python /build/repack.py /build/source.deb "$expected" "$GITHUB_SHA" "$core" /build/output \
+    python /build/repack.py /build/source.deb "$expected" "$GITHUB_SHA" "$core_release" "$core_sha256" /build/output \
     --revision "$revision"
 
 built=("$root"/build/output/meow-verge-rev-bin-*-aarch64.pkg.tar.zst)
@@ -211,6 +211,6 @@ fi
 cp -- "$input/LINUX_SERVICE_SHA256SUMS" "$out/"
 
 sudo install -m644 -o "$(id -u)" -g "$(id -g)" "${built[0]}" "$out/$package"
-printf 'app_commit=%s\nmeow_commit=%s\nservice_source_tree=%s\ndeb_sha256=%s\narch_rootfs_sha256=%s\n' \
-    "$GITHUB_SHA" "$core" "$service_source" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
+printf 'app_commit=%s\nmeow_release=%s\nmeow_core_sha256=%s\nservice_source_tree=%s\ndeb_sha256=%s\narch_rootfs_sha256=%s\n' \
+    "$GITHUB_SHA" "$core_release" "$core_sha256" "$service_source" "$expected" "$image_sha" >"$out/BUILD-INFO.txt"
 (cd "$out" && sha256sum "$package" >SHA256SUMS)

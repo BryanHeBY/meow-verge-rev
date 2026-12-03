@@ -12,10 +12,10 @@ notifications:
     'off': Системный прокси отключён.
   systemProxyFailed:
     title: Системный прокси
-    body: Не удалось настроить системный прокси. Откройте Meow Verge Rev, чтобы узнать причину.
+    body: Не удалось настроить системный прокси. Откройте MeowZ Verge Reg, чтобы узнать причину.
   systemProxyGuardStopped:
     title: Страж системного прокси
-    body: Остановлен после нескольких неудач подряд. Откройте Meow Verge Rev, чтобы узнать причину.
+    body: Остановлен после нескольких неудач подряд. Откройте MeowZ Verge Reg, чтобы узнать причину.
   tunModeToggled:
     title: Режим TUN
     'on': Режим TUN включён.
@@ -28,12 +28,7 @@ notifications:
     body: Профиль повторно активирован.
   appQuit:
     title: Скорый выход
-    body: Meow Verge Rev скоро завершит работу.
-  updateReady:
-    title: Обновление Meow Verge Rev
-    body: Новая версия (v{version}) скачана и готова к установке.
-    installNow: Установить сейчас
-    later: Позже
+    body: MeowZ Verge Reg скоро завершит работу.
 service:
   adminInstallPrompt: Режим службы недоступен в этой сборке; Meow работает как локальный процесс.
   adminUninstallPrompt: Режим службы недоступен в этой сборке; Meow работает как локальный процесс.

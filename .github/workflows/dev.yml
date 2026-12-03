@@ -71,8 +71,6 @@ jobs:
       - name: Checkout Repository
         if: github.event.inputs[matrix.input] == 'true'
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Install Rust Stable
         if: github.event.inputs[matrix.input] == 'true'
@@ -115,16 +113,9 @@ jobs:
         env:
           BUILD_TARGET: ${{ matrix.target }}
         run: |
-          # The app and its vendored core pin Rust independently. Run rustup
-          # from each workspace so prebuild can compile either cross target.
-          for workspace in . vendor/meow-rs; do
-            (
-              cd "$workspace"
-              rustup show active-toolchain
-              rustup target add "$BUILD_TARGET"
-              rustup target list --installed | grep -Fx "$BUILD_TARGET"
-            )
-          done
+          rustup show active-toolchain
+          rustup target add "$BUILD_TARGET"
+          rustup target list --installed | grep -Fx "$BUILD_TARGET"
 
       - name: Pnpm install and check
         if: github.event.inputs[matrix.input] == 'true'

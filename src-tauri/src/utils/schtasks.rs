@@ -25,6 +25,7 @@ use winreg::{
     enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
 };
 
+// Keep the existing registry value and task names so upgrades can manage existing autostart entries.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(not(debug_assertions))]
 const RUN_VALUE: &str = "Meow Verge Rev Auto Launch";
@@ -317,7 +318,7 @@ fn configure_auto_launch(enabled: bool, mode: TaskMode) -> Result<()> {
     let tasks = ScheduledTasks::connect()?;
     let admin_task = tasks.owner(TaskMode::Admin)?;
     if mode == TaskMode::User && admin_task == TaskOwner::CurrentUser {
-        bail!("run Meow Verge Rev as administrator to manage its existing elevated auto-launch task");
+        bail!("run MeowZ Verge Reg as administrator to manage its existing elevated auto-launch task");
     }
     let user_task = tasks.owner(TaskMode::User)?;
     if enabled {
@@ -343,7 +344,7 @@ pub async fn set_auto_launch(enabled: bool, is_admin: bool) -> Result<()> {
                 .downcast_ref::<WindowsError>()
                 .is_some_and(|error| error.code() == E_ACCESSDENIED)
         {
-            error.context("run Meow Verge Rev as administrator to manage its scheduled auto-launch tasks")
+            error.context("run MeowZ Verge Reg as administrator to manage its scheduled auto-launch tasks")
         } else {
             error
         }

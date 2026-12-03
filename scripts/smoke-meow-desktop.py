@@ -30,7 +30,7 @@ def sidecar_pid(parent_pid, executable):
 
 def visible_window(pid, env):
     result = subprocess.run(
-        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--name", "^Meow Verge Rev$"],
+        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--name", "^MeowZ Verge Reg$"],
         env=env,
         check=False,
         stdout=subprocess.PIPE,
@@ -94,7 +94,7 @@ def run(app, core, root, display):
                 window = visible_window(process.pid, env)
                 child = sidecar_pid(process.pid, core)
                 if window and child:
-                    print(f"Packaged Meow Verge Rev window {window} is visible with bundled sidecar PID {child}")
+                    print(f"Packaged MeowZ Verge Reg window {window} is visible with bundled sidecar PID {child}")
                     return
                 time.sleep(0.25)
             raise RuntimeError(f"desktop readiness timed out (visible window={window}, bundled sidecar PID={child})")

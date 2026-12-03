@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { constants } from 'node:fs'
+import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const MEOW_PATH = 'vendor/meow-rs'
-
+const RELEASES = 'https://github.com/BryanHeBY/MeowZ/releases'
+const LATEST_VERSION = `${RELEASES}/latest/download/version.txt`
 const TARGETS = new Set([
   'x86_64-pc-windows-msvc',
   'i686-pc-windows-msvc',
@@ -14,17 +13,21 @@ const TARGETS = new Set([
   'x86_64-apple-darwin',
   'aarch64-apple-darwin',
   'x86_64-unknown-linux-gnu',
-  'i686-unknown-linux-gnu',
   'aarch64-unknown-linux-gnu',
   'armv7-unknown-linux-gnueabihf',
-  'riscv64gc-unknown-linux-gnu',
-  'loongarch64-unknown-linux-gnu',
 ])
+const TAG = /^v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/
+const SHA256 = /^[0-9a-f]{64}$/
+const MAX_ARCHIVE = 128 * 1024 * 1024
+const MAX_MANIFEST = 1024
+
+const isWindows = (target) => target.includes('-windows-')
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export function meowSidecarFilename(target) {
   if (!TARGETS.has(target))
-    throw new Error(`Unsupported Meow target: ${target}`)
-  return `verge-meow-${target}${target.includes('-windows-') ? '.exe' : ''}`
+    throw new Error(`Unsupported MeowZ target: ${target}`)
+  return `verge-meow-${target}${isWindows(target) ? '.exe' : ''}`
 }
 
 export function rustHost() {
@@ -35,190 +38,190 @@ export function rustHost() {
   return host
 }
 
-function readGit(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+function stableMeowTag(version) {
+  const tag = `v${version.trim().replace(/^v/, '')}`
+  if (!TAG.test(tag)) throw new Error('Expected a stable MeowZ version')
+  return tag
 }
 
-const qualifiedScopedTunRevisions = new Map([
-  [
-    'aarch64-unknown-linux-gnu',
-    new Set([
-      '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
-      '424c85b0578d26934a2d93addc97b6ba62559e1c',
-    ]),
-  ],
-  [
-    'x86_64-unknown-linux-gnu',
-    new Set(['194ef343d8bbb47aa8b1c8c3a3d484952c226c3e']),
-  ],
-])
-
-/** Trusted helper build input, not a user/runtime capability override. */
-export async function scopedTunPackageEnv({
-  revision,
-  target,
-  sidecar,
-  env = process.env,
-}) {
-  const result = { ...env }
-  delete result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
-  if (!qualifiedScopedTunRevisions.get(target)?.has(revision)) return result
-  const file = await fsp.open(
-    sidecar,
-    constants.O_RDONLY | constants.O_NOFOLLOW,
-  )
-  try {
-    if (!(await file.stat()).isFile())
-      throw new Error('The qualified Meow package asset is not a regular file')
-    const digest = createHash('sha256')
-    for await (const chunk of file.createReadStream({ autoClose: false })) {
-      digest.update(chunk)
-    }
-    result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 = digest.digest('hex')
-    return result
-  } finally {
-    await file.close()
-  }
+export function selectMeowRelease(version, target) {
+  meowSidecarFilename(target)
+  const tag = stableMeowTag(version)
+  const stem = `meowz-${tag}-${target}`
+  const name = `${stem}.${isWindows(target) ? 'zip' : 'tar.gz'}`
+  const url = `${RELEASES}/download/${tag}/${name}`
+  return { tag, target, stem, name, url }
 }
 
-export async function verifyMeowSource(root) {
-  const link = readGit(root, ['ls-files', '--stage', '--', MEOW_PATH]).match(
-    /^160000 ([0-9a-f]{40}|[0-9a-f]{64}) 0\tvendor\/meow-rs$/,
-  )
-  if (!link) throw new Error(`Missing or conflicted Meow gitlink: ${MEOW_PATH}`)
-  const revision = link[1]
-  const source = path.join(root, MEOW_PATH)
-  const initialized = await fsp.access(path.join(source, '.git')).then(
-    () => true,
-    () => false,
-  )
-  if (!initialized) {
-    throw new Error(
-      'Meow submodule is not initialized; run git submodule update --init --recursive',
-    )
+async function readReleaseBytes(request, url, maxSize) {
+  const response = await request(url)
+  const chunks = []
+  let length = 0
+  for await (const chunk of response.body) {
+    length += chunk.length
+    if (length > maxSize)
+      throw new Error(`MeowZ download exceeded its size limit: ${url}`)
+    chunks.push(chunk)
   }
-  const head = readGit(source, ['rev-parse', 'HEAD'])
-  if (head !== revision) {
-    throw new Error(
-      `Meow submodule is at ${head}, expected ${revision}; run git submodule update --init --recursive`,
-    )
-  }
-  const changed = readGit(source, [
-    'status',
-    '--porcelain',
-    '--untracked-files=normal',
-  ])
-  if (changed)
-    throw new Error(
-      'Meow submodule is dirty; use a clean checkout of the pinned revision',
-    )
-  return { source, revision }
+  return Buffer.concat(chunks, length)
 }
 
-async function buildMeow(target, host, root, env, profile) {
-  const { source, revision } = await verifyMeowSource(root)
-  const targetDirectory = env.MEOW_TARGET_DIR
-    ? path.resolve(env.MEOW_TARGET_DIR)
-    : path.join(root, 'target', 'meow-core')
-  const buildEnv = { ...env }
-  // The app and kernel have independent rust-toolchain.toml pins.
-  delete buildEnv.RUSTUP_TOOLCHAIN
-  delete buildEnv.CARGO_BUILD_TARGET
-  const metadata = JSON.parse(
-    execFileSync(
-      'cargo',
-      ['metadata', '--no-deps', '--locked', '--format-version=1'],
-      { cwd: source, env: buildEnv, encoding: 'utf8' },
-    ),
-  )
-  const version = metadata.packages.find(
-    (pkg) => pkg.name === 'meow-app',
-  )?.version
-  if (!version)
-    throw new Error('The pinned Meow submodule has no meow-app package')
-  const targetArgs = target === host ? [] : ['--target', target]
-  execFileSync(
-    'cargo',
-    [
-      'build',
-      '--locked',
-      '--profile',
-      profile,
-      '--no-default-features',
-      '--features',
-      'full',
-      '-p',
-      'meow-app',
-      '--bin',
-      'meow',
-      ...targetArgs,
-      '--target-dir',
-      targetDirectory,
-    ],
-    { cwd: source, env: buildEnv, stdio: 'inherit' },
-  )
-  if ((await verifyMeowSource(root)).revision !== revision) {
-    throw new Error('The Meow submodule pin changed during the build')
+function parseChecksum(text, name) {
+  const [hash, file, ...extra] = text.trim().split(/\s+/)
+  const checksum = hash.toLowerCase()
+  if (
+    !SHA256.test(checksum) ||
+    file?.replace(/^\*/, '') !== name ||
+    extra.length
+  ) {
+    throw new Error(`Invalid MeowZ SHA-256 manifest for ${name}`)
   }
-  return {
-    input: path.join(
-      targetDirectory,
-      ...(target === host ? [] : [target]),
-      profile === 'dev' ? 'debug' : 'release',
-      target.includes('-windows-') ? 'meow.exe' : 'meow',
-    ),
-    revision,
-    source,
-    version,
+  return checksum
+}
+
+async function resolveLatestMeowTag(request = fetchRelease) {
+  const version = await readReleaseBytes(request, LATEST_VERSION, MAX_MANIFEST)
+  return stableMeowTag(version.toString('utf8'))
+}
+
+async function fetchRelease(url) {
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'meowz-verge-rev-build' },
+    signal: AbortSignal.timeout(180_000),
+  })
+  if (!response.ok)
+    throw new Error(`MeowZ download failed: ${response.status} ${url}`)
+  return response
+}
+
+function sidecarPaths(root, target) {
+  const sidecar = path.join(
+    root,
+    'src-tauri',
+    'sidecar',
+    meowSidecarFilename(target),
+  )
+  const resources = path.join(root, 'src-tauri', 'resources')
+  return { sidecar, resources, receipt: `${sidecar}.release.json` }
+}
+
+export async function readPreparedMeow({ target, root = process.cwd() }) {
+  const { sidecar, receipt, resources } = sidecarPaths(root, target)
+  const record = await fsp.readFile(receipt, 'utf8')
+  const prepared = JSON.parse(record)
+  if (
+    prepared.target !== target ||
+    !TAG.test(prepared.tag) ||
+    (process.env.MEOWZ_RELEASE_TAG &&
+      prepared.tag !== stableMeowTag(process.env.MEOWZ_RELEASE_TAG)) ||
+    !SHA256.test(prepared.archiveSha256) ||
+    (await fsp.readFile(path.join(resources, 'meowz-release.json'), 'utf8')) !==
+      record ||
+    digest(await fsp.readFile(sidecar)) !== prepared.coreSha256
+  ) {
+    throw new Error(`Prepared MeowZ sidecar failed verification for ${target}`)
   }
+  return { ...prepared, sidecar }
 }
 
 export async function prepareMeowSidecar({
   target,
   host = rustHost(),
   root = process.cwd(),
-  env = process.env,
-  profile = 'release',
+  version = process.env.MEOWZ_RELEASE_TAG,
+  request = fetchRelease,
 }) {
-  if (profile !== 'release' && profile !== 'dev') {
-    throw new Error(`Unsupported Meow build profile: ${profile}`)
-  }
-  const filename = meowSidecarFilename(target)
-  const destination = path.join(root, 'src-tauri', 'sidecar', filename)
-  const { input, revision, source, version } = await buildMeow(
+  const { sidecar, resources, receipt } = sidecarPaths(root, target)
+  const { tag, stem, name, url } = selectMeowRelease(
+    version || (await resolveLatestMeowTag(request)),
     target,
-    host,
-    root,
-    env,
-    profile,
   )
-  if (target === host) {
-    const actual = execFileSync(input, ['--version'], {
-      encoding: 'utf8',
-    }).trim()
-    if (actual !== `meow ${version}`) {
-      throw new Error(`Expected meow ${version}, got ${JSON.stringify(actual)}`)
-    }
+  const manifest = await readReleaseBytes(
+    request,
+    `${url}.sha256`,
+    MAX_MANIFEST,
+  )
+  const archiveSha256 = parseChecksum(manifest.toString('utf8'), name)
+  const archive = await readReleaseBytes(request, url, MAX_ARCHIVE)
+  if (digest(archive) !== archiveSha256) {
+    throw new Error(`MeowZ archive failed SHA-256 verification: ${name}`)
   }
-  await fsp.mkdir(path.dirname(destination), { recursive: true })
-  if (input !== destination) {
-    const temporary = `${destination}.${process.pid}.tmp`
-    try {
-      await fsp.copyFile(input, temporary, constants.COPYFILE_FICLONE)
-      if (!target.includes('-windows-')) await fsp.chmod(temporary, 0o755)
-      await fsp.rename(temporary, destination)
-    } finally {
-      await fsp.rm(temporary, { force: true })
-    }
-  }
-  const resources = path.join(root, 'src-tauri', 'resources')
+
+  await fsp.mkdir(path.dirname(sidecar), { recursive: true })
   await fsp.mkdir(resources, { recursive: true })
-  await fsp.copyFile(
-    path.join(source, 'LICENSE'),
-    path.join(resources, 'meow-rs-LICENSE.txt'),
-  )
-  console.log(`Prepared ${filename} (${revision}, ${profile})`)
-  return destination
+  const staging = await fsp.mkdtemp(path.join(path.dirname(sidecar), '.meowz-'))
+  try {
+    const packed = path.join(staging, name)
+    await fsp.writeFile(packed, archive)
+    const unzip = isWindows(target) && process.platform === 'linux'
+    const archiveTool = unzip ? 'unzip' : 'tar'
+    const extract = (entry) =>
+      execFileSync(
+        archiveTool,
+        [unzip ? '-p' : '-xOf', packed, `${stem}/${entry}`],
+        { maxBuffer: MAX_ARCHIVE },
+      )
+    const binary = extract(isWindows(target) ? 'meowz.exe' : 'meowz')
+    if (!binary.length) throw new Error(`Empty MeowZ executable in ${name}`)
+    const candidate = path.join(staging, path.basename(sidecar))
+    await fsp.writeFile(candidate, binary, { mode: 0o755 })
+    if (target === host) {
+      const version = execFileSync(candidate, ['--version'], {
+        encoding: 'utf8',
+      }).trim()
+      if (version !== `meowz ${tag.slice(1)}`) {
+        throw new Error(
+          `Expected meowz ${tag.slice(1)}, got ${JSON.stringify(version)}`,
+        )
+      }
+    }
+    const prepared = {
+      tag,
+      target,
+      asset: name,
+      archiveSha256,
+      coreSha256: digest(binary),
+    }
+    const record = `${JSON.stringify(prepared, null, 2)}\n`
+    await fsp.writeFile(
+      path.join(resources, 'meow-rs-LICENSE.txt'),
+      extract('LICENSE'),
+    )
+    if (isWindows(target)) {
+      const files = execFileSync(archiveTool, [unzip ? '-Z1' : '-tf', packed], {
+        encoding: 'utf8',
+      })
+      if (files.split(/\r?\n/).includes(`${stem}/LICENSE.wintun.txt`)) {
+        await fsp.writeFile(
+          path.join(resources, 'LICENSE.wintun.txt'),
+          extract('LICENSE.wintun.txt'),
+        )
+      }
+    }
+    await fsp.rename(candidate, sidecar)
+    await fsp.writeFile(receipt, record)
+    await fsp.writeFile(path.join(resources, 'meowz-release.json'), record)
+    console.log(`Prepared ${path.basename(sidecar)} from MeowZ ${tag}`)
+    return { ...prepared, sidecar }
+  } finally {
+    await fsp.rm(staging, { recursive: true, force: true })
+  }
+}
+
+export function scopedTunPackageEnv(prepared, env = process.env) {
+  const result = { ...env }
+  delete result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256
+  // Only the native package workflow exercises the scoped cancellation against
+  // the exact package before exposing the resulting binaries as artifacts.
+  if (
+    prepared.target === 'aarch64-unknown-linux-gnu' &&
+    env.MVR_NATIVE_TUN_QUALIFICATION === '1' &&
+    env.GITHUB_ACTIONS === 'true' &&
+    env.RUNNER_ENVIRONMENT === 'github-hosted'
+  ) {
+    result.MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256 = prepared.coreSha256
+  }
+  return result
 }
 
 if (
@@ -226,21 +229,39 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const args = process.argv.slice(2)
-  const flags = args.filter((arg) => arg.startsWith('-'))
-  const targets = args.filter((arg) => !arg.startsWith('-'))
-  if (flags.some((arg) => arg !== '--dev') || targets.length > 1) {
-    throw new Error('Usage: node scripts/meow-sidecar.mjs [target] [--dev]')
+  if (args.length === 1 && args[0] === '--latest-tag') {
+    console.log(await resolveLatestMeowTag())
+    process.exit(0)
+  }
+  const reusePrepared = args.includes('--reuse-prepared')
+  const targets = args.filter((arg) => arg !== '--reuse-prepared')
+  if (targets.length > 1 || targets.some((arg) => arg.startsWith('-'))) {
+    throw new Error(
+      'Usage: node scripts/meow-sidecar.mjs [target] [--reuse-prepared] | --latest-tag',
+    )
   }
   const target = targets[0] ?? process.env.TAURI_ENV_TARGET_TRIPLE
   if (process.env.CI && !target) {
     throw new Error(
-      'Meow sidecar preparation requires an explicit target in CI',
+      'MeowZ sidecar preparation requires an explicit target in CI',
     )
   }
   const host = rustHost()
-  await prepareMeowSidecar({
-    target: target ?? host,
-    host,
-    profile: flags.includes('--dev') ? 'dev' : 'release',
-  })
+  const selected = target ?? host
+  const { receipt } = sidecarPaths(process.cwd(), selected)
+  const alreadyPrepared =
+    reusePrepared &&
+    process.env.CI &&
+    (await fsp.access(receipt).then(
+      () => true,
+      (error) => {
+        if (error.code !== 'ENOENT') throw error
+        return false
+      },
+    ))
+  if (alreadyPrepared) {
+    await readPreparedMeow({ target: selected })
+  } else {
+    await prepareMeowSidecar({ target: selected, host })
+  }
 }

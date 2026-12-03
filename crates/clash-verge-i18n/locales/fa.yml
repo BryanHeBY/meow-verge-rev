@@ -12,10 +12,10 @@ notifications:
     'off': System proxy has been disabled.
   systemProxyFailed:
     title: پراکسی سیستم
-    body: تنظیم پراکسی سیستم ممکن نشد. برای دیدن دلیل، Meow Verge Rev را باز کنید.
+    body: تنظیم پراکسی سیستم ممکن نشد. برای دیدن دلیل، MeowZ Verge Reg را باز کنید.
   systemProxyGuardStopped:
     title: نگهبان پراکسی سیستم
-    body: پس از چند شکست پیاپی متوقف شد. برای دیدن دلیل، Meow Verge Rev را باز کنید.
+    body: پس از چند شکست پیاپی متوقف شد. برای دیدن دلیل، MeowZ Verge Reg را باز کنید.
   tunModeToggled:
     title: حالت TUN
     'on': TUN mode has been enabled.
@@ -28,12 +28,7 @@ notifications:
     body: پروفایل دوباره فعال شد.
   appQuit:
     title: در آستانه خروج
-    body: Meow Verge Rev در آستانه خروج است.
-  updateReady:
-    title: Meow Verge Rev Update
-    body: A new version (v{version}) has been downloaded and is ready to install.
-    installNow: Install Now
-    later: Later
+    body: MeowZ Verge Reg در آستانه خروج است.
 service:
   adminInstallPrompt: حالت سرویس در این نسخه در دسترس نیست؛ Meow به‌صورت فرایند محلی اجرا می‌شود.
   adminUninstallPrompt: حالت سرویس در این نسخه در دسترس نیست؛ Meow به‌صورت فرایند محلی اجرا می‌شود.

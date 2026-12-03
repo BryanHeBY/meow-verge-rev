@@ -1,16 +1,19 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "identifier": "io.github.bryanheby.meow-verge-rev",
+  "productName": "Meow Verge Rev",
   "bundle": {
     "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
         "depends": ["openssl", "libayatana-appindicator3-1"],
+        "desktopTemplate": "./packages/linux/meowz-verge-rev.desktop",
         "postInstallScript": "./packages/linux/meow-postinst.sh"
       },
       "rpm": {
         "depends": ["openssl", "libayatana-appindicator-gtk3"],
         "recommends": ["policycoreutils", "policycoreutils-python-utils"],
+        "desktopTemplate": "./packages/linux/meowz-verge-rev.desktop",
         "postInstallScript": "./packages/linux/meow-postinst.sh"
       }
     }

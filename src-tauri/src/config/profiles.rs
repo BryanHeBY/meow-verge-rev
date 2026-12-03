@@ -119,7 +119,7 @@ pub(crate) async fn save_profiles(profiles: &IProfiles) -> Result<()> {
     help::save_yaml(
         &dirs::profiles_path()?,
         profiles,
-        Some("# Profiles Config for Meow Verge Rev"),
+        Some("# Profiles Config for MeowZ Verge Reg"),
     )
     .await
 }

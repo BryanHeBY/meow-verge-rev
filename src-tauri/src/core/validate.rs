@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tauri::Manager as _;
-use tauri_plugin_shell::ShellExt as _;
+use tauri_plugin_shell::{ShellExt as _, process::Command as ShellCommand};
 use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt as _},
@@ -20,7 +20,7 @@ use tokio::{
 use tristr::alias::String;
 
 use crate::config::Config;
-use crate::core::handle;
+use crate::core::{CoreManager, handle, manager::RunningMode, sidecar};
 use crate::singleton;
 use crate::utils::{dirs, help};
 use clash_verge_logging::{Type, logging};
@@ -35,22 +35,28 @@ const FATAL_MARKER_OVERLAP: usize = b"Parse config error".len() - 1;
 
 static LAST_VALIDATED: LazyLock<parking_lot::Mutex<Option<u64>>> = LazyLock::new(|| parking_lot::Mutex::new(None));
 
-async fn validation_fingerprint(yaml: &str) -> u64 {
-    let core = Config::verge().await.latest_arc().get_valid_clash_core();
+async fn allow_updated_validation_core() -> bool {
+    *CoreManager::global().get_running_mode() != RunningMode::Service
+        && Config::verge().await.latest_arc().enable_tun_mode != Some(true)
+}
+
+fn validation_fingerprint(yaml: &str, updated: Option<&std::path::Path>) -> u64 {
     let mut hasher = DefaultHasher::new();
     yaml.hash(&mut hasher);
-    core.as_str().hash(&mut hasher);
-    let binary = handle::Handle::app_handle()
-        .path()
-        .resolve_external_bin(core.as_str())
-        .into_iter();
+    let binary = updated.map(std::path::Path::to_path_buf).or_else(|| {
+        handle::Handle::app_handle()
+            .path()
+            .resolve_external_bin(crate::config::IVerge::MEOW_CORE)
+            .ok()
+    });
+    binary.hash(&mut hasher);
     // The test run reads geo databases from the app dir; a geo update must revalidate.
     let geo = dirs::app_home_dir().into_iter().flat_map(|dir| {
         super::runtime_bundle::GEO_ASSETS
             .iter()
             .map(move |asset| dir.join(asset))
     });
-    for path in binary.chain(geo) {
+    for path in binary.into_iter().chain(geo) {
         match std::fs::metadata(&path) {
             Ok(meta) => {
                 meta.len().hash(&mut hasher);
@@ -366,30 +372,18 @@ impl CoreConfigValidator {
 
         logging!(info, Type::Validate, "开始验证配置文件: {}", config_path);
 
-        let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
-        logging!(info, Type::Validate, "使用内核: {}", clash_core);
+        let updated = sidecar::updated_binary(allow_updated_validation_core().await);
+        validate_with_command(sidecar::command(updated.as_deref())?, config_path).await
+    }
 
-        let app_handle = handle::Handle::app_handle();
-        let app_dir = dirs::app_home_dir()?;
-        let app_dir_str = dirs::path_to_str(&app_dir)?;
-        logging!(info, Type::Validate, "验证目录: {}", app_dir_str);
-
-        let command = app_handle.shell().sidecar(clash_core.as_str()).map_err(|error| {
-            anyhow::anyhow!("failed to build validation command for core {clash_core:?}: {error:#}")
-        })?;
-        let command = command.args(["-t", "-d", app_dir_str, "-f", config_path]);
-        let run_context = || {
-            format!(
-                "failed to run validation core {clash_core:?} for config {config_path:?} in data directory {}",
-                app_dir.display()
-            )
-        };
-        let mut child = spawn_validation_child(command.into()).with_context(run_context)?;
-        let outcome = wait_for_core_validation(&mut child, CORE_VALIDATION_TIMEOUT)
-            .await
-            .with_context(run_context)?;
-        logging!(info, Type::Validate, "验证结束，验证通过: {}", outcome.is_valid());
-        Ok(outcome)
+    pub(crate) async fn validate_update_candidate(binary: &std::path::Path, config_path: &str) -> Result<()> {
+        let command = handle::Handle::app_handle().shell().command(binary);
+        let outcome = validate_with_command(command, config_path).await?;
+        anyhow::ensure!(
+            outcome.is_valid(),
+            "MeowZ rejected the active configuration: {outcome:?}"
+        );
+        Ok(())
     }
 
     /// Skips the subprocess when these bytes were already accepted by the same core build.
@@ -405,7 +399,8 @@ impl CoreConfigValidator {
 
         // The test run reads the app dir, which never sees updates made by a service core.
         crate::core::service::sync_runtime_geo_by_service().await;
-        let fingerprint = validation_fingerprint(yaml).await;
+        let updated = sidecar::updated_binary(allow_updated_validation_core().await);
+        let fingerprint = validation_fingerprint(yaml, updated.as_deref());
         if *LAST_VALIDATED.lock() == Some(fingerprint) {
             logging!(info, Type::Validate, "配置与上次通过验证的字节一致，跳过内核检查");
             return Ok(ValidationOutcome::Valid);
@@ -413,13 +408,25 @@ impl CoreConfigValidator {
 
         let check_path = dirs::app_home_dir()?.join(crate::constants::files::CHECK_CONFIG);
         help::save_yaml_str(&check_path, yaml, None).await?;
-        let outcome = Self::validate_config_internal_outcome(dirs::path_to_str(&check_path)?).await?;
+        let outcome =
+            validate_with_command(sidecar::command(updated.as_deref())?, dirs::path_to_str(&check_path)?).await?;
         if outcome.is_valid() {
             *LAST_VALIDATED.lock() = Some(fingerprint);
             let _ = fs::remove_file(&check_path).await;
         }
         Ok(outcome)
     }
+}
+
+async fn validate_with_command(command: ShellCommand, config_path: &str) -> Result<ValidationOutcome> {
+    let app_dir = dirs::app_home_dir()?;
+    let app_dir_str = dirs::path_to_str(&app_dir)?;
+    let command = command.args(["-t", "-d", app_dir_str, "-f", config_path]);
+    let mut child = spawn_validation_child(command.into())
+        .with_context(|| format!("failed to run MeowZ validation for {config_path:?}"))?;
+    wait_for_core_validation(&mut child, CORE_VALIDATION_TIMEOUT)
+        .await
+        .with_context(|| format!("MeowZ validation did not complete for {config_path:?}"))
 }
 
 fn has_ext<P: AsRef<std::path::Path>>(path: P, ext: &str) -> bool {

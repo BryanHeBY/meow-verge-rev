@@ -157,15 +157,11 @@ pub async fn restart_core() -> CmdResult {
     result
 }
 
-/// Reports that the bundled core is updated with the application.
+/// Downloads and activates the latest MeowZ release for the unprivileged sidecar.
 #[tauri::command]
 #[specta::specta]
-pub fn upgrade_clash_core(force: bool) -> CmdResult<feat::CoreUpgradeReport> {
-    let report = feat::upgrade_core(force).with_error_code("CORE_UPGRADE_FAILED")?;
-    if report.upgraded {
-        handle::Handle::refresh_clash();
-    }
-    Ok(report)
+pub async fn upgrade_clash_core(force: bool) -> CmdResult<feat::CoreUpgradeReport> {
+    feat::upgrade_core(force).await.with_error_code("CORE_UPGRADE_FAILED")
 }
 
 #[tauri::command]

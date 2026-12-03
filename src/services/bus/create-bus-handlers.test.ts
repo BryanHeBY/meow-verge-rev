@@ -143,6 +143,19 @@ it('shows the same core failure again after the core has started in between', as
   expect(showNotice.error).toHaveBeenCalledTimes(2)
 })
 
+it('refreshes live core data once when switching between sidecar and service', async () => {
+  const bus = await mountBus()
+  const changed = bus.handlers['verge://run-state-changed']
+  changed({ mode: 'Sidecar' } as RunState)
+  changed({ mode: 'NotRunning' } as RunState)
+  changed({ mode: 'Service' } as RunState)
+  changed({ mode: 'Service' } as RunState)
+  expect(revalidateQueries).toHaveBeenCalledExactlyOnceWith([
+    ['getVersion'],
+    ['getClashInfo'],
+  ])
+})
+
 it('drains a DNS notice after listeners mount without duplicating its live event', async () => {
   vi.mocked(takeDnsOverrideNotice)
     .mockResolvedValueOnce(true)

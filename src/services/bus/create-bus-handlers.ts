@@ -34,6 +34,7 @@ export interface BusHandlerDeps {
 export const createEventBus = (deps: BusHandlerDeps) => {
   let lastProfileId: string | null = null
   let lastProfileChangeTime = 0
+  let lastRunningMode: 'Service' | 'Sidecar' | undefined
   const refreshThrottle = 800
 
   const handleProfileChanged = (newProfileId: string) => {
@@ -78,7 +79,13 @@ export const createEventBus = (deps: BusHandlerDeps) => {
     'verge://run-state-changed': (payload) => {
       deps.dispatch({ type: 'runState/loaded', runState: payload })
       // A running core resolves every failure shown before it.
-      if (payload.mode !== 'NotRunning') forgetShownStartupError()
+      if (payload.mode !== 'NotRunning') {
+        forgetShownStartupError()
+        if (lastRunningMode !== undefined && lastRunningMode !== payload.mode) {
+          deps.revalidateKeys(['getVersion', 'getClashInfo'])
+        }
+        lastRunningMode = payload.mode
+      }
     },
     'verge://pending-failures-changed': () => deps.readPendingFailures(),
     [TEST_ALL_EVENT]: () => deps.dispatch({ type: 'testAll/requested' }),

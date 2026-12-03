@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "identifier": "io.github.bryanheby.meow-verge-rev",
-  "productName": "Meow Verge Rev",
+  "productName": "MeowZ Verge Reg",
   "bundle": {
     "targets": ["app", "dmg"],
     "macOS": {

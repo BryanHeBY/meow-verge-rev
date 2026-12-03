@@ -123,7 +123,7 @@ export const useClash = () => {
     })
   })
 
-  const version = versionData?.version ? `Meow ${versionData.version}` : '-'
+  const version = versionData?.version ? `MeowZ ${versionData.version}` : '-'
 
   return {
     clash,

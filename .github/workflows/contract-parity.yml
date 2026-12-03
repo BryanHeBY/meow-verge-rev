@@ -16,8 +16,6 @@ on:
       - "src-tauri/webview2.*.json"
       - "scripts/meow-sidecar*.mjs"
       - "scripts/prebuild.mjs"
-      - ".gitmodules"
-      - "vendor/meow-rs"
       - "src/services/bindings.ts"
       - "scripts/gen-contract.mjs"
       - "scripts/check-contract-changes.mjs"
@@ -42,8 +40,6 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@master
@@ -80,7 +76,6 @@ jobs:
       - name: Verify Meow sidecar packaging
         run: |
           node --test scripts/meow-sidecar.test.mjs
-          node --input-type=module -e "import { verifyMeowSource } from './scripts/meow-sidecar.mjs'; await verifyMeowSource(process.cwd())"
 
       - name: Provision sidecar placeholders for tauri-build
         run: |

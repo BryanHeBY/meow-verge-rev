@@ -120,7 +120,7 @@ impl ListenerBindScope {
 impl ProxyPortSettings {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.tproxy.enabled {
-            bail!("Managed TProxy requires a privileged service, which Meow Verge Rev does not include");
+            bail!("Managed TProxy requires a privileged service, which MeowZ Verge Reg does not include");
         }
         if self.mixed_port == 0 {
             bail!("mixed proxy port must be between 1 and 65535");

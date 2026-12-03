@@ -42,15 +42,15 @@ const initializeApp = (initialThemeMode: 'light' | 'dark') => {
     <React.StrictMode>
       <ThemeModeProvider initialState={initialThemeMode}>
         <AppStoreProvider>
-            <BaseErrorBoundary>
-              <SWRConfig value={swrConfig}>
-                <WindowProvider>
-                  <AppDataProvider>
-                    <RouterProvider router={router} />
-                  </AppDataProvider>
-                </WindowProvider>
-              </SWRConfig>
-            </BaseErrorBoundary>
+          <BaseErrorBoundary>
+            <SWRConfig value={swrConfig}>
+              <WindowProvider>
+                <AppDataProvider>
+                  <RouterProvider router={router} />
+                </AppDataProvider>
+              </WindowProvider>
+            </SWRConfig>
+          </BaseErrorBoundary>
         </AppStoreProvider>
       </ThemeModeProvider>
     </React.StrictMode>,

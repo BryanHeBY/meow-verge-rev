@@ -12,10 +12,10 @@ notifications:
     'off': System proxy has been disabled.
   systemProxyFailed:
     title: Система проксие
-    body: Система проксиен көйләп булмады. Сәбәбен күрер өчен Meow Verge Rev'ны ачыгыз.
+    body: Система проксиен көйләп булмады. Сәбәбен күрер өчен MeowZ Verge Reg'ны ачыгыз.
   systemProxyGuardStopped:
     title: Система проксие сакчысы
-    body: Берничә тапкыр рәттән уңышсыз булгач туктады. Сәбәбен күрер өчен Meow Verge Rev'ны ачыгыз.
+    body: Берничә тапкыр рәттән уңышсыз булгач туктады. Сәбәбен күрер өчен MeowZ Verge Reg'ны ачыгыз.
   tunModeToggled:
     title: TUN режимы
     'on': TUN mode has been enabled.
@@ -28,12 +28,7 @@ notifications:
     body: Профиль яңадан активлаштырылды.
   appQuit:
     title: Чыгар алдыннан
-    body: Meow Verge Rev чыгарга җыена.
-  updateReady:
-    title: Meow Verge Rev Update
-    body: A new version (v{version}) has been downloaded and is ready to install.
-    installNow: Install Now
-    later: Later
+    body: MeowZ Verge Reg чыгарга җыена.
 service:
   adminInstallPrompt: Бу җыелмада хезмәт режимы юк; Meow җирле процесс булып эшли.
   adminUninstallPrompt: Бу җыелмада хезмәт режимы юк; Meow җирле процесс булып эшли.

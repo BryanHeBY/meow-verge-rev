@@ -1,9 +1,9 @@
 {
-  "version": "2.6.0",
+  "version": "1.0.0",
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
     "active": true,
-    "longDescription": "Meow Verge Rev",
+    "longDescription": "A desktop proxy client based on Clash Verge Rev, powered by the MeowZ kernel",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -12,21 +12,22 @@
       "icons/icon.ico"
     ],
     "resources": ["resources"],
-    "publisher": "Meow Verge Rev",
+    "publisher": "MeowZ Verge Reg",
+    "homepage": "https://github.com/BryanHeBY/meowz-verge-rev",
     "externalBin": ["sidecar/verge-meow"],
     "copyright": "GNU General Public License v3.0",
     "category": "DeveloperTool",
-    "shortDescription": "Meow Verge Rev",
+    "shortDescription": "MeowZ Verge Reg",
     "createUpdaterArtifacts": false
   },
   "build": {
-    "beforeBuildCommand": "pnpm run prebuild:core && pnpm run web:build",
+    "beforeBuildCommand": "pnpm run prebuild:core --reuse-prepared && pnpm run web:build",
     "frontendDist": "../dist",
-    "beforeDevCommand": "pnpm run prebuild:core --dev && pnpm run web:dev",
+    "beforeDevCommand": "pnpm run prebuild:core && pnpm run web:dev",
     "devUrl": "http://localhost:3000/",
     "removeUnusedCommands": true
   },
-  "productName": "Meow Verge Rev",
+  "productName": "MeowZ Verge Reg",
   "identifier": "io.github.bryanheby.meow-verge-rev",
   "plugins": {
     "deep-link": {

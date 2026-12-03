@@ -12,10 +12,10 @@ notifications:
     'off': System proxy has been disabled.
   systemProxyFailed:
     title: System Proxy
-    body: The system proxy could not be set. Open Meow Verge Rev to see why.
+    body: The system proxy could not be set. Open MeowZ Verge Reg to see why.
   systemProxyGuardStopped:
     title: System Proxy Guard
-    body: The guard stopped after failing several times running. Open Meow Verge Rev to see why.
+    body: The guard stopped after failing several times running. Open MeowZ Verge Reg to see why.
   tunModeToggled:
     title: TUN Mode
     'on': TUN mode has been enabled.
@@ -28,12 +28,7 @@ notifications:
     body: Profile Reactivated.
   appQuit:
     title: About to Exit
-    body: Meow Verge Rev is about to exit.
-  updateReady:
-    title: Meow Verge Rev Update
-    body: A new version (v{version}) has been downloaded and is ready to install.
-    installNow: Install Now
-    later: Later
+    body: MeowZ Verge Reg is about to exit.
 service:
   adminInstallPrompt: Service mode is unavailable in this build; Meow runs as a local process.
   adminUninstallPrompt: Service mode is unavailable in this build; Meow runs as a local process.

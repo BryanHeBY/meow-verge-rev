@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "عند التمكين، سيتم تعديل إعدادات الوكيل في نظام التشغيل. إذا فشل التمكين، فقم بتعديل إعدادات الوكيل في النظام يدويًا.",
         "tunMode": "وضع TUN (بطاقة شبكة افتراضية): يلتقط كل حركة المرور في النظام. عند تمكينه، لا حاجة لتفعيل وكيل النظام.",
         "tunUnavailable": "TUN requires Service Mode or Admin Mode"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "إعدادات Meow",
       "form": {
-        "allowLanMode": {
-          "inherit": "اتباع الملف الشخصي",
-          "on": "تشغيل",
-          "off": "إيقاف",
-          "effectiveOn": "الحالة الفعلية: تشغيل",
-          "effectiveOff": "الحالة الفعلية: إيقاف",
-          "unavailable": "الحالة الفعلية غير متاحة"
-        },
         "fields": {
           "allowLan": "السماح بالشبكة المحلية",
           "dnsOverwrite": "DNS Overwrite",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "اتباع الملف الشخصي",
+          "on": "تشغيل",
+          "off": "إيقاف",
+          "effectiveOn": "الحالة الفعلية: تشغيل",
+          "effectiveOff": "الحالة الفعلية: إيقاف",
+          "unavailable": "الحالة الفعلية غير متاحة"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "واجهة الشبكة",
           "unifiedDelay": "عند تفعيل التأخير الموحد، سيتم إجراء اختبارين للتأخير لتقليل الفروقات الناتجة عن مفاوضات الاتصال",
           "logLevel": "This parameter is valid only for kernel log files in the log directory Service folder",
@@ -212,7 +221,7 @@
           "liteModeSettings": "LightWeight Mode Settings",
           "exit": "خروج",
           "exportDiagnostics": "Export Diagnostic Info",
-          "vergeVersion": "إصدار Meow Verge Rev"
+          "vergeVersion": "إصدار MeowZ Verge Reg"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "تم تطبيق الإعدادات",
         "invalidRouteExcludeAddress": "يرجى إدخال نطاق CIDR صالح",
         "routeExcludeAddressHint": "يتم دعم CIDR لـ IPv4/IPv6 فقط، مثل 192.168.0.0/16 أو fd00::/8"

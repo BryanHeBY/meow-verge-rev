@@ -1,3 +1,0 @@
-[submodule "vendor/meow-rs"]
-	path = vendor/meow-rs
-	url = https://github.com/BryanHeBY/meow-rs.git

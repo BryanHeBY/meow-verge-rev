@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "Разрешить изменение настроек прокси-сервера операционной системы. Если разрешение не удастся, измените настройки прокси-сервера операционной системы вручную",
         "tunMode": "Режим TUN перехватывает весь системный трафик. При его включении нет необходимости включать системный прокси-сервер.",
         "tunUnavailable": "Для TUN требуется режим службы или права администратора"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "Настройки Meow",
       "form": {
-        "allowLanMode": {
-          "inherit": "Следовать профилю",
-          "on": "Вкл.",
-          "off": "Выкл.",
-          "effectiveOn": "Действует: вкл.",
-          "effectiveOff": "Действует: выкл.",
-          "unavailable": "Действующее состояние недоступно"
-        },
         "fields": {
           "allowLan": "Разрешить доступ из локальной сети",
           "dnsOverwrite": "Переопределение настроек DNS",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "Следовать профилю",
+          "on": "Вкл.",
+          "off": "Выкл.",
+          "effectiveOn": "Действует: вкл.",
+          "effectiveOff": "Действует: выкл.",
+          "unavailable": "Действующее состояние недоступно"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Сетевой интерфейс",
           "unifiedDelay": "Когда точная задержка включена, выполняются два теста задержки, чтобы устранить различия между разными типами узлов, вызванные подтверждением соединения и другими факторами",
           "logLevel": "Это влияет только на файлы журнала ядра в служебном файле в каталоге логов.",
@@ -212,7 +221,7 @@
           "liteModeSettings": "Настройки режима LightWeight",
           "exit": "Выход",
           "exportDiagnostics": "Экспорт диагностической информации",
-          "vergeVersion": "Версия Meow Verge Rev"
+          "vergeVersion": "Версия MeowZ Verge Reg"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "Автоматически настраивает перенаправление TCP через nftables/iptables"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "Настройки применены",
         "invalidRouteExcludeAddress": "Введите корректный блок CIDR",
         "routeExcludeAddressHint": "Поддерживаются только блоки CIDR IPv4/IPv6, например 192.168.0.0/16 или fd00::/8"

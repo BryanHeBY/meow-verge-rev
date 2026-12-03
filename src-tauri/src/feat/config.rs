@@ -84,7 +84,7 @@ pub(super) async fn apply_verge_patch_locked(
 fn validate_verge_patch_capabilities(patch: &IVerge, trusted_service_ready: bool) -> Result<()> {
     #[cfg(target_os = "linux")]
     if patch.verge_tproxy_enabled == Some(true) {
-        anyhow::bail!("Managed TProxy is not supported by Meow Verge Rev");
+        anyhow::bail!("Managed TProxy is not supported by MeowZ Verge Reg");
     }
     if patch.enable_tun_mode == Some(true) && !trusted_service_ready {
         anyhow::bail!("TUN requires the trusted Meow Verge service to be ready");
@@ -136,7 +136,10 @@ mod tests {
         assert!(validate_verge_patch_capabilities(&patch, true).is_ok());
         #[cfg(any(target_os = "linux", windows))]
         assert_eq!(
-            super::super::effects::verge_effects(&patch).into_iter().next(),
+            super::super::effects::verge_effects(&patch)
+                .before_commit
+                .into_iter()
+                .next(),
             Some(super::super::effects::Effect::RestartCore),
             "pick Ready Service before applying a draft to the previous runtime owner"
         );

@@ -15,8 +15,6 @@ on:
       - 'scripts/prebuild.mjs'
       - 'scripts/meow-sidecar.mjs'
       - 'vendor/meow-verge-service-ipc/**'
-      - 'vendor/meow-rs'
-      - '.gitmodules'
       - '.cargo/config.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -34,7 +32,25 @@ on:
       - 'src/assets/image/meow-verge-*.svg'
       - 'src/components/layout/layout-sidebar.tsx'
       - 'src-tauri/icons/tray-icon*.ico'
-      - 'src-tauri/tauri.conf*.json'
+      - 'src-tauri/tauri*.conf.json'
+      - 'src-tauri/packages/linux/**'
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      meowz_release_tag:
+        type: string
+        required: true
+      native_gui_smoke:
+        type: boolean
+        default: true
+      native_upgrade_smoke:
+        type: boolean
+        default: true
+      native_rpm_smoke:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       native_gui_smoke:
@@ -70,30 +86,24 @@ jobs:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: gcc
       CARGO_INCREMENTAL: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      MEOW_TARGET_DIR: ${{ github.workspace }}/target-meow
       HUSKY: '0'
+      MEOWZ_RELEASE_TAG: ${{ inputs.meowz_release_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
-      - name: Check native architecture and recursive source pin
+      - name: Check native architecture and service source
         id: source-pin
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
-          test "$(git ls-tree HEAD vendor/meow-rs | awk '{print $1}')" = 160000
-          meow_pin=$(git rev-parse HEAD:vendor/meow-rs)
-          test "$meow_pin" = "$(git -C vendor/meow-rs rev-parse HEAD)"
           service_source=$(git rev-parse HEAD:vendor/meow-verge-service-ipc)
           test "$(git cat-file -t "$service_source")" = tree
           git diff --quiet HEAD -- vendor/meow-verge-service-ipc
           printf 'service=%s\n' "$service_source" >> "$GITHUB_OUTPUT"
-          printf 'meow=%s\n' "$meow_pin" >> "$GITHUB_OUTPUT"
-          git submodule status --recursive | tee submodules.txt
-          if grep -Eq '^[-+U]' submodules.txt; then exit 1; fi
 
       - name: Install native build dependencies
         run: |
@@ -126,26 +136,23 @@ jobs:
             exit 1
           fi
 
-      - name: Install repository-pinned Rust toolchains
+      - name: Install the desktop Rust toolchain
         shell: bash
         run: |
           set -euo pipefail
-          for file in rust-toolchain.toml vendor/meow-rs/rust-toolchain.toml; do
-            channel=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' "$file")
-            test -n "$channel"
-            rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
-            rustup target add "$TARGET" --toolchain "$channel"
-          done
+          channel=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustup target add "$TARGET" --toolchain "$channel"
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
 
       - name: Cache ARM64 Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           prefix-key: v1-mvr-native-ubuntu2404-arm64
-          key: aarch64-unknown-linux-gnu-meow-${{ steps.source-pin.outputs.meow }}-service-${{ steps.source-pin.outputs.service }}
+          key: aarch64-unknown-linux-gnu-service-${{ steps.source-pin.outputs.service }}
           workspaces: |
             . -> target
-            vendor/meow-rs -> ../../target-meow
           cache-bin: 'false'
           cache-all-crates: 'false'
           cache-workspace-crates: 'false'
@@ -156,14 +163,15 @@ jobs:
           run_install: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
           cache: pnpm
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
 
-      - name: Build pinned Meow, Linux service helpers, and package resources
+      - name: Prepare MeowZ, Linux service helpers, and package resources
         env:
           MEOW_BUILD_LINUX_SERVICE: '1'
+          MVR_NATIVE_TUN_QUALIFICATION: ${{ (inputs.native_gui_smoke || github.ref_name == 'ci/mvr-tun-dns-397dee3f' || (github.event_name == 'push' && github.ref_name == 'dev')) && '1' || '0' }}
         run: pnpm run prebuild "$TARGET"
 
       - name: Build desktop app and unsigned Debian package
@@ -182,7 +190,7 @@ jobs:
           set -euo pipefail
           test_name=core::manager::state::readiness_tests::service_controller_uses_private_unix_socket_for_inventory_and_delay
           receipt="$RUNNER_TEMP/mvr-controller-test.log"
-          cargo test --release --locked --target "$TARGET" -p clash-verge --lib "$test_name" -- --exact | tee "$receipt"
+          cargo test --release --locked --target "$TARGET" -p meowz-verge-rev --lib "$test_name" -- --exact | tee "$receipt"
           # A zero-match libtest filter exits successfully.
           grep -Fx "test $test_name ... ok" "$receipt"
 
@@ -233,7 +241,7 @@ jobs:
           test_name=core::manager::state::readiness_tests::private_service_controller_drives_pinned_meow_core
           receipt="$RUNNER_TEMP/mvr-packaged-controller-test.log"
           TAURI_ENV_TARGET_TRIPLE="$TARGET" MVR_TEST_MEOW_BIN="$(realpath "$core")" \
-            cargo test --release --locked --target "$TARGET" -p clash-verge --lib "$test_name" \
+            cargo test --release --locked --target "$TARGET" -p meowz-verge-rev --lib "$test_name" \
               -- --exact --ignored | tee "$receipt"
           grep -Fx "test $test_name ... ok" "$receipt"
           sudo python3 scripts/smoke-meow-tun.py --meow "$(realpath "$core")"
@@ -249,12 +257,15 @@ jobs:
             runuser -u "$1" -- "$5" "$4" "$fixture"
             exec runuser -u "$1" -- env TMPDIR=/tmp dbus-run-session -- python3 "$2" "$3" "$4"
           ' -- "$(id -un)" "$PWD/scripts/smoke-meow-desktop.py" "$app" "$core" "$unpack/service-argv-smoke"
-          cp -- "$package" submodules.txt arm64-dev-artifact/
+          cp -- "$package" arm64-dev-artifact/
           git rev-parse HEAD > arm64-dev-artifact/APP_COMMIT
           git rev-parse HEAD:vendor/meow-verge-service-ipc > arm64-dev-artifact/LINUX_SERVICE_SOURCE
           (cd "$unpack/usr/bin" && sha256sum "${helpers[@]}") > arm64-dev-artifact/LINUX_SERVICE_SHA256SUMS
-          git -C vendor/meow-rs rev-parse HEAD > arm64-dev-artifact/MEOW_COMMIT
-          git -C vendor/meow-rs remote get-url origin > arm64-dev-artifact/MEOW_SOURCE
+          core_receipt="src-tauri/sidecar/verge-meow-$TARGET.release.json"
+          cp -- "$core_receipt" arm64-dev-artifact/meowz-release.json
+          jq -r .tag "$core_receipt" > arm64-dev-artifact/MEOW_RELEASE
+          jq -r .coreSha256 "$core_receipt" > arm64-dev-artifact/MEOW_CORE_SHA256
+          test "$(sha256sum "$core" | cut -d' ' -f1)" = "$(cat arm64-dev-artifact/MEOW_CORE_SHA256)"
           (cd arm64-dev-artifact && sha256sum ./*.deb > SHA256SUMS)
 
       - name: Verify packaged IPv4 TUN cold boot and GUI off/on/off
@@ -268,9 +279,7 @@ jobs:
           unpack=$(mktemp -d "$RUNNER_TEMP/mvr-native-gui.XXXXXX")
           trap 'rm -rf -- "$unpack"' EXIT
           dpkg-deb -x "${packages[0]}" "$unpack"
-          # Same-host prebuild omits --target and writes the independently
-          # compiled pinned Meow to the native target directory.
-          built_core="$MEOW_TARGET_DIR/release/meow"
+          built_core="src-tauri/sidecar/verge-meow-$TARGET"
           package_core="$unpack/usr/bin/verge-meow"
           test -f "$built_core" && test ! -L "$built_core"
           test -f "$package_core" && test ! -L "$package_core"
@@ -320,7 +329,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: meow-verge-rev-linux-arm64-dev
+          name: meowz-verge-rev-linux-arm64-dev
           path: arm64-dev-artifact/
           if-no-files-found: error
           retention-days: 7
@@ -348,7 +357,7 @@ jobs:
           mkdir mvr-rpm-artifact
           bash scripts/verify-meow-rpm.sh "${rpms[0]}" "${debs[0]}" \
             src-tauri/packages/linux/meow-postinst.sh | tee mvr-rpm-artifact/RPM_PAYLOAD_RECEIPT
-          cp -- "${rpms[0]}" arm64-dev-artifact/{APP_COMMIT,MEOW_COMMIT,LINUX_SERVICE_SOURCE} mvr-rpm-artifact/
+          cp -- "${rpms[0]}" arm64-dev-artifact/{APP_COMMIT,MEOW_RELEASE,MEOW_CORE_SHA256,LINUX_SERVICE_SOURCE} mvr-rpm-artifact/
           (cd mvr-rpm-artifact && sha256sum ./*.rpm > RPM_SHA256SUMS)
 
       - name: Upload only the verified unsigned RPM
@@ -358,7 +367,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/upload-artifact@v7
         with:
-          name: meow-verge-rev-linux-arm64-rpm-dev
+          name: meowz-verge-rev-linux-arm64-rpm-dev
           path: mvr-rpm-artifact/
           if-no-files-found: error
           retention-days: 7
@@ -380,6 +389,7 @@ jobs:
 
   arch-package:
     needs: arm64
+    if: ${{ !inputs.meowz_release_tag }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -390,7 +400,7 @@ jobs:
       - name: Get the tested Debian artifact from this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: meow-verge-rev-linux-arm64-dev
+          name: meowz-verge-rev-linux-arm64-dev
           path: ${{ runner.temp }}/mvr-arm64-input
 
       - name: Build and smoke-install the pacman package
@@ -407,7 +417,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: meow-verge-rev-arch-aarch64
+          name: meowz-verge-rev-arch-aarch64
           path: ${{ runner.temp }}/mvr-arch-artifact/
           if-no-files-found: error
           compression-level: 0

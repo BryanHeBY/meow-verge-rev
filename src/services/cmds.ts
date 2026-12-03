@@ -293,6 +293,10 @@ export async function getEmbeddedServerPort() {
   return commands.getEmbeddedServerPort()
 }
 
+export async function upgradeClashCore() {
+  return commands.upgradeClashCore(false)
+}
+
 export async function restartCore() {
   return commands.restartCore()
 }

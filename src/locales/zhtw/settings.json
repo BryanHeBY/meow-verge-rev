@@ -38,6 +38,7 @@
         "unavailable": "無法確認上次的服務工作階段。請選擇「重新啟動核心」開始新的工作階段。"
       },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "修改作業系統的代理設定，如果開啟失敗，可手動修改作業系統的代理設定",
         "tunMode": "TUN（虛擬網路介面卡）模式接管系統所有流量，啟用時無需開啟系統代理",
         "tunUnavailable": "虛擬網路介面卡模式需要安裝服務模式或以系統管理員身分執行"
@@ -220,7 +221,7 @@
           "liteModeSettings": "輕量模式設定",
           "exit": "離開",
           "exportDiagnostics": "匯出診斷資訊",
-          "vergeVersion": "Meow Verge Rev 版本"
+          "vergeVersion": "MeowZ Verge Reg 版本"
         }
       },
       "theme": {

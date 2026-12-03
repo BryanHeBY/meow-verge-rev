@@ -1,30 +1,35 @@
-# Meow desktop sidecar
+# MeowZ Verge Reg core and service
 
-Meow Verge Rev builds one kernel from the Git submodule `vendor/meow-rs`.
-The repository's gitlink is the sole pin; development, CI, and packages are
-built from that same clean checkout. There is no executable override, download
-fallback, or kernel selector. The app can still restart its bundled core.
+MeowZ Verge Reg uses the latest stable release from [MeowZ](https://github.com/BryanHeBY/MeowZ/releases).
+The build reads `version.txt` from the latest release, uses the tagged archive for
+its Rust target triple, and checks the accompanying `.sha256` file before
+packaging the engine as the `verge-meow` sidecar. The release record includes
+the tag and hashes of the archive and extracted engine. The bundle includes
+the upstream MIT license.
 
 ```sh
-git submodule update --init --recursive
 pnpm prebuild
 pnpm build
 ```
 
-`pnpm prebuild` builds the release kernel and prepares the bundled resources.
-Run `pnpm prebuild:core [target]` to build only the release kernel, or
-`pnpm prebuild:core --dev` for a debug kernel. Tauri's build and development
-hooks build the sidecar before use. The runtime executes the one bundled
-`verge-meow` sidecar as a separate process. The kernel's MIT notice is
-copied into the bundle resources.
+`pnpm prebuild` prepares the kernel and the other desktop resources.
+`pnpm prebuild:core [target]` prepares only the MeowZ sidecar. Both Tauri
+development and deployment use the published release build. CI reuses its
+verified sidecar for each package, including the bytes used to build its
+service helpers.
 
-CI uses the checked-out gitlink, the kernel's pinned Rust toolchain, locked
-dependencies, and the `full` feature set. An optional `MEOW_TARGET_DIR`
-only selects a Cargo build cache; it cannot supply source or an executable.
-Rust build tools, Git, CMake, a suitable C/C++ toolchain, and target-specific
-native dependencies must be available on the build host.
+Core Settings offers an upgrade button while the unprivileged sidecar is
+running. It uses the same release version and checksum files as the build.
+An update checks the current configuration against the downloaded engine
+before restarting it. The update is stored in user app data. A new
+package with a different bundled core takes precedence over an earlier
+sidecar update. System-wide package upgrades deliver the privileged service
+core, including during TUN use.
 
-The fork uses a different application ID and user-data directory. Its bundles
+The desktop client uses an application ID and data directory distinct from
+Clash Verge Rev. Linux packages retain their existing package name so package
+manager upgrades can stage the service core. The desktop launcher and window
+use the current display name. Its bundles
 do not install, stop, or migrate the original Clash Verge privileged service.
 Upstream application auto-updates are disabled so an update cannot overwrite
 the fork.
@@ -37,7 +42,7 @@ core. It never migrates itself or elevates a user-writable helper.
 
 Build the opt-in system-wide x64 installer on Windows with
 `pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows-native-tun.conf.json`.
-Use the default protected Program Files path. Close the old Meow Verge app and
+Use the default protected Program Files path. Close the running MeowZ Verge Reg app and
 back up its user configuration before changing installation modes; remove the
 old current-user app separately if desired. Preserve its user data, and do not
 uninstall Clash Verge or its service. Starting the new package does not install

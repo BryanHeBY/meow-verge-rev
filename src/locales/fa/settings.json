@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "به امکانات تنظیم پروکسی سیستم عامل دسترسی پیدا کنید. اگر فعال‌سازی ناموفق بود، پروکسی سیستم عامل را به‌صورت دستی تغییر دهید",
         "tunMode": "حالت Tun (NIC مجازی): تمام ترافیک سیستم را ضبط می کند، وقتی فعال باشد، نیازی به فعال کردن پروکسی سیستم نیست.",
         "tunUnavailable": "TUN به حالت سرویس یا حالت ادمین نیاز دارد"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "تنظیمات Meow",
       "form": {
-        "allowLanMode": {
-          "inherit": "پیروی از نمایه",
-          "on": "روشن",
-          "off": "خاموش",
-          "effectiveOn": "وضعیت مؤثر: روشن",
-          "effectiveOff": "وضعیت مؤثر: خاموش",
-          "unavailable": "وضعیت مؤثر در دسترس نیست"
-        },
         "fields": {
           "allowLan": "اجازه LAN",
           "dnsOverwrite": "بازنویسی DNS",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "پیروی از نمایه",
+          "on": "روشن",
+          "off": "خاموش",
+          "effectiveOn": "وضعیت مؤثر: روشن",
+          "effectiveOff": "وضعیت مؤثر: خاموش",
+          "unavailable": "وضعیت مؤثر در دسترس نیست"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "رابط شبکه",
           "unifiedDelay": "معادلDELAY را فعال کنید تا ترافیک شبکه به سرعت رسید",
           "logLevel": "این فقط روی فایل‌های لاگ هسته تحت فایل سرویس در فهرست ورود اثر می‌گذارد.",
@@ -212,7 +221,7 @@
           "liteModeSettings": "LightWeight Mode Settings",
           "exit": "خروج",
           "exportDiagnostics": "Export Diagnostic Info",
-          "vergeVersion": "نسخه Meow Verge Rev"
+          "vergeVersion": "نسخه MeowZ Verge Reg"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "پیکربندی خودکار ریدایرکت‌های TCP در nftables/iptables"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "تنظیمات اعمال شد",
         "invalidRouteExcludeAddress": "لطفاً یک محدوده CIDR معتبر وارد کنید",
         "routeExcludeAddressHint": "فقط CIDRهای IPv4/IPv6 پشتیبانی می‌شوند، مانند 192.168.0.0/16 یا fd00::/8"

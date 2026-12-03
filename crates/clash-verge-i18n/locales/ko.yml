@@ -12,10 +12,10 @@ notifications:
     'off': System proxy has been disabled.
   systemProxyFailed:
     title: 시스템 프록시
-    body: 시스템 프록시를 설정하지 못했습니다. 이유는 Meow Verge Rev를 열어 확인하십시오.
+    body: 시스템 프록시를 설정하지 못했습니다. 이유는 MeowZ Verge Reg를 열어 확인하십시오.
   systemProxyGuardStopped:
     title: 시스템 프록시 가드
-    body: 연속으로 실패하여 중지되었습니다. 이유는 Meow Verge Rev를 열어 확인하십시오.
+    body: 연속으로 실패하여 중지되었습니다. 이유는 MeowZ Verge Reg를 열어 확인하십시오.
   tunModeToggled:
     title: TUN 모드
     'on': TUN mode has been enabled.
@@ -28,12 +28,7 @@ notifications:
     body: 프로필이 다시 활성화되었습니다.
   appQuit:
     title: 곧 종료
-    body: Meow Verge Rev가 곧 종료됩니다.
-  updateReady:
-    title: Meow Verge Rev Update
-    body: A new version (v{version}) has been downloaded and is ready to install.
-    installNow: Install Now
-    later: Later
+    body: MeowZ Verge Reg가 곧 종료됩니다.
 service:
   adminInstallPrompt: 이 빌드에서는 서비스 모드를 사용할 수 없습니다. Meow는 로컬 프로세스로 실행됩니다.
   adminUninstallPrompt: 이 빌드에서는 서비스 모드를 사용할 수 없습니다. Meow는 로컬 프로세스로 실행됩니다.

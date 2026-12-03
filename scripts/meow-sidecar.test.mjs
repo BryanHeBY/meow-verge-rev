@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,7 +9,9 @@ import test from 'node:test'
 import {
   meowSidecarFilename,
   scopedTunPackageEnv,
-  verifyMeowSource,
+  prepareMeowSidecar,
+  readPreparedMeow,
+  selectMeowRelease,
 } from './meow-sidecar.mjs'
 
 const target = 'x86_64-unknown-linux-gnu'
@@ -25,61 +28,98 @@ test('stage one target-qualified Meow binary', async () => {
   assert.throws(() => meowSidecarFilename('../invalid'), /Unsupported/)
 })
 
-const git = (cwd, ...args) =>
-  execFileSync(
-    'git',
-    [
-      '-c',
-      'user.name=Sidecar Test',
-      '-c',
-      'user.email=sidecar@example.invalid',
-      ...args,
-    ],
-    { cwd, encoding: 'utf8' },
-  ).trim()
+const tag = 'v1.2.3'
+const stem = `meowz-${tag}-${target}`
+const name = `${stem}.tar.gz`
+const url = `https://github.com/BryanHeBY/MeowZ/releases/download/${tag}/${name}`
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
-test('reads the submodule pin and rejects missing, mismatched, or dirty sources', async (t) => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'verge-meow-test-'))
+const latestVersion =
+  'https://github.com/BryanHeBY/MeowZ/releases/latest/download/version.txt'
+
+test('selects the exact stable archive using version.txt and the target triple', () => {
+  assert.equal(selectMeowRelease('1.2.3\n', target).url, url)
+  assert.equal(
+    selectMeowRelease('v1.2.3', 'x86_64-pc-windows-msvc').name,
+    'meowz-v1.2.3-x86_64-pc-windows-msvc.zip',
+  )
+  for (const version of ['v1.2', 'v1.02.3', '1.2.3-alpha', '../../1.2.3']) {
+    assert.throws(() => selectMeowRelease(version, target), /stable/)
+  }
+})
+
+test('stages a verified Release and rejects mismatched downloads and prepared bytes', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'verge-meowz-test-'))
   t.after(() => fsp.rm(root, { recursive: true, force: true }))
-  const source = path.join(root, 'vendor', 'meow-rs')
-  git(root, 'init', '--quiet')
-  await assert.rejects(
-    verifyMeowSource(root),
-    /Missing or conflicted Meow gitlink/,
-  )
-  await fsp.mkdir(source, { recursive: true })
-  const noCheckout = '0123456789012345678901234567890123456789'
-  const stagePin = (revision) =>
-    git(
+  const source = path.join(root, stem)
+  const binary = '#!/bin/sh\nprintf "meowz 1.2.3\\n"\n'
+  await fsp.mkdir(source)
+  await fsp.writeFile(path.join(source, 'meowz'), binary)
+  await fsp.writeFile(path.join(source, 'LICENSE'), 'license')
+  const archivePath = path.join(root, name)
+  execFileSync('tar', ['-czf', archivePath, '-C', root, stem])
+  const archive = await fsp.readFile(archivePath)
+  const fetched = []
+  const request = async (address) => {
+    fetched.push(address)
+    if (address === latestVersion) return new Response('1.2.3\n')
+    if (address === `${url}.sha256`)
+      return new Response(`${hash(archive)}  ${name}\n`)
+    assert.equal(address, url)
+    return new Response(archive)
+  }
+  const prepared = await prepareMeowSidecar({
+    root,
+    target,
+    host: target,
+    request,
+  })
+  assert.deepEqual(fetched, [latestVersion, `${url}.sha256`, url])
+  assert.equal(prepared.tag, tag)
+  assert.equal(prepared.coreSha256, hash(binary))
+  assert.deepEqual(await readPreparedMeow({ root, target }), prepared)
+  fetched.length = 0
+  assert.deepEqual(
+    await prepareMeowSidecar({
       root,
-      'update-index',
-      '--add',
-      '--cacheinfo',
-      `160000,${revision},vendor/meow-rs`,
-    )
-  stagePin(noCheckout)
-  await assert.rejects(verifyMeowSource(root), /not initialized/)
-  git(source, 'init', '--quiet')
-  await fsp.writeFile(path.join(source, 'Cargo.toml'), '[workspace]\n')
-  git(source, 'add', 'Cargo.toml')
-  git(
-    source,
-    '-c',
-    'commit.gpgSign=false',
-    'commit',
-    '--quiet',
-    '-m',
-    'First pin',
+      target,
+      version: tag,
+      host: target,
+      request,
+    }),
+    prepared,
   )
-  const revision = git(source, 'rev-parse', 'HEAD')
-  await assert.rejects(verifyMeowSource(root), /expected/)
-  stagePin(revision)
-  assert.deepEqual(await verifyMeowSource(root), { source, revision })
-  await fsp.appendFile(path.join(source, 'Cargo.toml'), '# modified\n')
-  await assert.rejects(verifyMeowSource(root), /dirty/)
-  git(source, 'restore', 'Cargo.toml')
-  await fsp.writeFile(path.join(source, 'injection.rs'), '')
-  await assert.rejects(verifyMeowSource(root), /dirty/)
+  assert.deepEqual(fetched, [`${url}.sha256`, url])
+
+  const wrong = Buffer.from(archive)
+  wrong[0] ^= 1
+  await assert.rejects(
+    prepareMeowSidecar({
+      root,
+      target,
+      host: target,
+      request: async (address) =>
+        address === url ? new Response(wrong) : request(address),
+    }),
+    /SHA-256/,
+  )
+  await assert.rejects(
+    prepareMeowSidecar({
+      root,
+      target,
+      host: target,
+      request: async (address) =>
+        address === `${url}.sha256`
+          ? new Response(`${hash(archive)}  another-archive.tar.gz\n`)
+          : request(address),
+    }),
+    /SHA-256 manifest/,
+  )
+  assert.deepEqual(await readPreparedMeow({ root, target }), prepared)
+  await fsp.appendFile(prepared.sidecar, 'modified')
+  await assert.rejects(readPreparedMeow({ root, target }), /verification/)
 })
 
 test('all bundle configurations inherit a single core from the base configuration', async () => {
@@ -104,7 +144,7 @@ test('all bundle configurations inherit a single core from the base configuratio
       assert.deepEqual(config.bundle.externalBin, ['sidecar/verge-meow'])
       assert.equal(config.bundle.createUpdaterArtifacts, false)
       assert.match(config.build.beforeBuildCommand, /prebuild:core/)
-      assert.match(config.build.beforeDevCommand, /prebuild:core --dev/)
+      assert.match(config.build.beforeDevCommand, /prebuild:core/)
     } else {
       assert.equal(config.bundle.externalBin, undefined)
     }
@@ -177,66 +217,30 @@ test('no desktop webview capability grants app updater permissions', async () =>
   }
 })
 
-test('scoped TUN package digest is derived only for the exact qualified core build', async (t) => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'mvr-scoped-pin-'))
-  t.after(() => fsp.rm(root, { recursive: true, force: true }))
+test('scoped TUN advertises the digest of the native package under qualification', () => {
+  const prepared = {
+    target: 'aarch64-unknown-linux-gnu',
+    coreSha256: 'a'.repeat(64),
+  }
   const env = {
     MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256: 'untrusted-override',
     PATH: '/fixture',
   }
-  const sidecar = path.join(root, 'sidecar')
-  const revision = '424c85b0578d26934a2d93addc97b6ba62559e1c'
-  const target = 'aarch64-unknown-linux-gnu'
-  assert.deepEqual(
-    await scopedTunPackageEnv({
-      revision: '424c85b0578d26934a2d93addc97b6ba62559e1d',
-      target,
-      sidecar,
-      env,
-    }),
-    { PATH: '/fixture' },
-  )
-  await fsp.writeFile(sidecar, 'abc')
-  const qualified = {
-    PATH: '/fixture',
-    MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256:
-      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  assert.deepEqual(scopedTunPackageEnv(prepared, env), { PATH: '/fixture' })
+  const native = {
+    ...env,
+    MVR_NATIVE_TUN_QUALIFICATION: '1',
+    GITHUB_ACTIONS: 'true',
+    RUNNER_ENVIRONMENT: 'github-hosted',
   }
-  assert.deepEqual(
-    await scopedTunPackageEnv({ revision, target, sidecar, env }),
-    qualified,
+  assert.equal(
+    scopedTunPackageEnv(prepared, native).MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256,
+    prepared.coreSha256,
   )
-  for (const unqualifiedTarget of [
-    'x86_64-unknown-linux-gnu',
-    'x86_64-pc-windows-msvc',
+  const wrongTarget = { ...prepared, target }
+  assert.equal(
+    scopedTunPackageEnv(wrongTarget, native)
+      .MVR_QUALIFIED_SCOPED_TUN_CORE_SHA256,
     undefined,
-  ]) {
-    assert.deepEqual(
-      await scopedTunPackageEnv({
-        revision,
-        target: unqualifiedTarget,
-        sidecar,
-        env,
-      }),
-      { PATH: '/fixture' },
-    )
-  }
-  for (const legacyTarget of [target, 'x86_64-unknown-linux-gnu']) {
-    assert.deepEqual(
-      await scopedTunPackageEnv({
-        revision: '194ef343d8bbb47aa8b1c8c3a3d484952c226c3e',
-        target: legacyTarget,
-        sidecar,
-        env,
-      }),
-      qualified,
-    )
-  }
-  const alias = path.join(root, 'link')
-  if (process.platform !== 'win32') {
-    await fsp.symlink(sidecar, alias)
-    await assert.rejects(
-      scopedTunPackageEnv({ revision, target, sidecar: alias, env }),
-    )
-  }
+  )
 })

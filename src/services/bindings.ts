@@ -24,7 +24,7 @@ export const commands = {
   getSystemHostname: () => __TAURI_INVOKE<string>('get_system_hostname'),
   restartApp: () => __TAURI_INVOKE<null>('restart_app'),
   restartCore: () => __TAURI_INVOKE<null>('restart_core'),
-  /**  Reports that the bundled core is updated with the application. */
+  /**  Downloads and activates the latest MeowZ release for the unprivileged sidecar. */
   upgradeClashCore: (force: boolean) =>
     __TAURI_INVOKE<CoreUpgradeReport>('upgrade_clash_core', { force }),
   /**  Returns one coherent core/service snapshot instead of independently refreshed state. */

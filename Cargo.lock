@@ -1097,96 +1097,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
-name = "clash-verge"
-version = "2.6.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "arc-swap",
- "async-trait",
- "backon",
- "base64 0.23.1",
- "boa_engine",
- "bytes",
- "chrono",
- "clash-verge-backup-archive",
- "clash-verge-draft",
- "clash-verge-i18n",
- "clash-verge-limiter",
- "clash-verge-logging",
- "clash-verge-media-unlock",
- "clash-verge-profile",
- "clash-verge-signal",
- "clash-verge-subscription",
- "clash-verge-task",
- "clash_verge_service_ipc",
- "dark-light",
- "deelevate",
- "dirs 7.0.0",
- "dunce",
- "flate2",
- "futures",
- "gethostname",
- "getrandom 0.4.3",
- "gtk",
- "http-body-util",
- "libc",
- "log",
- "nanoid",
- "network-interface",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "open",
- "parking_lot 0.13.0",
- "percent-encoding",
- "quick-xml 0.42.0",
- "reqwest 0.13.5",
- "reqwest_dav",
- "rfd",
- "runas",
- "rustls",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.11.2",
- "socket2",
- "specta",
- "specta-typescript",
- "sysproxy",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-clash-verge-sysinfo",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-deep-link",
- "tauri-plugin-devtools",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-http",
- "tauri-plugin-mihomo",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-shell",
- "tauri-plugin-wdio-webdriver",
- "tauri-plugin-window-state",
- "tauri-specta",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "tristr",
- "warp",
- "webpki-roots",
- "windows 0.101.0",
- "windows-service",
- "windows-sys 0.101.0",
- "winreg 0.56.0",
- "zip",
-]
-
-[[package]]
 name = "clash-verge-backup-archive"
 version = "0.1.0"
 dependencies = [
@@ -2130,7 +2040,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2464,6 +2374,16 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -4260,6 +4180,98 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "meowz-verge-rev"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "arc-swap",
+ "async-trait",
+ "backon",
+ "base64 0.23.1",
+ "boa_engine",
+ "bytes",
+ "chrono",
+ "clash-verge-backup-archive",
+ "clash-verge-draft",
+ "clash-verge-i18n",
+ "clash-verge-limiter",
+ "clash-verge-logging",
+ "clash-verge-media-unlock",
+ "clash-verge-profile",
+ "clash-verge-signal",
+ "clash-verge-subscription",
+ "clash-verge-task",
+ "clash_verge_service_ipc",
+ "dark-light",
+ "deelevate",
+ "dirs 7.0.0",
+ "dunce",
+ "flate2",
+ "futures",
+ "gethostname",
+ "getrandom 0.4.3",
+ "gtk",
+ "http-body-util",
+ "libc",
+ "log",
+ "nanoid",
+ "network-interface",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "open",
+ "parking_lot 0.13.0",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "reqwest 0.13.5",
+ "reqwest_dav",
+ "rfd",
+ "runas",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.2",
+ "socket2",
+ "specta",
+ "specta-typescript",
+ "sysproxy",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clash-verge-sysinfo",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-devtools",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-http",
+ "tauri-plugin-mihomo",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-shell",
+ "tauri-plugin-wdio-webdriver",
+ "tauri-plugin-window-state",
+ "tauri-specta",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tristr",
+ "warp",
+ "webpki-roots",
+ "windows 0.101.0",
+ "windows-service",
+ "windows-sys 0.101.0",
+ "winreg 0.56.0",
+ "zip",
 ]
 
 [[package]]
@@ -7196,6 +7208,16 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
 
 [[package]]
 name = "target-lexicon"

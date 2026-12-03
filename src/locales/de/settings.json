@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "Ändern Sie die Proxy-Einstellungen des Betriebssystems. Wenn die Aktivierung fehlschlägt, können Sie die Proxy-Einstellungen des Betriebssystems manuell ändern.",
         "tunMode": "Der TUN-Modus (Virtual Network Interface) übernimmt den gesamten Systemverkehr. Wenn dieser Modus aktiviert ist, muss der Systemproxy nicht geöffnet werden.",
         "tunUnavailable": "TUN-Modus erfordert Service-Modus oder Administrator-Modus"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "Clash-Einstellungen",
       "form": {
-        "allowLanMode": {
-          "inherit": "Profil folgen",
-          "on": "An",
-          "off": "Aus",
-          "effectiveOn": "Wirksam: an",
-          "effectiveOff": "Wirksam: aus",
-          "unavailable": "Wirksamer Zustand nicht verfügbar"
-        },
         "fields": {
           "allowLan": "Netzwerkverbindung im lokalen Netzwerk zulassen",
           "dnsOverwrite": "DNS-Überschreibung",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "Profil folgen",
+          "on": "An",
+          "off": "Aus",
+          "effectiveOn": "Wirksam: an",
+          "effectiveOff": "Wirksam: aus",
+          "unavailable": "Wirksamer Zustand nicht verfügbar"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Netzwerkschnittstelle",
           "unifiedDelay": "Wenn die einheitliche Latenz aktiviert ist, werden zwei Latenztests durchgeführt, um die Latenzunterschiede zwischen verschiedenen Knotentypen aufgrund von Verbindungsaufbau und anderen Faktoren zu eliminieren.",
           "logLevel": "Dies wirkt sich nur auf die Kernprotokolldateien im Verzeichnis Service im Protokollverzeichnis aus.",
@@ -212,7 +221,7 @@
           "liteModeSettings": "Einstellungen für den Leichtgewichtigen Modus",
           "exit": "Beenden",
           "exportDiagnostics": "Diagnoseinformationen exportieren",
-          "vergeVersion": "Meow Verge Rev-Version"
+          "vergeVersion": "MeowZ Verge Reg-Version"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "Richtet TCP-Umleitungen per nftables/iptables automatisch ein"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "Einstellungen angewendet",
         "invalidRouteExcludeAddress": "Bitte geben Sie einen gültigen CIDR-Block ein",
         "routeExcludeAddressHint": "Es werden nur IPv4-/IPv6-CIDR-Blöcke unterstützt, z. B. 192.168.0.0/16 oder fd00::/8"

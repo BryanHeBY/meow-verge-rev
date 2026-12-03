@@ -21,7 +21,7 @@ try {
     [
       'run',
       '-p',
-      'clash-verge',
+      'meowz-verge-rev',
       '--example',
       'frontend-contract',
       '--locked',

@@ -101,11 +101,12 @@ mod tests {
             let stdout = child.stdout.take()?;
             let (ready, observed) = mpsc::channel();
             thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if line.contains("signal-bridge-ready") {
-                        let _ = ready.send(());
-                        break;
-                    }
+                let seen_ready = BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                    .any(|line| line.contains("signal-bridge-ready"));
+                if seen_ready {
+                    let _ = ready.send(());
                 }
             });
             observed.recv_timeout(DEADLINE).ok()?;

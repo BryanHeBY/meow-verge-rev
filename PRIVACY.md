@@ -1,15 +1,14 @@
 # Privacy Policy
 
-**Applies to:** the Clash Verge Rev desktop application for Windows, macOS and
+**Applies to:** the MeowZ Verge Reg desktop application for Windows, macOS and
 Linux, distributed from
-<https://github.com/clash-verge-rev/clash-verge-rev/releases>.
+<https://github.com/BryanHeBY/meowz-verge-rev/releases>.
 
-**Last updated:** 2026-09-09
+**Last updated:** 2026-12-03
 
-Clash Verge Rev is a free and open-source graphical client for the
-[mihomo](https://github.com/MetaCubeX/mihomo) proxy core, maintained by
-volunteers. The project has no company behind it, no user accounts, and no
-server of its own that the application talks to.
+MeowZ Verge Reg is a free and open-source desktop proxy client forked from
+[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev).
+It uses the [MeowZ](https://github.com/BryanHeBY/MeowZ) proxy kernel.
 
 ## 1. Summary
 
@@ -23,15 +22,13 @@ server of its own that the application talks to.
 - The application connects only to endpoints that you configure (proxy servers,
   subscription URLs, backup server) or to the third-party services listed in
   Section 4. None of them are operated by this project.
-- Two connections are enabled by default and are not part of your own proxy
-  configuration: the **application update check** (Section 4.3) and the **IP
-  information card** on the Home page (Section 4.5). Both are described below,
-  and Section 6 explains how to turn them off.
+- The Home page's IP information card is enabled by default. Core update
+  requests start when you choose to upgrade the core. See Sections 4.4 and 4.5.
 
 ## 2. Who is responsible
 
-The Clash Verge Rev maintainers, reachable through the project's issue tracker
-at <https://github.com/clash-verge-rev/clash-verge-rev/issues>. Because the
+The MeowZ Verge Reg maintainers, reachable through the project's issue tracker
+at <https://github.com/BryanHeBY/meowz-verge-rev/issues>. Because the
 application performs no data collection, there is no data controller
 relationship, no processing agreement, and no data to request or erase from us.
 
@@ -41,9 +38,9 @@ All application data lives in a single directory:
 
 | Platform | Location |
 | --- | --- |
-| Windows | `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev` |
-| macOS | `~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev` |
-| Linux | `$XDG_DATA_HOME/io.github.clash-verge-rev.clash-verge-rev` (usually `~/.local/share/…`) |
+| Windows | `%APPDATA%\io.github.bryanheby.meow-verge-rev` |
+| macOS | `~/Library/Application Support/io.github.bryanheby.meow-verge-rev` |
+| Linux | `$XDG_DATA_HOME/io.github.bryanheby.meow-verge-rev` (usually `~/.local/share/…`) |
 
 It contains:
 
@@ -56,8 +53,9 @@ It contains:
 - `logs/` and `service-logs/` — application and privileged-service logs. Core
   logs can contain requested domain names, IP addresses and connection metadata,
   depending on the log level you select.
-- Core runtime files (for example mihomo's `cache.db` and GeoIP/GeoSite
-  databases) used by the proxy core.
+- Core runtime files (for example MeowZ's `cache.db` and GeoIP/GeoSite
+  databases) used by the proxy core. User-installed core updates live in
+  `core-update/`.
 
 None of this leaves your device unless you enable WebDAV backup (Section 4.9),
 export a backup yourself, or attach these files to a bug report.
@@ -75,7 +73,7 @@ destinations.
 
 ### 4.1 Proxy traffic
 
-Traffic you route through the application is handled by the bundled mihomo core
+Traffic you route through the application is handled by MeowZ
 and goes to the proxy servers **you** configured. It is not inspected, recorded
 or forwarded anywhere by this project. Your proxy provider can see this traffic
 to the extent any proxy operator can; their privacy policy applies.
@@ -90,26 +88,19 @@ your IP address and this request; it is the same request your browser would
 make. Requests can be sent directly, through the system proxy, or through the
 application's own proxy port, as configured per profile.
 
-### 4.3 Application update check — *enabled by default*
+### 4.3 Application releases
 
-On startup the application asks whether a newer release exists, in order, from:
+Application packages are distributed on the
+[MeowZ Verge Reg release page](https://github.com/BryanHeBY/meowz-verge-rev/releases).
 
-- `https://update.hwdns.net/…` and `https://gh-proxy.org/…` (third-party GitHub
-  mirrors, used for reachability in restricted networks)
-- `https://github.com/clash-verge-rev/clash-verge-rev/releases/…`
+### 4.4 Proxy core update
 
-The request carries only what any HTTP request carries: your IP address, the
-`User-Agent` and the requested file. No identifier is generated or sent, and no
-result is reported back to the project. Downloaded updates are verified against
-a Minisign public key compiled into the application.
-
-Disable it in *Settings → Miscellaneous → Auto Check Update*.
-
-### 4.4 Proxy core update — *user-initiated*
-
-Updating the mihomo core downloads it from GitHub Releases
-(`https://github.com/MetaCubeX/mihomo/releases/…`) only when you start the
-update.
+When you choose **Upgrade** in Core Settings while running in ordinary sidecar
+mode, the application reads [`version.txt`](https://github.com/BryanHeBY/MeowZ/releases/latest/download/version.txt)
+from MeowZ's latest stable release. If a newer version is available, it
+downloads the matching platform archive and its SHA-256 checksum from
+[MeowZ Releases](https://github.com/BryanHeBY/MeowZ/releases). GitHub receives the ordinary request metadata for these requests.
+Trusted system packages deliver the privileged TUN core.
 
 ### 4.5 IP information card — *enabled by default*
 
@@ -165,15 +156,12 @@ LAN access.
 The application bundles or depends on software with its own behaviour and
 policies:
 
-- **mihomo (Clash.Meta) core** — <https://github.com/MetaCubeX/mihomo>.
+- **MeowZ proxy kernel** — <https://github.com/BryanHeBY/MeowZ>.
   Performs the actual proxying and DNS resolution.
 - **Tauri and the system WebView** — the user interface renders in the
   operating system's web engine: Microsoft Edge WebView2 on Windows (subject to
   the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)),
   WKWebView on macOS, WebKitGTK on Linux.
-- **External dashboards** — opening a web dashboard (metacubexd, Yacd, Zash
-  Board) loads a third-party site in your browser; it then talks to your local
-  core.
 - **GitHub** — hosts the source, releases and update metadata; it sees download
   requests, and anything you post in issues is public.
 - **Your proxy and subscription providers**, and any WebDAV or DNS provider you
@@ -181,7 +169,6 @@ policies:
 
 ## 6. Your controls
 
-- *Settings → Miscellaneous → Auto Check Update* — turn off the update check.
 - *Settings → Miscellaneous → Auto Log Clean* — set log retention, or `Never Clean`.
 - Per-profile update interval — turn off automatic subscription refresh.
 - WebDAV backup is inactive until you enter server details, and can be cleared
@@ -204,5 +191,5 @@ history. The date at the top reflects the most recent change.
 ## 9. Contact
 
 Open an issue at
-<https://github.com/clash-verge-rev/clash-verge-rev/issues>. Please do not
+<https://github.com/BryanHeBY/meowz-verge-rev/issues>. Please do not
 include logs or configuration files containing credentials in public issues.

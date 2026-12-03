@@ -1,6 +1,6 @@
 # CONTRIBUTING
 
-Thank you for your interest in contributing to **Clash Verge Rev**! This guide provides instructions to help you set up your development environment and start contributing effectively.
+MeowZ Verge Reg (`meowz-verge-rev`) is a desktop proxy client forked from Clash Verge Rev and powered by the MeowZ kernel. This guide covers local development and contributions. See the [release procedure](docs/releasing.md) for desktop distribution.
 
 ## Internationalization (i18n)
 
@@ -12,7 +12,7 @@ We welcome AI-assisted contributions — AI assistance itself is not a problem. 
 
 To make sure your contribution is assessed fairly:
 
-- **Link a pre-existing issue.** Product bug fixes and features require one; self-scoped maintenance does not. Follow the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for scope, linkage, and revert references. If a required issue is missing, ask maintainers to open or approve one before implementing. Use maintainer-approved private tracking for security-sensitive fixes that cannot be reported publicly.
+- **Link a pre-existing issue.** Link an existing issue when one is available. Follow the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for scope, linkage, and revert references. Use maintainer-approved private tracking for security-sensitive fixes that cannot be reported publicly.
 - **Keep the diff mapped to the scope.** Every changed area should be explainable from the linked issue or stated maintenance scope. Unrelated refactors, formatting churn, or dependency bumps belong in separate pull requests with their own motivation.
 - **Describe the problem in your own words.** A short statement of what breaks or what is needed, and why this approach fixes it, is worth more than a long generated report.
 - **Validate against the reported behavior.** Show how the reported problem was reproduced and confirmed fixed. Generic checklists and raw tool output are not verification.
@@ -77,22 +77,23 @@ sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator
 ### Prepare the Meow Core
 
 ```bash
-git submodule update --init --recursive
 pnpm run prebuild
 pnpm run prebuild --force  # Refresh the bundled resources
-pnpm run prebuild:core    # Build only the pinned Meow kernel
+pnpm run prebuild:core    # Prepare only the latest stable MeowZ kernel
 ```
 
-The desktop development and packaging hooks also build the kernel from the
-submodule. See [Meow desktop sidecar](docs/meow-sidecar.md) for build details.
+The desktop development and packaging hooks also prepare the MeowZ Release sidecar. See [Meow desktop sidecar](docs/meow-sidecar.md) for build details.
 
-### Upstream Service Development
+### Meow Service Development
 
-The fork does not ship or use the upstream privileged service. The retained upstream code consumes the published `clash_verge_service_ipc` crate from its git tag (see [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml)). To work on the Service itself, clone [`clash-verge-service-ipc`](https://github.com/clash-verge-rev/clash-verge-service-ipc) alongside `clash-verge-rev`, check out the matching tag, and temporarily point the dependency at the local path before building.
+The opt-in native TUN helpers are built from
+[`vendor/meow-verge-service-ipc`](vendor/meow-verge-service-ipc), which the
+desktop crate uses as a Cargo path dependency. See the
+[sidecar build notes](docs/meow-sidecar.md) for platform packaging details.
 
 ### Run the Development Server
 
-Run these commands from the root of `clash-verge-rev`:
+Run these commands from the root of `meowz-verge-rev`:
 
 ```bash
 pnpm dev           # Start the desktop app in debug mode

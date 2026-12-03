@@ -245,7 +245,7 @@ impl IVerge {
         if needs_fix {
             config.clash_core = Some(Self::MEOW_CORE.into());
             logging!(debug, Type::Config, "正在保存修正后的配置文件...");
-            help::save_yaml(&config_path, &config, Some("# Meow Verge Rev Config")).await?;
+            help::save_yaml(&config_path, &config, Some("# MeowZ Verge Reg Config")).await?;
             logging!(info, Type::Config, "配置文件修正完成，需要重新加载配置");
 
             Self::reload_config_after_fix(config).await;
@@ -372,7 +372,7 @@ impl IVerge {
     }
 
     pub async fn save_file(&self) -> Result<()> {
-        help::save_yaml(&dirs::verge_path()?, &self, Some("# Meow Verge Rev Config")).await
+        help::save_yaml(&dirs::verge_path()?, &self, Some("# MeowZ Verge Reg Config")).await
     }
 
     #[allow(clippy::cognitive_complexity)]

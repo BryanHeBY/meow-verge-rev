@@ -183,13 +183,15 @@ def arch_archive_members(tar, files, install_hook):
     return packaged
 
 
-def build(deb, receipt, app, meow, destination, revision=None):
+def build(deb, receipt, app, meow_release, meow_core_sha256, destination, revision=None):
     if revision is not None and not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}', revision):
         raise ValueError('expected a numeric CI revision (timestamp.run.attempt)')
     if not re.fullmatch(r"[a-f0-9]{64}", receipt):
         raise ValueError("expected verified SHA256")
-    if not all(re.fullmatch(r"[a-f0-9]{40}", commit) for commit in (app, meow)):
-        raise ValueError("expected full verified app and meow Git SHAs")
+    if not re.fullmatch(r"[a-f0-9]{40}", app):
+        raise ValueError("expected a full app Git SHA")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", meow_release) or not re.fullmatch(r"[a-f0-9]{64}", meow_core_sha256):
+        raise ValueError("expected a stable MeowZ tag and core SHA-256")
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mvr-pkg-", dir=destination) as tmp:
         work = Path(tmp)
@@ -216,9 +218,16 @@ def build(deb, receipt, app, meow, destination, revision=None):
         with tarfile.open(data, "r:*") as tar:
             files = validate_payload_entries(tar, payload)
         binaries = [payload / "usr/bin" / n for n in BINARIES]
+        if sha(payload / "usr/bin/verge-meow") != meow_core_sha256:
+            raise ValueError("Debian sidecar does not match the MeowZ receipt")
         desktops = list((payload / "usr/share/applications").glob("*.desktop"))
-        if len(desktops) != 1 or not re.search(r"(?m)^Exec=(?:/usr/bin/)?meow-verge-rev(?:[ \t]+[^\n]*)?$", desktops[0].read_text()):
-            raise ValueError("expected sole Meow Verge Rev desktop entry")
+        if len(desktops) != 1:
+            raise ValueError("expected one desktop entry")
+        entry = desktops[0].read_text()
+        if "Name=MeowZ Verge Reg" not in entry.splitlines() or not re.search(
+            r"(?m)^Exec=(?:/usr/bin/)?meow-verge-rev(?:[ \t]+[^\n]*)?$", entry
+        ):
+            raise ValueError("unexpected MeowZ Verge Reg desktop name or executable")
         if not any(path.is_file() for path in (payload / "usr/share/icons").rglob("*")):
             raise ValueError("missing desktop icons")
 
@@ -238,7 +247,7 @@ def build(deb, receipt, app, meow, destination, revision=None):
             deps.add("glibc>=" + ".".join(map(str, glibc)))
         doc = payload / "usr/share/doc/meow-verge-rev-bin/BUILD-PROVENANCE"
         doc.parent.mkdir(parents=True)
-        doc.write_text(f"deb_sha256={receipt}\napp_commit={app}\nmeow_commit={meow}\n"
+        doc.write_text(f"deb_sha256={receipt}\napp_commit={app}\nmeow_release={meow_release}\nmeow_core_sha256={meow_core_sha256}\n"
                        + "needed=" + " ".join(sorted(needed)) + "\n", encoding="ascii")
         dependency_list = " ".join("'" + p + "'" for p in sorted(deps))
         install_hook = arch_install(package_postinst())
@@ -247,9 +256,9 @@ def build(deb, receipt, app, meow, destination, revision=None):
 pkgver={version}.r{revision + '.' if revision else ''}{app[:8]}
 pkgrel=1
 install=meow-verge-rev.install
-pkgdesc='Meow Verge Rev desktop client with its pinned Meow sidecar and opt-in service'
+pkgdesc='MeowZ Verge Reg desktop client with the MeowZ sidecar and opt-in service'
 arch=('aarch64')
-url='https://github.com/BryanHeBY/meow-verge-rev'
+url='https://github.com/BryanHeBY/meowz-verge-rev'
 license=('GPL-3.0-only' 'MIT')
 depends=({dependency_list})
 options=('!strip' '!debug' '!purge' '!zipman' '!libtool' 'staticlibs' 'docs' 'emptydirs')
@@ -291,12 +300,13 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-deb":
         verify_deb(Path(sys.argv[2]).resolve(strict=True))
         sys.exit(0)
-    parser = argparse.ArgumentParser(description="Repack a verified ARM64 Meow Verge Rev Debian artifact without installing it")
+    parser = argparse.ArgumentParser(description="Repack a verified ARM64 MeowZ Verge Reg Debian artifact without installing it")
     parser.add_argument("deb", type=Path)
     parser.add_argument("sha256")
     parser.add_argument("app_commit")
-    parser.add_argument("meow_commit")
+    parser.add_argument("meow_release")
+    parser.add_argument("meow_core_sha256")
     parser.add_argument("output", type=Path)
     parser.add_argument("--revision", help="numeric CI version suffix: timestamp.run.attempt")
     args = parser.parse_args()
-    build(args.deb.resolve(strict=True), args.sha256, args.app_commit, args.meow_commit, args.output.resolve(), args.revision)
+    build(args.deb.resolve(strict=True), args.sha256, args.app_commit, args.meow_release, args.meow_core_sha256, args.output.resolve(), args.revision)

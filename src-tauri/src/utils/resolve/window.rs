@@ -81,7 +81,7 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
         "main", /* the unique window label */
         tauri::WebviewUrl::App(start_page.into()),
     )
-    .title("Meow Verge Rev")
+    .title("MeowZ Verge Reg")
     .center()
     .decorations(DEFAULT_DECORATIONS)
     .fullscreen(false)

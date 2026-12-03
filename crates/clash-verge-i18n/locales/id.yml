@@ -12,10 +12,10 @@ notifications:
     'off': System proxy has been disabled.
   systemProxyFailed:
     title: Proxy Sistem
-    body: Proxy sistem tidak dapat diatur. Buka Meow Verge Rev untuk melihat alasannya.
+    body: Proxy sistem tidak dapat diatur. Buka MeowZ Verge Reg untuk melihat alasannya.
   systemProxyGuardStopped:
     title: Penjaga Proxy Sistem
-    body: Berhenti setelah gagal beberapa kali berturut-turut. Buka Meow Verge Rev untuk melihat alasannya.
+    body: Berhenti setelah gagal beberapa kali berturut-turut. Buka MeowZ Verge Reg untuk melihat alasannya.
   tunModeToggled:
     title: Mode TUN
     'on': TUN mode has been enabled.
@@ -28,12 +28,7 @@ notifications:
     body: Profil diaktifkan kembali.
   appQuit:
     title: Akan Keluar
-    body: Meow Verge Rev akan keluar.
-  updateReady:
-    title: Meow Verge Rev Update
-    body: A new version (v{version}) has been downloaded and is ready to install.
-    installNow: Install Now
-    later: Later
+    body: MeowZ Verge Reg akan keluar.
 service:
   adminInstallPrompt: Mode layanan tidak tersedia pada versi ini; Meow berjalan sebagai proses lokal.
   adminUninstallPrompt: Mode layanan tidak tersedia pada versi ini; Meow berjalan sebagai proses lokal.

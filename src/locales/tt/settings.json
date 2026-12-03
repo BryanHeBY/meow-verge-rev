@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "Системалы прокси көйләүләрен үзгәртү рөхсәтен бирегез. Әгәр рөхсәт алу мөмкин түгел икән, прокси көйләүләрен кулдан үзгәртегез",
         "tunMode": "Tun режимы бөтен системаның трафигын тотып ала. Аны кабызган очракта системалы проксины аерым кабызу таләп ителми.",
         "tunUnavailable": "TUN requires Service Mode or Admin Mode"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "Meow көйләүләре",
       "form": {
-        "allowLanMode": {
-          "inherit": "Профиль буенча",
-          "on": "Кабызылган",
-          "off": "Сүндерелгән",
-          "effectiveOn": "Гамәлдә: кабызылган",
-          "effectiveOff": "Гамәлдә: сүндерелгән",
-          "unavailable": "Гамәлдәге хәл билгесез"
-        },
         "fields": {
           "allowLan": "Локаль челтәргә рөхсәт",
           "dnsOverwrite": "DNS Overwrite",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "Профиль буенча",
+          "on": "Кабызылган",
+          "off": "Сүндерелгән",
+          "effectiveOn": "Гамәлдә: кабызылган",
+          "effectiveOff": "Гамәлдә: сүндерелгән",
+          "unavailable": "Гамәлдәге хәл билгесез"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Челтәр интерфейсы",
           "unifiedDelay": "Бердәм задержка актив булганда, төрле типтагы узеллар өчен икеләтә тест башкарыла, TCP установканы раслау аермаларын тигезләү максатында",
           "logLevel": "Бу фәкать сервис режимында эшләгән вакытта системалы журнал файлларына кагыла",
@@ -212,7 +221,7 @@
           "liteModeSettings": "LightWeight Mode Settings",
           "exit": "Чыгу",
           "exportDiagnostics": "Export Diagnostic Info",
-          "vergeVersion": "Meow Verge Rev версиясе"
+          "vergeVersion": "MeowZ Verge Reg версиясе"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "Көйләүләр кулланылды",
         "invalidRouteExcludeAddress": "Дөрес CIDR блогын кертегез",
         "routeExcludeAddressHint": "IPv4/IPv6 CIDR блоклары гына хуплана, мәсәлән 192.168.0.0/16 яки fd00::/8"

@@ -11,10 +11,10 @@ owns running, sampling, reports, comparison and owned cleanup. Follow its
 reusing an existing checkout. For subsequent calls, pass both absolute roots:
 
 ```sh
-project=/absolute/path/to/clash-verge-rev
+project=/absolute/path/to/meowz-verge-rev
 harness=/absolute/path/to/clash-verge-rev-harness
 node "$harness/build.mjs" --project "$project" --output target/perf/build
-caffeinate -di node "$harness/run.mjs" --project "$project" --binary target/perf/build/clash-verge --output target/perf/smoke --repeat 1 --seconds 5 --warmup 2
+caffeinate -di node "$harness/run.mjs" --project "$project" --binary target/perf/build/meowz-verge-rev --output target/perf/smoke --repeat 1 --seconds 5 --warmup 2
 node "$harness/compare.mjs" "$project/target/perf/smoke" "$project/target/perf/smoke"
 ```
 

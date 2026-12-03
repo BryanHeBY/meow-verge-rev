@@ -198,7 +198,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
-          submodules: recursive
           ref: ${{ needs.prepare_release.outputs.source_sha }}
 
       - name: Install Rust Stable
@@ -304,7 +303,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
-          submodules: recursive
           ref: ${{ needs.prepare_release.outputs.source_sha }}
 
       - name: Install Rust Stable
@@ -436,7 +434,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
-          submodules: recursive
           ref: ${{ needs.prepare_release.outputs.source_sha }}
 
       - name: Install Rust Stable

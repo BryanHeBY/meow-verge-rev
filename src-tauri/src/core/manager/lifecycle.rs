@@ -875,6 +875,10 @@ impl CoreManager {
             None
         };
         let _life = self.lifecycle_lock.lock().await;
+        self.restart_core_with_lifecycle_locked(supersede_boot_restore).await
+    }
+
+    pub(crate) async fn restart_core_with_lifecycle_locked(&self, supersede_boot_restore: bool) -> Result<()> {
         if cfg!(target_os = "linux")
             && matches!(*self.get_running_mode(), RunningMode::Service)
             && Config::verge().await.latest_arc().enable_tun_mode == Some(true)

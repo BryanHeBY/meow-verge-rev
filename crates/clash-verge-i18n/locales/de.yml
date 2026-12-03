@@ -12,10 +12,10 @@ notifications:
     'off': Der Systemproxy wurde deaktiviert.
   systemProxyFailed:
     title: Systemproxy
-    body: Der Systemproxy konnte nicht gesetzt werden. Öffnen Sie Meow Verge Rev, um zu sehen, warum.
+    body: Der Systemproxy konnte nicht gesetzt werden. Öffnen Sie MeowZ Verge Reg, um zu sehen, warum.
   systemProxyGuardStopped:
     title: Systemproxy-Wächter
-    body: Nach mehreren Fehlversuchen in Folge gestoppt. Öffnen Sie Meow Verge Rev, um zu sehen, warum.
+    body: Nach mehreren Fehlversuchen in Folge gestoppt. Öffnen Sie MeowZ Verge Reg, um zu sehen, warum.
   tunModeToggled:
     title: TUN-Modus
     'on': Der TUN-Modus wurde aktiviert.
@@ -28,12 +28,7 @@ notifications:
     body: Profil reaktiviert.
   appQuit:
     title: Beenden steht bevor
-    body: Meow Verge Rev wird gleich beendet.
-  updateReady:
-    title: Meow Verge Rev-Update
-    body: Eine neue Version (v{version}) wurde heruntergeladen und kann installiert werden.
-    installNow: Jetzt installieren
-    later: Später
+    body: MeowZ Verge Reg wird gleich beendet.
 service:
   adminInstallPrompt: Der Dienstmodus ist in diesem Build nicht verfügbar; Meow läuft als lokaler Prozess.
   adminUninstallPrompt: Der Dienstmodus ist in diesem Build nicht verfügbar; Meow läuft als lokaler Prozess.

@@ -4,7 +4,7 @@ use super::{CoreManager, PROFILE_SELECTIONS_PENDING_COMMIT, RunningMode};
 use crate::{
     AsyncHandler,
     config::Config,
-    core::{handle, logger::Logger, manager::CLASH_LOGGER, proxy_control, service},
+    core::{handle, logger::Logger, manager::CLASH_LOGGER, proxy_control, service, sidecar},
     logging,
     utils::dirs,
 };
@@ -20,7 +20,6 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use tauri_plugin_mihomo::{Mihomo, MihomoExt as _, models::Protocol};
-use tauri_plugin_shell::ShellExt as _;
 use tauri_plugin_shell::process::CommandChild;
 use tokio::task::{JoinError, JoinHandle};
 
@@ -297,10 +296,8 @@ impl CoreManager {
         let config_dir = dirs::app_home_dir()?;
         let control = SidecarControl::new(&config_dir)?;
         let address = control.addr.to_string();
-        let command = app_handle
-            .shell()
-            .sidecar(clash_core)
-            .map_err(|error| anyhow::anyhow!("failed to build sidecar command for {clash_core}: {error:#}"))?;
+        let command = sidecar::command(sidecar::updated_binary(true).as_deref())
+            .with_context(|| format!("failed to build sidecar command for {clash_core:?}"))?;
         let command = command.args([
             "-d",
             dirs::path_to_str(&config_dir)?,

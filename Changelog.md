@@ -21,9 +21,21 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
-## v2.6.0
+## v1.0.0
 
-- **Mihomo 内核升级至 v1.19.34**
+MeowZ Verge Reg 的首个独立桌面版本，基于 Clash Verge Rev，内置 MeowZ 内核。
+
+- 普通代理模式可在内核设置中检查和安装 MeowZ 更新。特权 TUN 内核随系统安装包更新。
+- Linux 安装包支持独立的 Meow 服务，恢复内核后会重新应用已保存的系统代理设置。
+- 托盘图标区分未代理、系统代理和 TUN 状态。
+
+### 从开发版迁移
+
+旧开发包使用 `2.6.0`，安装器或包管理器可能把 `1.0.0` 视为降级。退出客户端并备份配置，使用本次 Release 的对应安装包。需要重装时先保留应用数据，再移除旧开发包。
+
+---
+
+## Clash Verge Rev upstream notes
 
 <details>
 <summary><strong> 🐞 修复问题 </strong></summary>

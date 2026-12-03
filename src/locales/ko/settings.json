@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "운영 체제의 프록시 설정을 수정합니다. 활성화에 실패하면 운영 체제의 프록시를 수동으로 설정하세요",
         "tunMode": "TUN(가상 NIC) 모드: 시스템 전체 트래픽을 캡처합니다. 활성화 시 시스템 프록시를 사용할 필요가 없습니다.",
         "tunUnavailable": "TUN은 서비스 모드 또는 관리자 모드가 필요합니다"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "Meow 설정",
       "form": {
-        "allowLanMode": {
-          "inherit": "프로필 따르기",
-          "on": "켜기",
-          "off": "끄기",
-          "effectiveOn": "실제 적용: 켜짐",
-          "effectiveOff": "실제 적용: 꺼짐",
-          "unavailable": "실제 적용 상태를 확인할 수 없음"
-        },
         "fields": {
           "allowLan": "LAN 허용",
           "dnsOverwrite": "DNS 덮어쓰기",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "프로필 따르기",
+          "on": "켜기",
+          "off": "끄기",
+          "effectiveOn": "실제 적용: 켜짐",
+          "effectiveOff": "실제 적용: 꺼짐",
+          "unavailable": "실제 적용 상태를 확인할 수 없음"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "네트워크 인터페이스",
           "unifiedDelay": "지연 통합을 켜면, 서로 다른 유형의 노드에서 연결 핸드셰이크 등으로 발생하는 지연 차이를 제거하기 위해 두 번의 지연 테스트를 수행합니다",
           "logLevel": "이 매개변수는 로그 디렉터리 Service 폴더의 커널 로그 파일에만 적용됩니다",
@@ -212,7 +221,7 @@
           "liteModeSettings": "경량 모드 설정",
           "exit": "종료",
           "exportDiagnostics": "진단 정보 내보내기",
-          "vergeVersion": "Meow Verge Rev 버전"
+          "vergeVersion": "MeowZ Verge Reg 버전"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "설정이 적용되었습니다",
         "invalidRouteExcludeAddress": "유효한 CIDR 대역을 입력하세요",
         "routeExcludeAddressHint": "IPv4/IPv6 CIDR만 지원합니다. 예: 192.168.0.0/16 또는 fd00::/8"

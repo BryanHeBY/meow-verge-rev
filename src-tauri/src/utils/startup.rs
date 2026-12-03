@@ -26,12 +26,12 @@ pub(crate) fn report_error(error: &anyhow::Error) {
     let log_result = record_error(&detail);
     let message = match log_result {
         Ok(path) => format!(
-            "Meow Verge Rev could not start.\n\n{detail}\n\nDiagnostic log:\n{}",
+            "MeowZ Verge Reg could not start.\n\n{detail}\n\nDiagnostic log:\n{}",
             path.display()
         ),
         Err(log_error) => {
             format!(
-                "Meow Verge Rev could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
+                "MeowZ Verge Reg could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
             )
         }
     };
@@ -61,7 +61,7 @@ fn show_error_dialog(message: &str) {
 fn show_error_dialog(message: &str) {
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("Meow Verge Rev startup failed")
+        .set_title("MeowZ Verge Reg startup failed")
         .set_description(message)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();

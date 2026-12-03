@@ -225,7 +225,7 @@ pub fn enforce_before_initialization() -> LaunchDisposition {
     }
 }
 
-const MEOW_APP_BUNDLE_NAME: &str = "Meow Verge Rev.app";
+const MEOW_APP_BUNDLE_NAME: &str = "MeowZ Verge Reg.app";
 
 /// A directory named like our product is not enough to grant replacement.
 fn is_meow_bundle(path: &Path) -> bool {
@@ -262,7 +262,7 @@ fn move_and_relaunch(bundle: &Path, home: &Path) -> LaunchDisposition {
     let destination = destination_root.join(MEOW_APP_BUNDLE_NAME);
     let exists = std::fs::symlink_metadata(&destination).is_ok();
     if exists && !is_meow_bundle(&destination) {
-        show_message("Meow Verge Rev will not replace an application with a different bundle identifier.");
+        show_message("MeowZ Verge Reg will not replace an application with a different bundle identifier.");
         return LaunchDisposition::Exit;
     }
     let destination_display = destination.display().to_string();
@@ -295,7 +295,7 @@ fn move_and_relaunch(bundle: &Path, home: &Path) -> LaunchDisposition {
     }
     if !is_meow_bundle(&staging) || (std::fs::symlink_metadata(&destination).is_ok() && !is_meow_bundle(&destination)) {
         let _ = remove_existing_target(&staging);
-        show_message("Meow Verge Rev will not replace an application with a different bundle identifier.");
+        show_message("MeowZ Verge Reg will not replace an application with a different bundle identifier.");
         return LaunchDisposition::Exit;
     }
     let backup = match activate_staged_bundle(&staging, &destination, &backup) {

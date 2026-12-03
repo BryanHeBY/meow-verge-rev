@@ -118,12 +118,12 @@ meow_stage_installed_core() {
         ! meow_path_is_protected "$service" || [ ! -x "$service" ] ||
         ! meow_path_is_protected "$core" || [ ! -x "$core" ] ||
         ! meow_path_is_protected "$installer" || [ ! -x "$installer" ]; then
-        printf '%s\n' 'Meow Verge Rev: core not staged: existing service or package files are not trusted. Use the app to repair the service before next activation.' >&2
+        printf '%s\n' 'MeowZ Verge Reg: core not staged: existing service or package files are not trusted. Use the app to repair the service before next activation.' >&2
         return 0
     fi
     digest=$(/usr/bin/sha256sum -- "$core") && digest=$(printf '%s\n' "$digest" | /usr/bin/cut -d ' ' -f 1) &&
         "$installer" --install-core "$core" --sha256 "$digest" && return 0
-    printf '%s\n' 'Meow Verge Rev: core staging failed. The running service was not restarted. Use the app to repair the service before next activation.' >&2
+    printf '%s\n' 'MeowZ Verge Reg: core staging failed. The running service was not restarted. Use the app to repair the service before next activation.' >&2
     # Package remains installed; the app must compare actual approved bytes.
     return 0
 }

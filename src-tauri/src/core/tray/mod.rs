@@ -388,7 +388,7 @@ impl Tray {
         let reassembled_version = *TOOLTIP_VERSION;
 
         let tooltip = format!(
-            "Meow Verge Rev {}\n{}: {}\n{}: {}\n{}: {}",
+            "MeowZ Verge Reg {}\n{}: {}\n{}: {}\n{}: {}",
             reassembled_version,
             sys_proxy_text,
             switch_str(system_proxy),

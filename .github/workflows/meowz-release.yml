@@ -1,0 +1,303 @@
+name: MeowZ Verge Reg Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meowz-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  HUSKY: '0'
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  prepare:
+    if: github.repository == 'BryanHeBY/meowz-verge-rev'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.version }}
+      meowz: ${{ steps.source.outputs.meowz }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+      - name: Verify release source and resolve MeowZ
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$(node scripts-workflow/meowz-release.mjs "$GITHUB_REF_NAME")
+            node scripts-workflow/meowz-release.mjs "$GITHUB_REF_NAME" --notes >/dev/null
+            git merge-base --is-ancestor "$sha" "refs/remotes/origin/$DEFAULT_BRANCH"
+            for workflow in frontend-check.yml contract-parity.yml; do
+              run=$(gh run list --workflow "$workflow" --commit "$sha" --event push \
+                --branch "$DEFAULT_BRANCH" --status success --json url --jq '.[0].url // empty')
+              if [[ -z "$run" ]]; then
+                echo "::error::$workflow has no successful push run for $sha on $DEFAULT_BRANCH"
+                exit 1
+              fi
+              printf -- '- %s\n' "$run" >> "$GITHUB_STEP_SUMMARY"
+            done
+          else
+            version=$(node scripts-workflow/meowz-release.mjs)
+          fi
+          meowz=$(node --use-env-proxy scripts/meow-sidecar.mjs --latest-tag)
+          printf 'sha=%s\nversion=%s\nmeowz=%s\n' "$sha" "$version" "$meowz" >> "$GITHUB_OUTPUT"
+          printf 'Desktop v%s at `%s` with MeowZ `%s`.\n' "$version" "$sha" "$meowz" >> "$GITHUB_STEP_SUMMARY"
+
+  packages:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            extension: exe
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundle: nsis
+            extension: exe
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: dmg
+            extension: dmg
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            bundle: dmg
+            extension: dmg
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+            extension: deb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    env:
+      TARGET: ${{ matrix.target }}
+      TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
+      MEOWZ_RELEASE_TAG: ${{ needs.prepare.outputs.meowz }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.source }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.1'
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Prepare resources and the selected MeowZ core
+        env:
+          MEOW_BUILD_LINUX_SERVICE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run prebuild "$TARGET"
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: pnpm tauri build --target "$TARGET" --bundles nsis -- --locked
+      - name: Build macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!setting}" ]]; then
+              unset "$setting"
+            fi
+          done
+          pnpm tauri build --target "$TARGET" --bundles app,dmg -- --locked
+      - name: Build Debian installer and check its bundled core
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm tauri build --target "$TARGET" --bundles deb --config \
+            '{"bundle":{"externalBin":["sidecar/verge-meow","sidecar/meow-verge-service","sidecar/meow-verge-service-install","sidecar/meow-verge-service-uninstall"],"linux":{"deb":{"depends":["openssl","libayatana-appindicator3-1","pkexec | sudo"]}}}}' -- --locked
+          shopt -s nullglob
+          installers=(target/"$TARGET"/release/bundle/deb/*.deb)
+          test "${#installers[@]}" -eq 1
+          test "$(dpkg-deb -f "${installers[0]}" Version)" = "$VERSION"
+          python3 packaging/arch/repack.py --verify-deb "${installers[0]}"
+          unpack=$(mktemp -d)
+          trap 'rm -rf -- "$unpack"' EXIT
+          dpkg-deb -x "${installers[0]}" "$unpack"
+          sha=$(jq -r .coreSha256 "src-tauri/sidecar/verge-meow-$TARGET.release.json")
+          printf '%s  %s\n' "$sha" "$unpack/usr/bin/verge-meow" | sha256sum -c -
+          python3 scripts/smoke-meow-sidecar.py "$unpack/usr/bin/verge-meow"
+          python3 scripts/smoke-meow-sidecar.py "$unpack/usr/bin/verge-meow" --controller unix
+      - name: Stage installer and core record
+        env:
+          BUNDLE: ${{ matrix.bundle }}
+          EXTENSION: ${{ matrix.extension }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          installers=(target/"$TARGET"/release/bundle/"$BUNDLE"/*."$EXTENSION")
+          test "${#installers[@]}" -eq 1
+          mkdir dist-release
+          cp -- "${installers[0]}" "dist-release/meowz-verge-rev_${VERSION}_${TARGET}.${EXTENSION}"
+          cp -- src-tauri/resources/meowz-release.json dist-release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mvr-package-${{ matrix.target }}
+          path: dist-release/
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-arm64:
+    needs: prepare
+    uses: ./.github/workflows/meow-arm64-dev.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source }}
+      meowz_release_tag: ${{ needs.prepare.outputs.meowz }}
+
+  draft:
+    if: github.event_name == 'push'
+    needs: [prepare, packages, linux-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ needs.prepare.outputs.source }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      MEOWZ_RELEASE_TAG: ${{ needs.prepare.outputs.meowz }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mvr-package-*
+          path: incoming
+      - uses: actions/download-artifact@v8
+        with:
+          name: meowz-verge-rev-linux-arm64-dev
+          path: incoming/arm64
+      - name: Verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test "$(cat incoming/arm64/APP_COMMIT)" = "$SOURCE"
+          target=aarch64-unknown-linux-gnu
+          mkdir -p "incoming/mvr-package-$target" release
+          installer=(incoming/arm64/*.deb)
+          test "${#installer[@]}" -eq 1
+          test "$(dpkg-deb -f "${installer[0]}" Version)" = "$VERSION"
+          cp -- "${installer[0]}" "incoming/mvr-package-$target/meowz-verge-rev_${VERSION}_$target.deb"
+          cp -- incoming/arm64/meowz-release.json "incoming/mvr-package-$target/"
+          readarray -t targets <<'TARGETS'
+          x86_64-pc-windows-msvc exe
+          aarch64-pc-windows-msvc exe
+          x86_64-apple-darwin dmg
+          aarch64-apple-darwin dmg
+          x86_64-unknown-linux-gnu deb
+          aarch64-unknown-linux-gnu deb
+          TARGETS
+          for entry in "${targets[@]}"; do
+            read -r target extension <<< "$entry"
+            dir="incoming/mvr-package-$target"
+            test -s "$dir/meowz-verge-rev_${VERSION}_$target.$extension"
+            jq -e --arg tag "$MEOWZ_RELEASE_TAG" --arg target "$target" \
+              '.tag == $tag and .target == $target and (.coreSha256 | test("^[a-f0-9]{64}$"))' \
+              "$dir/meowz-release.json" >/dev/null
+            cp -- "$dir/meowz-verge-rev_${VERSION}_$target.$extension" release/
+          done
+          jq -s --arg commit "$SOURCE" --arg version "$VERSION" --arg meowz "$MEOWZ_RELEASE_TAG" \
+            '{source: $commit, version: $version, meowz: $meowz, cores: sort_by(.target)}' \
+            incoming/mvr-package-*/meowz-release.json > release/build-info.json
+          (cd release && sha256sum -- *.deb *.dmg *.exe build-info.json > SHA256SUMS)
+      - name: Create a reviewable draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$GITHUB_REF_NAME" --jq .sha)
+          test "$actual" = "$SOURCE"
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\")")
+          if [[ -n "$existing" ]] && jq -e '.draft == false' <<< "$existing" >/dev/null; then
+            echo 'This tag already has a public release.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          marker="<!-- build: $SOURCE $MEOWZ_RELEASE_TAG -->"
+          if [[ -z "$existing" ]]; then
+            {
+              printf 'This release bundles MeowZ [%s](https://github.com/BryanHeBY/MeowZ/releases/tag/%s).\n\n' \
+                "$MEOWZ_RELEASE_TAG" "$MEOWZ_RELEASE_TAG"
+              node scripts-workflow/meowz-release.mjs "$GITHUB_REF_NAME" --notes
+              printf '\n%s\n' "$marker"
+            } > release-notes.md
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+              --title "MeowZ Verge Reg $GITHUB_REF_NAME" --notes-file release-notes.md
+            existing='{"assets":[]}'
+          elif ! jq -e --arg marker "$marker" '(.body // "") | contains($marker)' <<< "$existing" >/dev/null; then
+            echo '::error::The existing draft is for a different source or kernel.'
+            exit 1
+          fi
+          missing=()
+          for file in release/*; do
+            name=${file##*/}
+            uploaded=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest // "unknown"' <<< "$existing")
+            if [[ -z "$uploaded" ]]; then
+              missing+=("$file")
+            else
+              sum=$(sha256sum "$file")
+              if [[ "$uploaded" != "sha256:${sum%% *}" ]]; then
+                echo "::error::Draft asset $name differs from this build; review the existing draft."
+                exit 1
+              fi
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$GITHUB_REF_NAME" "${missing[@]}"
+          fi

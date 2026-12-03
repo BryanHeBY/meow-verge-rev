@@ -30,7 +30,15 @@
       }
     },
     "proxyControl": {
+      "bootCore": {
+        "checkingService": "Checking the native service.",
+        "coreNotReady": "The proxy core is not ready yet.",
+        "recovering": "Waiting for the Meow core to be ready. No restart needed.",
+        "recoveredUnmanaged": "The service restored its previous session. Use Restart Core to take control from this app.",
+        "unavailable": "The previous service session could not be verified. Use Restart Core to start a new session."
+      },
       "tooltips": {
+        "windowsTunPackageRequired": "TUN needs the trusted system-wide Meow Verge installer and service. Current-user and portable installations cannot enable TUN.",
         "systemProxy": "İşletim sisteminin vekil ayarlarını değiştirmek için etkinleştirin. Etkinleştirme başarısız olursa, işletim sisteminin proxy ayarlarını manuel olarak değiştirin",
         "tunMode": "Tun (Sanal Ağ Kartı) modu: Tüm sistem trafiğini yakalar, etkinleştirildiğinde sistem vekil'ini etkinleştirmeye gerek yoktur.",
         "tunUnavailable": "TUN, Hizmet Modu veya Yönetici Modu gerektirir"
@@ -99,14 +107,6 @@
     "clash": {
       "title": "Meow Ayarı",
       "form": {
-        "allowLanMode": {
-          "inherit": "Profili izle",
-          "on": "Açık",
-          "off": "Kapalı",
-          "effectiveOn": "Geçerli durum: açık",
-          "effectiveOff": "Geçerli durum: kapalı",
-          "unavailable": "Geçerli durum kullanılamıyor"
-        },
         "fields": {
           "allowLan": "LAN'a İzin Ver",
           "dnsOverwrite": "DNS Üzerine Yazma",
@@ -144,7 +144,16 @@
             }
           }
         },
+        "allowLanMode": {
+          "inherit": "Profili izle",
+          "on": "Açık",
+          "off": "Kapalı",
+          "effectiveOn": "Geçerli durum: açık",
+          "effectiveOff": "Geçerli durum: kapalı",
+          "unavailable": "Geçerli durum kullanılamıyor"
+        },
         "tooltips": {
+          "allowLan": "Allows other devices on your local network to use this device’s proxy. Keep it off on untrusted networks.",
           "networkInterface": "Ağ Arayüzü",
           "unifiedDelay": "Birleşik gecikme açıldığında, bağlantı el sıkışmaları vb. nedeniyle farklı tür düğümler arasındaki gecikme farklarını ortadan kaldırmak için iki gecikme testi gerçekleştirilir",
           "logLevel": "Bu parametre yalnızca günlük dizini Hizmet klasöründeki çekirdek günlük dosyaları için geçerlidir",
@@ -212,7 +221,7 @@
           "liteModeSettings": "Hafif Mod Ayarları",
           "exit": "Çıkış",
           "exportDiagnostics": "Tanılama Bilgilerini Dışa Aktar",
-          "vergeVersion": "Meow Verge Rev Sürümü"
+          "vergeVersion": "MeowZ Verge Reg Sürümü"
         }
       },
       "theme": {
@@ -514,6 +523,9 @@
         "autoRedirect": "nftables/iptables TCP yönlendirmelerini otomatik olarak yapılandırır"
       },
       "messages": {
+        "meowLimitedOptions": "Meow offers System and lwIP. CVR-only route exclusions and separate DNS mode are not available; edit Meow-native routing options in your profile.",
+        "meowDnsHijack": "Enter wildcard UDP port 53 targets (any:53, *:53, 0.0.0.0:53, [::]:53), or leave blank to disable DNS hijacking.",
+        "meowMtu": "Enter an integer from 1280 to 65535.",
         "applied": "Ayarlar Uygulandı",
         "invalidRouteExcludeAddress": "Lütfen geçerli bir CIDR bloğu girin",
         "routeExcludeAddressHint": "Yalnızca IPv4/IPv6 CIDR blokları desteklenir; örneğin 192.168.0.0/16 veya fd00::/8"
