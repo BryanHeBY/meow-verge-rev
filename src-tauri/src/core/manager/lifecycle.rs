@@ -998,7 +998,7 @@ impl CoreManager {
         AsyncHandler::spawn(|| async move {
             let manager = Self::global();
             let started = Instant::now();
-            use crate::utils::retry::{RetryError, RetryPolicy, retry};
+            use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
             let attempts = std::num::NonZeroUsize::MIN.saturating_add(
                 (timing::SERVICE_HANDOFF_WINDOW.as_millis() / timing::SERVICE_HANDOFF_INTERVAL.as_millis()) as usize,
             );
