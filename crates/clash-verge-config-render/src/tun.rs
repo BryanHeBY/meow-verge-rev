@@ -32,9 +32,7 @@ pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
                 revise!(dns_val, "fake-ip-range", "198.18.0.1/16");
             }
 
-            if ipv6_val && !dns_val.contains_key(Value::from("fake-ip-range6")) {
-                revise!(dns_val, "fake-ip-range6", "2001:2::0/64");
-            }
+            super::ensure_fake_ip_range6(&mut dns_val);
         }
 
         revise!(config, "dns", dns_val);
@@ -45,6 +43,23 @@ pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
 
     config
 }
+
+pub(super) const DEFAULT_MTU: u16 = 1500;
+
+/// Saved dialog fields; `enable` belongs to the verge switch.
+pub(super) const GUI_KEYS: &[&str] = &[
+    "stack",
+    "device",
+    "auto-route",
+    "route-exclude-address",
+    #[cfg(target_os = "linux")]
+    "auto-redirect",
+    "auto-detect-interface",
+    "dns-hijack",
+    "dns-mode",
+    "strict-route",
+    "mtu",
+];
 
 // The Linux core only installs the IPv6 global routes when the device has
 // an IPv6 address. Use the final effective DNS/TUN config so that an
