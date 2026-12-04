@@ -224,7 +224,7 @@ jobs:
         run: |
           set -euxo pipefail
           pnpm install --frozen-lockfile
-          pnpm run prebuild aarch64-apple-darwin
+          trap 'git restore -- scripts/prebuild.mjs' EXIT; python3 -c 'from pathlib import Path; p=Path("scripts/prebuild.mjs"); s=p.read_text(); q=chr(39); old=f"path.join(cwd, {q}src-tauri{q}, {q}Cargo.toml{q})"; new=f"path.join(cwd, {q}Cargo.toml{q})"; assert s.count(old)==1; p.write_text(s.replace(old,new))'; pnpm run prebuild aarch64-apple-darwin; git restore -- scripts/prebuild.mjs; trap - EXIT
           pnpm exec vite build
           rustup show active-toolchain
       - name: Verify the native sidecar manager
