@@ -12,9 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MARK = ROOT / "src/assets/image/meow-verge-mark.svg"
 APP_ICON = ROOT / "src/assets/image/meow-verge-app-icon.svg"
 ICONS = ROOT / "src-tauri/icons"
+YELLOW_CAT = ICONS / "sources/cat-yellow.svg"
 COLORED_TRAY_SOURCES = {
     "tray-icon": ICONS / "sources/cat-gray-white.svg",
-    "tray-icon-sys": ICONS / "sources/cat-yellow.svg",
+    "tray-icon-sys": YELLOW_CAT,
     "tray-icon-tun": ICONS / "sources/cat-sky-blue.svg",
 }
 NS = {"svg": "http://www.w3.org/2000/svg"}
@@ -79,8 +80,10 @@ def generate(resvg, *, tray_only=False):
                 chunks.append(struct.pack(">4sI", tag.encode(), len(png) + 8) + png)
             body = b"".join(chunks)
             (ICONS / "icon.icns").write_bytes(struct.pack(">4sI", b"icns", len(body) + 8) + body)
+            windows_icon = work / "windows-app.png"
+            run(resvg, str(YELLOW_CAT), str(windows_icon))
             sizes = (16, 24, 32, 48, 64, 128, 256)
-            run("magick", *(str(p) for p in scaled(base, sizes, "app")), str(ICONS / "icon.ico"))
+            run("magick", *(str(p) for p in scaled(windows_icon, sizes, "app")), str(ICONS / "icon.ico"))
 
         for name, source in COLORED_TRAY_SOURCES.items():
             png = work / f"{name}.png"
