@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::watch;
 
-use connections_stream::{MihomoWsEventStream, StreamConsumeState, TrafficSpeedEvent};
+use connections_stream::{CoreWsEventStream, StreamConsumeState, TrafficSpeedEvent};
 
 const TRAY_SPEED_RETRY_DELAY: Duration = Duration::from_secs(1);
 const TRAY_SPEED_STALE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,7 +92,7 @@ impl TraySpeedController {
         let _ = enabled.wait_for(|enabled| !enabled).await;
     }
 
-    async fn read_speed(stream: &mut Option<MihomoWsEventStream<TrafficSpeedEvent>>) {
+    async fn read_speed(stream: &mut Option<CoreWsEventStream<TrafficSpeedEvent>>) {
         let speed_stream = match connections_stream::connect_traffic_stream().await {
             Ok(connected) => stream.insert(connected),
             Err(err) => {
