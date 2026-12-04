@@ -109,6 +109,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26.14.0'
+          # tsrs ships an x64 Windows binary. The installer still targets matrix.target.
+          architecture: ${{ runner.os == 'Windows' && 'x64' || '' }}
           cache: pnpm
       - uses: dtolnay/rust-toolchain@master
         with:
